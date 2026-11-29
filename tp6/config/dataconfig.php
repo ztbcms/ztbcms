@@ -12,9 +12,6 @@ return [
 	'DB_DEBUG' => env('app_debug', false),
     'DB_CHARSET' => env('database.charset', 'utf8mb4'), //字符集
 
-	/* 站点安全设置 */
-	"AUTHCODE" => env('security.authcode', 'ztbcms_auth_key'), //密钥
-
 	/* Cookie设置 */
 	"COOKIE_PREFIX" => env('security.cookie_prefix', 'ztb_'), //Cookie前缀
 
