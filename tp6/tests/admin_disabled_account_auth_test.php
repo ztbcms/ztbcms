@@ -337,10 +337,6 @@ try {
     $app->setNamespace('app\\admin');
     $app->setRuntimePath($tmpRuntimeDir);
 
-    Config::set([
-        'authcode' => 'admin-disabled-account-auth-test-key',
-    ], 'system');
-
     configureIsolatedTestFileCache($tmpCacheDir, ['prefix' => 'test_']);
 
     Config::set([
@@ -399,9 +395,9 @@ try {
     assertDisabledAuthSame(1, (int) $loginLogs[2]['status'], '启用账号登录应记录 status=1 成功日志');
 
     // 保存一份旧 Session 快照备用
-    $savedOperatorToken = Session::get(AdminUserService::KEY_USER_ID);
+    $savedOperatorId = Session::get(AdminUserService::KEY_USER_ID);
     $savedOperatorInfo = Session::get(AdminUserService::KEY_USER_INFO);
-    assertDisabledAuthTrue(is_string($savedOperatorToken) && $savedOperatorToken !== '', '登录后应存在有效 KEY_USER_ID');
+    assertDisabledAuthSame(2, $savedOperatorId, '登录后应存在有效 KEY_USER_ID');
     assertDisabledAuthSame(AdminUserModel::STATUS_ENABLE, (int) ($savedOperatorInfo['status'] ?? 0), '登录后 Session 快照应为启用状态');
 
     // ==================== 2. AdminAuth 实时拦截禁用账号（含需鉴权与 noNeedPermission 路由） ====================
@@ -429,7 +425,7 @@ try {
     assertDisabledAuthSame(null, $adminUserService->getInfo(), '被拦截后 KEY_USER_INFO 应已清空');
 
     // 2.2 恢复旧 status=1 快照，AJAX 访问 noNeedPermission 路由 -> 仍被 403 拦截并登出
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::set(AdminUserService::KEY_USER_INFO, $savedOperatorInfo);
     clearAdminUserStaticCache();
     $nextCalled = false;
@@ -451,7 +447,7 @@ try {
     assertDisabledAuthSame(0, (int) $adminUserService->isLogin(), '禁用账号访问 noNeedPermission 路由后应强制注销');
 
     // 2.3 恢复旧 status=1 快照，非 AJAX 页面请求 -> 返回包含「账号已被禁用」页面并登出
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::set(AdminUserService::KEY_USER_INFO, $savedOperatorInfo);
     clearAdminUserStaticCache();
     $nextCalled = false;
@@ -474,7 +470,7 @@ try {
 
     // ==================== 3. 防止 KEY_USER_INFO 缺失或被篡改为其他启用账号 ====================
     // 3.1 KEY_USER_ID 对应已禁用账号 id=2，KEY_USER_INFO 置空
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::delete(AdminUserService::KEY_USER_INFO);
     clearAdminUserStaticCache();
     $nextCalled = false;
@@ -492,7 +488,7 @@ try {
     assertDisabledAuthSame(0, (int) $adminUserService->isLogin(), 'KEY_USER_INFO 缺失触发拦截后应注销会话');
 
     // 3.2 KEY_USER_ID 对应已禁用账号 id=2，但 KEY_USER_INFO 篡改为启用超管 id=1
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::set(AdminUserService::KEY_USER_INFO, [
         'id' => 1,
         'username' => 'super_admin',
@@ -519,7 +515,7 @@ try {
     Db::name('user')->where('id', 2)->delete();
 
     // 4.1 AJAX 请求已删除账号
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::set(AdminUserService::KEY_USER_INFO, $savedOperatorInfo);
     clearAdminUserStaticCache();
     $nextCalled = false;
@@ -539,7 +535,7 @@ try {
     assertDisabledAuthSame(null, $adminUserService->getInfo(), '已删除账号拦截后应清空 KEY_USER_INFO');
 
     // 4.2 非 AJAX 页面请求已删除账号
-    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorToken);
+    Session::set(AdminUserService::KEY_USER_ID, $savedOperatorId);
     Session::set(AdminUserService::KEY_USER_INFO, $savedOperatorInfo);
     clearAdminUserStaticCache();
     $reqDeletedPage = bindDisabledAuthRequest($app, [
@@ -672,7 +668,7 @@ try {
     assertDisabledAuthTrue($loginResp instanceof Response && $loginResp->getCode() === 302, '启用账号访问 Login::index 应返回 302 重定向');
 
     // 8.2 被禁用账号持旧 Session 访问 Login::index() 不得跳转到 Dashboard 且应清理 Session
-    $opToken = Session::get(AdminUserService::KEY_USER_ID);
+    $operatorId = Session::get(AdminUserService::KEY_USER_ID);
     $opInfo = Session::get(AdminUserService::KEY_USER_INFO);
     Db::name('user')->where('id', 2)->update(['status' => AdminUserModel::STATUS_DISABLE]);
     clearAdminUserStaticCache();
@@ -687,7 +683,7 @@ try {
     assertDisabledAuthSame(null, $adminUserService->getInfo(), '禁用账号访问 Login::index 后应清空 KEY_USER_INFO');
 
     // 8.3 已删除账号持旧 Session 访问 Login::index() 不得跳转到 Dashboard 且应清理 Session
-    Session::set(AdminUserService::KEY_USER_ID, $opToken);
+    Session::set(AdminUserService::KEY_USER_ID, $operatorId);
     Session::set(AdminUserService::KEY_USER_INFO, $opInfo);
     Db::name('user')->where('id', 2)->delete();
     clearAdminUserStaticCache();
