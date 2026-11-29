@@ -84,32 +84,6 @@ if (!function_exists('cacheKey')) {
     }
 }
 
-if (!function_exists('distanceBetween')) {
-    /**
-     * 计算两个地球坐标之间的距离，单位：千米km
-     * @param $lng1 float 经度1
-     * @param $lat1 float 纬度1
-     * @param $lng2 float 经度2
-     * @param $lat2 float 纬度2
-     *
-     * @return float
-     */
-    function distanceBetween($lng1, $lat1, $lng2, $lat2)
-    {
-        // 角度转换为弧度
-        $radLat1 = deg2rad($lat1);
-        $radLat2 = deg2rad($lat2);
-        $radLng1 = deg2rad($lng1);
-        $radLng2 = deg2rad($lng2);
-        $a = $radLat1 - $radLat2;
-        $b = $radLng1 - $radLng2;
-        // 地球半径 6378.137km
-        $distance = 2 * asin(sqrt(pow(sin($a / 2), 2) + cos($radLat1) * cos($radLat2) * pow(sin($b / 2), 2))) * 6378.137;
-        return round($distance, 1);
-    }
-}
-
-
 if (!function_exists('generateToken')) {
     /**
      * 生成token
