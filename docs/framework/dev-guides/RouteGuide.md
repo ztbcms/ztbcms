@@ -30,9 +30,7 @@ tp6/app/
 - `tp6/app/news`
 - `tp6/app/wechat`
 
-路由相关的配置文件包括 `tp6/config/app.php` 和 `tp6/config/route.php`。应用级路由文件可以放在 `tp6/app/home/route/app.php` 等对应应用的目录中。
-
-其中：
+项目的路由配置和路由文件位置如下。
 
 - `tp6/config/app.php` 负责应用层面的路由入口行为，例如默认应用、多应用、应用快速访问
 - `tp6/config/route.php` 负责框架通用路由设置
@@ -256,19 +254,11 @@ tp6/route/*.php
 
 ### 2. 全局路由的作用
 
-从框架层面看，全局路由是整个项目的路由定义入口。
-
-但在当前 ZTBCMS 的多应用配置下，日常业务请求往往会先进入某个应用，然后切换到对应应用的路由目录，因此：
-
-- 全局路由不是当前项目最主要的业务路由配置位置
-- 日常业务开发应优先使用应用级路由
-- 根目录路由更适合作为历史示例、特殊入口或统一说明
+ThinkPHP 默认从根目录的 `route/` 加载全局路由。当前项目启用了多应用模式，请求进入具体应用后，框架会把路由加载目录切换为该应用的 `route/`。
 
 ### 3. 当前项目中的建议
 
-在当前配置下，不建议把前台和模块业务路由长期堆在 `tp6/route/app.php` 中，否则容易出现“看起来配了，但实际请求并没有按预期命中”的理解偏差。
-
-如果某个功能明确属于 `home` 应用，应优先写到：
+前台和模块的业务路由应放在对应应用的目录中。以 `home` 应用为例，可以按需创建以下文件。
 
 ```text
 tp6/app/home/route/app.php
@@ -299,7 +289,7 @@ tp6/app/news/route/app.php
 5. 请求进入 `home` 应用上下文
 6. 此时应加载 `tp6/app/home/route/*.php`
 
-所以这条路由正确的落点是：
+要实现下面的 `/hello` 示例，先创建 `tp6/app/home/route/` 目录，再将路由定义写入以下文件。
 
 ```text
 tp6/app/home/route/app.php
@@ -315,7 +305,7 @@ use think\facade\Route;
 Route::get('hello/[:name]', 'Index/hello');
 ```
 
-配套控制器示例：
+将示例中的 `hello()` 方法加入已有的 `tp6/app/home/controller/Index.php` 控制器。
 
 ```php
 <?php
@@ -429,7 +419,7 @@ Route::get('ping', function () {
 
 路由要写在对应应用的 `route/` 目录里。
 
-### 2. 写在 `tp6/route/app.php` 里却没有命中
+### 2. 根目录路由没有命中
 
 先检查当前请求是不是已经被多应用机制切到了某个应用。如果是，则更应该去检查：
 
