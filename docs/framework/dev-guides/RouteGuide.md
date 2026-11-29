@@ -30,12 +30,7 @@ tp6/app/
 - `tp6/app/news`
 - `tp6/app/wechat`
 
-当前和路由直接相关的文件主要有：
-
-- `tp6/config/app.php`
-- `tp6/config/route.php`
-- `tp6/route/app.php`
-- `tp6/app/home/route/app.php`
+路由相关的配置文件包括 `tp6/config/app.php` 和 `tp6/config/route.php`。应用级路由文件可以放在 `tp6/app/home/route/app.php` 等对应应用的目录中。
 
 其中：
 
@@ -257,11 +252,7 @@ Route::get('hello/[:name]', 'Index/hello');
 tp6/route/*.php
 ```
 
-当前项目已有文件：
-
-```text
-tp6/route/app.php
-```
+仓库已移除 ThinkPHP 的根目录示例路由。使用全局路由的入口仍可在上述目录创建 PHP 路由文件。
 
 ### 2. 全局路由的作用
 
