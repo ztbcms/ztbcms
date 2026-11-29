@@ -550,7 +550,6 @@ class InstallService
                 '#DB_PWD#'        => $this->formatEnvValue($config['db_pwd'] ?? '', '数据库密码'),
                 '#DB_PORT#'       => $this->formatEnvValue($config['db_port'] ?? '3306', '数据库端口'),
                 '#DB_PREFIX#'     => $this->formatEnvValue($config['db_prefix'] ?? 'ztb_', '数据表前缀'),
-                '#AUTHCODE#'      => $this->formatEnvValue(bin2hex(random_bytes(16)), 'AUTHCODE'),
                 '#COOKIE_PREFIX#' => $this->formatEnvValue(bin2hex(random_bytes(3)) . '_', 'COOKIE_PREFIX'),
                 '#CACHE_PREFIX#'  => $this->formatEnvValue(bin2hex(random_bytes(3)) . '_', 'CACHE_PREFIX'),
             ]);

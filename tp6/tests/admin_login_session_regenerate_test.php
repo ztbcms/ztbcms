@@ -343,10 +343,6 @@ try {
     $app->setNamespace('app\\admin');
     $app->setRuntimePath($tmpRuntimeDir);
 
-    Config::set([
-        'authcode' => 'admin-login-session-regenerate-test-key',
-    ], 'system');
-
     configureIsolatedTestFileCache($tmpCacheDir, ['prefix' => 'test_']);
 
     Config::set([
@@ -373,6 +369,11 @@ try {
 
     // ==================== 1. 登录成功防会话固定（完整 SessionInit 中间件链路） ====================
     $fixedAttackerSid = md5('attacker-fixed-session-id-1');
+
+    // 升级前的字符串登录状态必须重新登录。
+    Session::set(AdminUserService::KEY_USER_ID, '2');
+    assertSessionTestSame(0, $adminUserService->isLogin(), '旧格式的登录态应返回未登录');
+    Session::delete(AdminUserService::KEY_USER_ID);
 
     // 1.1 预置固定 SID 的登录前会话数据（验证码与攻击者预写入脏键）
     $preLoginResult = runWithSessionInit($app, $fixedAttackerSid, function () {

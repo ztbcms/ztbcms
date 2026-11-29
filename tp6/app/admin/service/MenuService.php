@@ -5,11 +5,14 @@
 
 namespace app\admin\service;
 
+use think\exception\ValidateException;
+use think\facade\Db;
+
 use app\admin\model\MenuModel;
+use app\admin\model\RoleModel;
 use app\admin\validate\Menu;
 use app\common\libs\helper\TreeHelper;
 use app\common\service\BaseService;
-use think\exception\ValidateException;
 
 /**
  * 菜单管理
@@ -113,31 +116,32 @@ class MenuService extends BaseService
 
     /**
      * 获取角色的权限菜单
-     * TODO 优化，不用每次都检测权限
-     * @param $role_id
+     *
+     * @param int|string $role_id 角色 ID
      *
      * @return array
      */
-    static function getMenuByRole($role_id){
-        $menuList = MenuModel::order('listorder ASC,id ASC')->select()->toArray();
-        $array = [];
+    static function getMenuByRole($role_id)
+    {
+        $menuList = Db::name('menu')->order('listorder ASC,id ASC')->select()->all();
+        if ($menuList === [] || (int) $role_id === RoleModel::SUPER_ADMIN_ROLE_ID) {
+            return self::createReturn(true, $menuList);
+        }
+
         $rbacService = new RbacService();
-        foreach ($menuList as $v) {
-            //方法
-            $app = $v['app'];
-            $controller = $v['controller'];
-            $action = $v['action'];
-            //如果是菜单项
-            if ($v['type'] == 0) {
-                $controller = $v['controller'].$v['id'];
-                $action = $v['action'].$v['id'];
+        $accessList = $rbacService->getRoleAccessList($role_id)['data'];
+        $allowedMenus = [];
+        foreach ($menuList as $menu) {
+            $controller = $menu['controller'];
+            $action = $menu['action'];
+            if ($menu['type'] == MenuModel::TYPE_MENU) {
+                $controller .= $menu['id'];
+                $action .= $menu['id'];
             }
-            //是否有权限
-            $res = $rbacService->enableRoleAccess($role_id, $app, $controller, $action, true);
-            if ($res['status']) {
-                $array[] = $v;
+            if ($rbacService->hasExactAccess($accessList, $menu['app'], $controller, $action)) {
+                $allowedMenus[] = $menu;
             }
         }
-        return self::createReturn(true, $array);
+        return self::createReturn(true, $allowedMenus);
     }
 }

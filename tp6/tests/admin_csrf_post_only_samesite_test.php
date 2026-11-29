@@ -11,7 +11,6 @@ use app\admin\controller\Module;
 use app\admin\controller\Role;
 use app\admin\service\AdminConfigService;
 use app\admin\service\AdminUserService;
-use app\common\util\Encrypt;
 use think\App;
 use think\facade\Cache;
 use think\facade\Config;
@@ -166,7 +165,7 @@ function setCsrfTestOperator(array $userInfo): void
         Session::delete(AdminUserService::KEY_USER_ID);
         Session::delete(AdminUserService::KEY_USER_INFO);
     } else {
-        Session::set(AdminUserService::KEY_USER_ID, Encrypt::authcode((int) $userInfo['id'], ''));
+        Session::set(AdminUserService::KEY_USER_ID, (int) $userInfo['id']);
         Session::set(AdminUserService::KEY_USER_INFO, $userInfo);
     }
 }

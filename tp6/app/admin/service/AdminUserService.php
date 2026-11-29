@@ -15,7 +15,6 @@ use app\common\libs\helper\ClientIpHelper;
 use app\common\libs\helper\PasswordHelper;
 use app\common\libs\helper\StringHelper;
 use app\common\service\BaseService;
-use app\common\util\Encrypt;
 
 /**
  * 后台管理员服务
@@ -191,17 +190,12 @@ class AdminUserService extends BaseService
     /**
      * 检验用户是否已经登录
      *
-     * @return boolean|int 失败返回false，成功返回当前登录用户基本信息
+     * @return int 当前登录管理员 ID，未登录时返回 0
      */
     public function isLogin()
     {
-        $token = session(self::KEY_USER_ID);
-        if (!is_string($token) || $token === '') {
-            return 0;
-        }
-
-        $userId = Encrypt::authcode($token, Encrypt::OPERATION_DECODE);
-        return (int) $userId;
+        $userId = session(self::KEY_USER_ID);
+        return is_int($userId) && $userId > 0 ? $userId : 0;
     }
 
     //登录后台
@@ -330,9 +324,8 @@ class AdminUserService extends BaseService
         Session::clear();
         self::$userInfo = $userInfo;
 
-        //写入session
-        $token = Encrypt::authcode((int) $userInfo['id'], '');
-        session(self::KEY_USER_ID, $token);
+        // 管理员 ID 保存在服务端 Session 中。
+        session(self::KEY_USER_ID, (int) $userInfo['id']);
         session(self::KEY_USER_INFO, $userInfo);
 
         //更新状态
