@@ -5,12 +5,11 @@
 
 namespace app\admin\service;
 
-
-use app\admin\model\AccessModel;
-use app\admin\model\RoleModel;
-use app\common\service\BaseService;
 use think\exception\InvalidArgumentException;
 use think\facade\Db;
+
+use app\admin\model\RoleModel;
+use app\common\service\BaseService;
 
 /**
  * 角色权限管理
@@ -44,8 +43,8 @@ class AccessService extends BaseService
             ];
         } else {
             //该角色全部权限
-            $accessModel = new AccessModel();
-            $accessList = $accessModel->where('role_id', 'IN', [$role_id])->field('app,controller,action')->select()->toArray() ?: [];
+            $accessList = Db::name('access')->where('role_id', 'IN', [$role_id])
+                ->field('app,controller,action')->select()->all();
         }
 
 

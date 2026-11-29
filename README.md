@@ -40,7 +40,13 @@ $ git clone --branch master https://github.com/ztbcms/ztbcms.git
 $ git clone --branch develop https://github.com/ztbcms/ztbcms.git
 ```
 
-## License 
+## 运行性能
+
+本地使用 `make serve` 启动 PHP 内置服务器（默认不启用 OPcache）。
+
+生产环境请在处理 HTTP 请求的 PHP 配置中加载 OPcache 并设置 `opcache.enable=1`。如果使用 PHP-FPM，请重新加载 PHP-FPM 使配置生效。将 `tp6/.env` 中的 `APP_DEBUG` 设为 `false`，即可关闭调试跟踪并启用数据库字段缓存。
+
+## License
 
 [Apache License](LICENSE)
 

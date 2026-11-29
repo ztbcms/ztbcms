@@ -5,14 +5,14 @@
 
 namespace app\admin\service;
 
+use think\exception\InvalidArgumentException;
+use think\facade\Cache;
 
 use app\admin\model\AccessModel;
 use app\admin\model\AdminUserModel;
 use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
 use app\common\service\BaseService;
-use think\exception\InvalidArgumentException;
-use think\facade\Cache;
 
 /**
  * 角色权限服务
@@ -81,6 +81,20 @@ class RbacService extends BaseService
     }
 
     /**
+     * 检查权限列表中是否有完全匹配的应用、控制器和操作。
+     *
+     * @param array $accessList 按应用、控制器和操作索引的权限列表
+     * @param string $app 应用
+     * @param string $controller 控制器
+     * @param string $action 操作
+     * @return bool
+     */
+    public function hasExactAccess(array $accessList, $app, $controller, $action): bool
+    {
+        return isset($accessList[strtolower($app)][strtolower($controller)][strtolower($action)]);
+    }
+
+    /**
      * 检测角色是否可以访问权限菜单
      *
      * @param $role_id
@@ -98,16 +112,16 @@ class RbacService extends BaseService
             return self::createReturn(true, null, '权限检验通过');
         }
         $accessList = $this->getRoleAccessList($role_id)['data'];
-        $app = strtolower($app);
-        $controller = strtolower($controller);
-        $action = strtolower($action);
         // 忽略不限制检验
         if ($ignore_unlimit_check) {
-            if (isset($accessList[$app]) && isset($accessList[$app][$controller]) && isset($accessList[$app][$controller][$action])) {
+            if ($this->hasExactAccess($accessList, $app, $controller, $action)) {
                 return self::createReturn(true, null, '权限检验通过');
             }
             return self::createReturn(false, null, '无权限');
         }
+        $app = strtolower($app);
+        $controller = strtolower($controller);
+        $action = strtolower($action);
         // app
         if (isset($accessList['%'])) {
             return self::createReturn(true, null, '权限检验通过');

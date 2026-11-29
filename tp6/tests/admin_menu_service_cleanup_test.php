@@ -121,6 +121,7 @@ try {
     Db::name('role')->insertAll([
         ['id' => 1, 'name' => '超级管理员', 'parentid' => 0, 'status' => 1],
         ['id' => 2, 'name' => '运维角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 3, 'name' => '未授权角色', 'parentid' => 1, 'status' => 1],
     ]);
 
     Db::name('access')->insert([
@@ -144,6 +145,24 @@ try {
         ($roleMenuRes['status'] ?? false) === true && count($roleMenuRes['data']) === 1 && (int) $roleMenuRes['data'][0]['id'] === 2,
         'MenuService::getMenuByRole(2) 应仅返回授权的日志管理菜单'
     );
+
+    $accessQueries = 0;
+    Db::listen(
+        /**
+         * 统计未授权角色加载菜单时对权限表的查询。
+         *
+         * @param string $sql 执行的 SQL
+         * @return void
+         */
+        function (string $sql) use (&$accessQueries): void {
+            if (preg_match('/\bFROM\s+`?access`?\b/i', $sql) === 1) {
+                ++$accessQueries;
+            }
+        }
+    );
+    $emptyRoleMenus = MenuService::getMenuByRole(3);
+    assertMenuServiceCleanup($emptyRoleMenus['data'] === [], '未授权角色的菜单列表应为空');
+    assertMenuServiceCleanup($accessQueries === 1, '权限缓存为空时，整批菜单也只应查询一次权限表');
 } finally {
     restore_error_handler();
     if (is_dir($cacheDir)) {

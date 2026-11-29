@@ -37,20 +37,67 @@ class TreeHelper
             'parentKey'   => isset($config['parentKey']) ? $config['parentKey'] : 'pid', // 父节点的ID字段名
             'childrenKey' => isset($config['childrenKey']) ? $config['childrenKey'] : 'children', // 子列表的key名
             'maxLevel'    => isset($config['maxLevel']) ? $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
-            'levelKey'    => isset($config['levelKey']) ? $config['levelKey'] : 'level',// 层级的key名，按从1开始
+            'levelKey'    => isset($config['levelKey']) ? $config['levelKey'] : 'level',// 层级的key名，按从0开始
         ];
-        $nodeList = [];
-        foreach ($array as $index => $item) {
-            if ($item[$curConfig['parentKey']] == $pid) {
-                // 寻找下一级
-                if ($curConfig['maxLevel'] === 0 || $level + 1 <= $curConfig['maxLevel']) {
-                    if (!empty($curConfig['levelKey'])) {
-                        $item[$curConfig['levelKey']] = $level;
-                    }
-                    $item[$curConfig['childrenKey']] = self::arrayToTree($array, $item[$curConfig['idKey']], $config, $level + 1);
+        $childrenByParent = null;
+        if (self::isIntegerTreeId($pid)) {
+            $childrenByParent = [];
+            foreach ($array as $item) {
+                $parent = $item[$curConfig['parentKey']] ?? null;
+                $id = $item[$curConfig['idKey']] ?? null;
+                if (!self::isIntegerTreeId($parent) || !self::isIntegerTreeId($id)) {
+                    // 原有调用可能传入其他类型，保留宽松比较的匹配行为。
+                    $childrenByParent = null;
+                    break;
                 }
-                $nodeList[] = $item;
+                $childrenByParent[$parent][] = $item;
             }
+        }
+        return self::buildTree($array, $pid, $curConfig, $level, $childrenByParent);
+    }
+
+    /**
+     * 判断节点 ID 能否直接用作整数数组键。
+     *
+     * @param mixed $id 节点 ID
+     * @return bool
+     */
+    private static function isIntegerTreeId($id): bool
+    {
+        return is_int($id) || (is_string($id) && (string) (int) $id === $id);
+    }
+
+    /**
+     * 按原始顺序组装某个父节点下的树。
+     *
+     * @param array $array 原始节点列表
+     * @param mixed $pid 父节点 ID
+     * @param array $config 树配置
+     * @param int $level 当前层级
+     * @param array|null $childrenByParent 按父节点分组的列表
+     * @return array
+     */
+    private static function buildTree(array $array, $pid, array $config, $level, ?array $childrenByParent): array
+    {
+        $children = $childrenByParent === null ? $array : ($childrenByParent[$pid] ?? []);
+        $nodeList = [];
+        foreach ($children as $item) {
+            if ($childrenByParent === null && $item[$config['parentKey']] != $pid) {
+                continue;
+            }
+            if ($config['maxLevel'] === 0 || $level + 1 <= $config['maxLevel']) {
+                if (!empty($config['levelKey'])) {
+                    $item[$config['levelKey']] = $level;
+                }
+                $item[$config['childrenKey']] = self::buildTree(
+                    $array,
+                    $item[$config['idKey']],
+                    $config,
+                    $level + 1,
+                    $childrenByParent
+                );
+            }
+            $nodeList[] = $item;
         }
         return $nodeList;
     }
