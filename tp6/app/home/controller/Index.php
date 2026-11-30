@@ -4,7 +4,7 @@ namespace app\home\controller;
 
 use app\BaseController;
 use app\common\model\ConfigModel;
-use app\install\service\InstallService;
+use app\common\service\InstallState;
 use think\facade\Log;
 
 class Index extends BaseController
@@ -16,10 +16,12 @@ class Index extends BaseController
      */
     public function index()
     {
-        $install_path = root_path('app/install');
-        $has_install_dir = is_dir($install_path);
-        $installed = !$has_install_dir || (class_exists(InstallService::class) && (new InstallService())->isInstalled());
-        $enable_install = $has_install_dir && !$installed;
+        if (!filter_var(env('home_welcome_enabled', true), FILTER_VALIDATE_BOOLEAN)) {
+            abort(404, '页面不存在');
+        }
+
+        $installed = InstallState::isInstalled();
+        $enableInstall = !$installed && is_dir(base_path('install'));
 
         $config = [];
         try {
@@ -35,7 +37,7 @@ class Index extends BaseController
             'siteinfo' => $config['siteinfo'] ?? '高性能、模块化应用开发框架',
         ];
         return view('index', [
-            'enable_install' => $enable_install, // 是否允许安装框架
+            'enable_install' => $enableInstall, // 是否允许安装框架
             'site_config'    => $site_config,
         ]);
     }
