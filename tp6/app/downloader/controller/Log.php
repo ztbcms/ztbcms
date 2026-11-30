@@ -3,12 +3,12 @@
  * Author: cycle_3
  */
 
-namespace app\common\controller\downloader;
+namespace app\downloader\controller;
 
 use app\common\controller\AdminController;
 use app\common\libs\helper\SqlHelper;
-use app\common\model\downloader\DownloaderModel;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\model\DownloaderModel;
+use app\downloader\service\DownloaderService;
 use think\Request;
 
 

@@ -22,9 +22,9 @@
                     title="计划任务"
                     type="info"
                     :closable="false">
-                <p>1) 【可选设置】app\common\cronscript\DownloaderImplementScript 触发启动下载任务（不推荐以此方式启动）</p>
-                <p>2) 【必须设置】app\common\cronscript\DownloaderRetryScript 处理失败下载任务</p>
-                <p>3) 【必须设置】app\common\cronscript\DownloaderProcessTimeoutScript 处理超时下载任务</p>
+                <p>1) 【可选设置】app\downloader\cronscript\DownloaderImplementScript 触发启动下载任务（不推荐以此方式启动）</p>
+                <p>2) 【必须设置】app\downloader\cronscript\DownloaderRetryScript 处理失败下载任务</p>
+                <p>3) 【必须设置】app\downloader\cronscript\DownloaderProcessTimeoutScript 处理超时下载任务</p>
             </el-alert>
 
             <el-input placeholder="请填写需要下载的URL" style="width: 300px;" v-model="url" size="mini">
@@ -141,7 +141,7 @@
                         url: _this.url,
                         _action: 'submit'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
                         if (res.status) {
                             _this.downloader_ids.push(res.data.downloader_id);
                             _this.getList();
@@ -159,7 +159,7 @@
                         page: this.currentPage,
                         _action: 'list'
                     }
-                    this.httpGet("{:api_url('/common/downloader.Panel/index')}", data, function (res) {
+                    this.httpGet("{:api_url('/downloader/Panel/index')}", data, function (res) {
                         var _data = res.data;
                         _this.lists = _data.data;
                         _this.totalCount = _data.total;
@@ -174,7 +174,7 @@
                         downloader_id: downloader_id,
                         _action: 'implement'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
                             _this.getList();
@@ -193,7 +193,7 @@
                         downloader_id: downloader_id,
                         _action: 'delete'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
                             _this.getList();

@@ -3,10 +3,10 @@
  * Author: cycle_3
  */
 
-namespace app\common\job\downloader;
+namespace app\downloader\job;
 
 use app\common\libs\queue\BaseQueueJob;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\service\DownloaderService;
 use think\facade\Log;
 use think\queue\Job;
 

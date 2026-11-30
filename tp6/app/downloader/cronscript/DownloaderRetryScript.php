@@ -3,11 +3,12 @@
  * Author: cycle_3
  */
 
-namespace app\common\cronscript;
+namespace app\downloader\cronscript;
 
+use app\common\cronscript\CronScript;
 use app\common\model\ConfigModel;
-use app\common\model\downloader\DownloaderModel;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\model\DownloaderModel;
+use app\downloader\service\DownloaderService;
 
 /**
  * 下载中心-将执行失败的下载任务重试下载
@@ -15,6 +16,7 @@ use app\common\service\downloader\DownloaderService;
  */
 class DownloaderRetryScript extends CronScript
 {
+    public const REQUIRED_MODULE = 'downloader';
 
     public function run($cronId)
     {

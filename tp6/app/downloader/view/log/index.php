@@ -177,7 +177,7 @@
                 },
                 getList: function () {
                     let that = this;
-                    let url = '{:api_url("/common/downloader.Log/index")}';
+                    let url = '{:api_url("/downloader/Log/index")}';
                     let data = that.listQuery;
                     data._action = 'list';
                     that.httpGet(url, data, function (res) {
@@ -197,7 +197,7 @@
                         downloader_id: downloader_id,
                         _action: 'implement'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }
@@ -210,7 +210,7 @@
                         downloader_id: downloader_id,
                         _action: 'retry'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }
@@ -229,7 +229,7 @@
                         downloader_id: downloader_id,
                         _action: 'delete'
                     }
-                    this.httpPost("{:api_url('/common/downloader.Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }

@@ -1,7 +1,8 @@
 <?php
 
-use app\common\model\downloader\DownloaderModel;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\job\ImplementDownloaderTaskJob;
+use app\downloader\model\DownloaderModel;
+use app\downloader\service\DownloaderService;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
@@ -113,7 +114,7 @@ try {
 
     // 0. 验证 DownloaderService 已移除不存在的 FileTool/ImgTool/VideoTool 导入，且所有 use 导入类均真实存在
     $downloaderServiceSource = file_get_contents(
-        dirname(__DIR__) . '/app/common/service/downloader/DownloaderService.php'
+        dirname(__DIR__) . '/app/downloader/service/DownloaderService.php'
     );
     assertDownloaderServiceCreateTaskState(
         is_string($downloaderServiceSource),
@@ -213,10 +214,9 @@ try {
         Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1 && is_array($queueJobRow),
         '失败重试后应向 downloader 队列推入 1 条任务'
     );
-    $queuePayload = (string) ($queueJobRow['payload'] ?? '');
+    $queuePayload = json_decode($queueJobRow['payload'], true);
     assertDownloaderServiceCreateTaskState(
-        strpos($queuePayload, 'ImplementDownloaderTaskJob') !== false
-        && strpos($queuePayload, 'ImplementDownloaderTaskJop') === false,
+        ($queuePayload['job'] ?? null) === ImplementDownloaderTaskJob::class,
         '队列任务 payload 应使用正确的任务类名 ImplementDownloaderTaskJob'
     );
 

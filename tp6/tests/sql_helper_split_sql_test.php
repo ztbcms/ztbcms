@@ -83,6 +83,8 @@ $sqlFiles = [
     dirname(__DIR__) . '/app/install/data/cms.sql',
     dirname(__DIR__) . '/app/common/install/Common.sql',
     dirname(__DIR__) . '/app/common/uninstall/Common.sql',
+    dirname(__DIR__) . '/app/downloader/install/Downloader.sql',
+    dirname(__DIR__) . '/app/downloader/uninstall/Downloader.sql',
 ];
 foreach ($sqlFiles as $sqlFile) {
     assertSqlHelper(is_file($sqlFile), 'SQL 文件不存在: ' . $sqlFile);

@@ -3,11 +3,12 @@
  * Author: cycle_3
  */
 
-namespace app\common\cronscript;
+namespace app\downloader\cronscript;
 
+use app\common\cronscript\CronScript;
 use app\admin\service\AdminConfigService;
-use app\common\model\downloader\DownloaderModel;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\model\DownloaderModel;
+use app\downloader\service\DownloaderService;
 
 /**
  * 下载中心-处理下载任务任务超时
@@ -15,6 +16,7 @@ use app\common\service\downloader\DownloaderService;
  */
 class DownloaderProcessTimeoutScript extends CronScript
 {
+    public const REQUIRED_MODULE = 'downloader';
 
     public function run($cronId)
     {
