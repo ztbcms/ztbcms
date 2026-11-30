@@ -637,13 +637,11 @@ class InstallService
                     return $this->createResponse(false, null, $logs, '清理上一次未完成安装残留失败，请先手动处理后重试');
                 }
             } else {
-                $this->clearInstallState();
                 $logs[] = $this->buildLogItem(true, '检测到旧的未完成安装记录，但数据库配置已变化，已按全新安装处理');
             }
-        } elseif (!empty($state)) {
-            $this->clearInstallState();
         }
 
+        // 替换进度记录，保留当前 Web 会话中下一步仍需使用的表单配置。
         $this->saveInstallState($this->createEmptyInstallState($config));
 
         return $this->createResponse(true, null, $logs);
@@ -745,9 +743,8 @@ class InstallService
             }
         }
 
-        $this->clearInstallState();
-
         if ($hasError) {
+            $this->clearInstallState();
             $logs[] = $this->buildLogItem(false, '上一次安装残留清理未完全成功，请先手动处理后再重试');
             return ['status' => false, 'logs' => $logs];
         }

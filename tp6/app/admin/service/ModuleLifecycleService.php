@@ -15,9 +15,9 @@ class ModuleLifecycleService extends BaseService implements ModuleLifecycle
     /**
      * 安装模块
      *
-     * @param $module
+     * @param string $module
      *
-     * @return array|int|string
+     * @return array
      * @throws \think\db\exception\DataNotFoundException
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
@@ -35,9 +35,9 @@ class ModuleLifecycleService extends BaseService implements ModuleLifecycle
     /**
      * 卸载模块
      *
-     * @param $module
+     * @param string $module
      *
-     * @return array|int|string
+     * @return array
      * @throws \think\db\exception\DbException
      */
     public function uninstall($module)
