@@ -10,8 +10,8 @@ $root = sys_get_temp_dir() . '/ztbcms-install-' . bin2hex(random_bytes(8));
 mkdir($root . '/app/install', 0700, true);
 
 try {
-    $app = new App($root);
-    $app->initialize();
+    new App($root);
+    require_once dirname(__DIR__) . '/vendor/topthink/framework/src/helper.php';
     require_once dirname(__DIR__) . '/app/common.php';
     $middleware = (require dirname(__DIR__) . '/app/install/middleware.php')[0];
     $envFile = $root . '/.env';
