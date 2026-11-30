@@ -146,12 +146,14 @@ if (!function_exists('install_lock_path')) {
     }
 }
 
-/**
- * 演示模块仅在调试环境显式启用。
- *
- * @return bool
- */
-function demo_enabled(): bool
-{
-    return app()->isDebug() && filter_var(env('demo_enabled', false), FILTER_VALIDATE_BOOLEAN);
+if (!function_exists('demo_enabled')) {
+    /**
+     * 演示模块仅在调试环境显式启用。
+     *
+     * @return bool
+     */
+    function demo_enabled(): bool
+    {
+        return app()->isDebug() && filter_var(env('demo_enabled', false), FILTER_VALIDATE_BOOLEAN);
+    }
 }
