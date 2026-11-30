@@ -91,6 +91,15 @@ try {
     )');
 
     // 1. 白名单扫描验证：包含合法脚本，不含 CronScript 基类
+    Db::execute('CREATE TABLE module (module VARCHAR(64) PRIMARY KEY)');
+    $downloaderCron = \app\downloader\cronscript\DownloaderRetryScript::class;
+    assertCronWhitelist(!CronService::isValidCronClass($downloaderCron), '未安装时禁止执行下载中心脚本');
+    assertCronWhitelist(!in_array($downloaderCron, CronService::getAllowedCronFiles(), true), '未安装时禁止选择下载中心脚本');
+    Db::name('module')->insert(['module' => 'Downloader']);
+    assertCronWhitelist(CronService::isValidCronClass($downloaderCron, true), '安装后可选择并执行下载中心脚本');
+    Db::name('module')->where('module', 'Downloader')->delete();
+    assertCronWhitelist(!CronService::isValidCronClass($downloaderCron), '卸载后禁止执行下载中心脚本');
+
     $allowed = CronService::getAllowedCronFiles();
     assertCronWhitelist(
         in_array(DeleteCronLogScript::class, $allowed, true),

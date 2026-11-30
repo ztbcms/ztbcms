@@ -213,7 +213,7 @@
                     form.append("file", new File([blob], 'crop_' + Date.now() + '.png', {type: 'image/png'}));
                     this.getUploadToken().then(function (token) {
                         $.ajax({
-                            url: "{:api_url('common/upload.api/upload')}",
+                            url: "{:api_url('api/upload/file')}",
                             data: form,
                             dataType: "json",
                             type: "post",

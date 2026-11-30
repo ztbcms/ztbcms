@@ -1,7 +1,7 @@
 <?php
 
 use app\common\controller\upload\Panel;
-use app\common\job\downloader\ImplementDownloaderTaskJob;
+use app\downloader\job\ImplementDownloaderTaskJob;
 use app\common\libs\queue\BaseQueueJob;
 use app\common\model\upload\AttachmentModel;
 use think\App;
@@ -53,12 +53,12 @@ $originalDbConfig = Config::get('database');
 
 try {
     // 1. 验证队列任务文件与类名已修正，旧文件及旧类已移除
-    $oldJobFile = dirname(__DIR__) . '/app/common/job/downloader/ImplementDownloaderTaskJop.php';
-    $newJobFile = dirname(__DIR__) . '/app/common/job/downloader/ImplementDownloaderTaskJob.php';
+    $oldJobFile = dirname(__DIR__) . '/app/downloader/job/ImplementDownloaderTaskJop.php';
+    $newJobFile = dirname(__DIR__) . '/app/downloader/job/ImplementDownloaderTaskJob.php';
     assertRenameTypoIdentifiers(!file_exists($oldJobFile), '旧任务文件 ImplementDownloaderTaskJop.php 应已移除');
     assertRenameTypoIdentifiers(file_exists($newJobFile), '新任务文件 ImplementDownloaderTaskJob.php 应存在');
     assertRenameTypoIdentifiers(
-        !class_exists('app\\common\\job\\downloader\\ImplementDownloaderTaskJop'),
+        !class_exists('app\\downloader\\job\\ImplementDownloaderTaskJop'),
         '旧任务类 ImplementDownloaderTaskJop 不应再存在'
     );
     assertRenameTypoIdentifiers(

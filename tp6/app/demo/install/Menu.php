@@ -68,7 +68,7 @@ return [
                         "route"  => "demo/admin.iconfont/aliIconFont",
                         "type"   => 1,
                         "status" => 1,
-                        "name"   => "内置Iconfont",
+                        "name"   => "后台内置图标",
                         "remark" => "",
                         "child"  => []
                     ],

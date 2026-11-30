@@ -79,10 +79,11 @@ class MenuModel extends Model
         $menuList = MenuService::getMenuByRole($role_id)['data'];
 
         $list = [];
+        $showDemo = demo_enabled();
         // 数据格式化
         foreach ($menuList as $a) {
             // 筛选不展示的权限菜单
-            if($a['status'] == MenuModel::STATUS_UNSHOW){
+            if ($a['status'] == MenuModel::STATUS_UNSHOW || (!$showDemo && $a['app'] === 'demo')) {
                 continue;
             }
             $id = $a['id'];

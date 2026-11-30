@@ -9,6 +9,9 @@ namespace app\common\cronscript;
  */
 abstract class CronScript
 {
+    /** 限定脚本仅在指定模块安装后可用。 */
+    public const REQUIRED_MODULE = '';
+
     /**
      * 执行任务回调
      *

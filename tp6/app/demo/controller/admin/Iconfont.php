@@ -19,11 +19,11 @@ class Iconfont extends AdminController
 {
     /**
      * 阿里图标库
-     * @return string
+     * @return \think\response\Redirect
      */
     public function aliIconFont()
     {
-        return View::fetch('ali_iconfont');
+        return redirect(build_url('/admin/iconfont/index'));
     }
 
     /**

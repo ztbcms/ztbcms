@@ -331,7 +331,7 @@
                         var that = this;
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.api/getDirectUploadCredential')}",
+                                url: "{:api_url('api/upload/credential')}",
                                 type: 'GET',
                                 headers: {
                                     'Authorization': 'Bearer ' + that.jwtToken
@@ -459,7 +459,7 @@
                         var that = this;
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.api/saveDirectUploadRecord')}",
+                                url: "{:api_url('api/upload/record')}",
                                 type: 'POST',
                                 headers: {
                                     'Authorization': 'Bearer ' + that.jwtToken

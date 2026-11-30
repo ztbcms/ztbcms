@@ -5,6 +5,7 @@
 
 namespace app\common\service\cron;
 
+use think\facade\Db;
 use think\facade\Log;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
@@ -251,6 +252,11 @@ class CronService extends BaseService
                 return false;
             }
         } catch (\ReflectionException $e) {
+            return false;
+        }
+
+        $module = $normalized::REQUIRED_MODULE;
+        if ($module !== '' && !Db::name('module')->where('module', ucfirst($module))->value('module')) {
             return false;
         }
 

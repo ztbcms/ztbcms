@@ -1,9 +1,9 @@
 <?php
 
-use app\common\libs\downloader\DownloaderTool;
-use app\common\libs\downloader\SsrfGuard;
+use app\downloader\libs\DownloaderTool;
+use app\downloader\libs\SsrfGuard;
 use app\common\model\upload\AttachmentModel;
-use app\common\service\downloader\DownloaderService;
+use app\downloader\service\DownloaderService;
 use think\App;
 use think\facade\Cache;
 use think\facade\Config;
@@ -246,7 +246,7 @@ try {
     );
 
     // 8. 真实 cURL 传输层回归：验证禁用继承环境代理且 CURLOPT_RESOLVE 绑定生效
-    $toolSource = file_get_contents(dirname(__DIR__) . '/app/common/libs/downloader/DownloaderTool.php');
+    $toolSource = file_get_contents(dirname(__DIR__) . '/app/downloader/libs/DownloaderTool.php');
     assertSsrf(
         is_string($toolSource) && strpos($toolSource, 'CURLOPT_FOLLOWLOCATION, false') !== false,
         'DownloaderTool 必须显式禁用 CURLOPT_FOLLOWLOCATION'

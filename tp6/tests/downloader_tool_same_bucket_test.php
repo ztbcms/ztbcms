@@ -1,6 +1,6 @@
 <?php
 
-use app\common\libs\downloader\DownloaderTool;
+use app\downloader\libs\DownloaderTool;
 use app\common\model\upload\AttachmentModel;
 use think\App;
 use think\facade\Cache;
