@@ -172,7 +172,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 - 路径：`GET /common/upload.upload/getUploadToken`
 - 身份约束：仅从服务端后台登录态读取当前登录管理员 `id`，固定 `user_type=admin`，忽略请求参数中的 `user_id`、`user_type`。
-- 场景与用途隔离：使用独立的 `upload` JWT 场景（优先读取环境变量 `jwt.secret_key_upload`，未配置时回退默认密钥 `jwt.secret_key`）签发，并在载荷中声明 `purpose=upload`，仅可用于 `api/upload/*` 上传接口，无法通过前台 `BaseApi` 接口鉴权。
+- 场景与用途隔离：使用独立的 `upload` JWT 场景（优先读取环境变量 `jwt.secret_key_upload`，未配置时回退默认密钥 `jwt.secret_key`）签发，并在载荷中声明 `purpose=upload`，仅可用于上传接口（含过渡期的旧地址），无法通过前台 `BaseApi` 接口鉴权。
 - 有效期：默认 5 分钟（300 秒），接口返回 `token`、`expire_time` 与 `ttl`，供前端在即将过期时自动刷新。
 - 权限说明：`Upload::getUploadToken` 已配置 `$noNeedPermission = ['getUploadToken']`，任意已登录后台角色均可获取自己的上传凭证。
 
@@ -264,6 +264,8 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 上传 JWT 由服务端在验证用户身份后签发。原模拟登录入口已移除；接入业务登录时可参考以下签发步骤。
 
 ```php
+use app\common\service\jwt\JwtService;
+
 // $userId 来自已经完成身份验证的用户。
 $token = (new JwtService('upload'))->createToken([
     'uid' => $userId,

@@ -316,7 +316,7 @@ class DirectUploader {
     }
 
     // 上传文件
-    async upload(file, module = 'image', onProgress) {
+    async upload(file, onProgress) {
         // 1. 获取凭证
         const credRes = await this.getCredential(file.name);
         if (!credRes.status) {
@@ -409,7 +409,7 @@ const uploader = new DirectUploader({
     token: 'your-jwt-token'
 });
 
-uploader.upload(file, 'image', (percent) => {
+uploader.upload(file, (percent) => {
     console.log('上传进度:', percent);
 }).then(res => {
     console.log('上传成功:', res);
