@@ -117,7 +117,7 @@ class LocalDriver extends UploadDriver
             'module' => $module,
             'fileext' => $normalizedExt,
             'file_dir' => $fileDir,
-            'upload_url' => '/common/upload.api/uploadLocalDirect',
+            'upload_url' => '/api/upload/local-direct',
             'domain' => $this->fileDomain,
         ];
     }

@@ -122,7 +122,7 @@
                 <el-collapse-item title="1. 获取直传凭证" name="1">
                     <pre style="background: #f5f7fa; padding: 10px; overflow: auto;">
 // 获取直传凭证接口
-GET /common/upload.api/getDirectUploadCredential?filename=test.jpg
+GET /api/upload/credential?filename=test.jpg
 
 // 响应示例 (本地存储)
 {
@@ -132,7 +132,7 @@ GET /common/upload.api/getDirectUploadCredential?filename=test.jpg
         "module": "image",
         "fileext": "jpg",
         "file_dir": "image/20240101/",
-        "upload_url": "/common/upload.api/uploadLocalDirect",
+        "upload_url": "/api/upload/local-direct",
         "domain": "http://localhost"
     }
 }
@@ -264,7 +264,7 @@ async function uploadToQiniu(file, credential) {
                 <el-collapse-item title="5. 上传完成后保存记录（所有驱动）" name="5">
                     <pre style="background: #f5f7fa; padding: 10px; overflow: auto;">
 // 直传完成后，调用接口保存附件记录到数据库
-POST /common/upload.api/saveDirectUploadRecord
+POST /api/upload/record
 
 // 请求参数
 {
@@ -308,8 +308,8 @@ class DirectUploader {
     }
 
     // 获取直传凭证
-    async getCredential(module = 'image') {
-        const res = await fetch(this.apiBase + '/common/upload.api/getDirectUploadCredential?module=' + module, {
+    async getCredential(filename) {
+        const res = await fetch(this.apiBase + '/api/upload/credential?filename=' + encodeURIComponent(filename), {
             headers: this.getHeaders()
         });
         return res.json();
@@ -318,7 +318,7 @@ class DirectUploader {
     // 上传文件
     async upload(file, module = 'image', onProgress) {
         // 1. 获取凭证
-        const credRes = await this.getCredential(module);
+        const credRes = await this.getCredential(file.name);
         if (!credRes.status) {
             throw new Error(credRes.msg || '获取凭证失败');
         }
@@ -337,7 +337,7 @@ class DirectUploader {
         }
 
         // 3. 所有驱动统一保存记录
-        const saveRes = await fetch(this.apiBase + '/common/upload.api/saveDirectUploadRecord', {
+        const saveRes = await fetch(this.apiBase + '/api/upload/record', {
             method: 'POST',
             headers: {
                 ...this.getHeaders(),
@@ -484,7 +484,7 @@ uploader.upload(file, 'image', (percent) => {
                         var that = this;
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.api/getUploadConfig')}",
+                                url: "{:api_url('api/upload/config')}",
                                 type: 'GET',
                                 headers: {
                                     'Authorization': 'Bearer ' + that.jwtToken
@@ -537,7 +537,7 @@ uploader.upload(file, 'image', (percent) => {
                         }
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.api/getDirectUploadCredential')}",
+                                url: "{:api_url('api/upload/credential')}",
                                 type: 'GET',
                                 data: requestData,
                                 headers: {
@@ -845,7 +845,7 @@ uploader.upload(file, 'image', (percent) => {
 
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.api/saveDirectUploadRecord')}",
+                                url: "{:api_url('api/upload/record')}",
                                 type: 'POST',
                                 headers: {
                                     'Authorization': 'Bearer ' + that.jwtToken

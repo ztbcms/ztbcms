@@ -84,13 +84,13 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 ## 3. API 接口说明
 
-`common/upload.api/*` 接口启用 JWT 鉴权，请在 Header 中传入：
+`api/upload/*` 接口启用 JWT 鉴权，请在 Header 中传入：
 
 `Authorization: Bearer <token>`
 
 ### 3.1 获取前台上传配置
 
-- 路径：`GET /common/upload.api/getUploadConfig`
+- 路径：`GET /api/upload/config`
 - 用途：获取前台上传大小、后缀白名单。
 
 返回示例：
@@ -111,7 +111,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 ### 3.2 统一上传接口（保存附件记录）
 
-- 路径：`POST /common/upload.api/upload`
+- 路径：`POST /api/upload/file`
 - 表单：
   - `file`（必填）
   - `is_private`（可选，`0|1`）
@@ -124,7 +124,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 ### 3.3 本地直传（仅上传文件，不保存记录）
 
-- 路径：`POST /common/upload.api/uploadLocalDirect`
+- 路径：`POST /api/upload/local-direct`
 - 表单：
   - `file`（必填）
   - `module`（可选）
@@ -137,20 +137,20 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 ### 3.4 获取直传凭证
 
-- 路径：`GET /common/upload.api/getDirectUploadCredential`
+- 路径：`GET /api/upload/credential`
 - 参数：
   - `filename`（必填，用于识别后缀与模块）
   - `driver`（可选，`Local|Aliyun|Qiniu`）
 
 说明：
 
-- `Local`：返回 `upload_url=/common/upload.api/uploadLocalDirect`。
+- `Local`：返回 `upload_url=/api/upload/local-direct`。
 - `Aliyun`：返回 STS 临时凭证（需配置 `attachment_aliyun_sts_role_arn` 才支持）。
 - `Qiniu`：返回上传 `token`、`object_key`、`upload_url` 等参数。
 
 ### 3.5 保存直传记录
 
-- 路径：`POST /common/upload.api/saveDirectUploadRecord`
+- 路径：`POST /api/upload/record`
 - 参数：
   - `filepath`（必填）
   - `filename`（必填）
@@ -172,7 +172,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 - 路径：`GET /common/upload.upload/getUploadToken`
 - 身份约束：仅从服务端后台登录态读取当前登录管理员 `id`，固定 `user_type=admin`，忽略请求参数中的 `user_id`、`user_type`。
-- 场景与用途隔离：使用独立的 `upload` JWT 场景（优先读取环境变量 `jwt.secret_key_upload`，未配置时回退默认密钥 `jwt.secret_key`）签发，并在载荷中声明 `purpose=upload`，仅可用于 `common/upload.api/*` 上传接口，无法通过前台 `BaseApi` 接口鉴权。
+- 场景与用途隔离：使用独立的 `upload` JWT 场景（优先读取环境变量 `jwt.secret_key_upload`，未配置时回退默认密钥 `jwt.secret_key`）签发，并在载荷中声明 `purpose=upload`，仅可用于 `api/upload/*` 上传接口，无法通过前台 `BaseApi` 接口鉴权。
 - 有效期：默认 5 分钟（300 秒），接口返回 `token`、`expire_time` 与 `ttl`，供前端在即将过期时自动刷新。
 - 权限说明：`Upload::getUploadToken` 已配置 `$noNeedPermission = ['getUploadToken']`，任意已登录后台角色均可获取自己的上传凭证。
 
@@ -248,3 +248,27 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 - 驱动不支持直传（例如阿里云未配置 `STS RoleArn`）。
 - 直传完成但未调用 `saveDirectUploadRecord`，导致附件库无记录。
 
+
+## 旧客户端迁移
+
+旧版地址在过渡期继续接受请求，使用相同的上传凭证与业务实现。请按下表更新客户端。
+
+| 旧路径 | 新路径 |
+| --- | --- |
+| `/common/upload.api/getUploadConfig` | `GET /api/upload/config` |
+| `/common/upload.api/upload` | `POST /api/upload/file` |
+| `/common/upload.api/uploadLocalDirect` | `POST /api/upload/local-direct` |
+| `/common/upload.api/getDirectUploadCredential` | `GET /api/upload/credential` |
+| `/common/upload.api/saveDirectUploadRecord` | `POST /api/upload/record` |
+
+上传 JWT 由服务端在验证用户身份后签发。原模拟登录入口已移除；接入业务登录时可参考以下签发步骤。
+
+```php
+// $userId 来自已经完成身份验证的用户。
+$token = (new JwtService('upload'))->createToken([
+    'uid' => $userId,
+    'user_type' => 'user',
+    'purpose' => 'upload',
+    'exp' => time() + 300,
+]);
+```
