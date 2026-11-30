@@ -5,7 +5,8 @@ namespace app\install\service;
 use think\facade\App;
 use think\facade\Db;
 use think\facade\Log;
-use app\admin\service\ModuleService;
+use app\common\contract\ModuleLifecycle;
+use app\common\service\InstallState;
 use app\common\libs\helper\SqlHelper;
 use app\common\libs\helper\StringHelper;
 
@@ -17,7 +18,7 @@ class InstallService
     const MAX_PHP_VERSION = '8.4';
     const MIN_MANAGER_PWD_LENGTH = 6;
     const INSTALL_FINISHED_STEP = 999999;
-    const ENV_INSTALL_MARKER = '### ZTBCMS_INSTALL_START ###';
+    const ENV_INSTALL_MARKER = InstallState::ENV_INSTALL_MARKER;
 
     /**
      * 命令行安装状态缓存
@@ -326,7 +327,7 @@ class InstallService
      */
     public function hasInstallLock(): bool
     {
-        return is_file(install_lock_path());
+        return InstallState::hasInstallLock();
     }
 
     /**
@@ -336,13 +337,7 @@ class InstallService
      */
     public function hasInstallEnvBlock(): bool
     {
-        $envPath = root_path() . '.env';
-        if (!is_file($envPath) || !is_readable($envPath)) {
-            return false;
-        }
-
-        $content = file_get_contents($envPath);
-        return is_string($content) && strpos($content, self::ENV_INSTALL_MARKER) !== false;
+        return InstallState::hasInstallEnvBlock();
     }
 
     /**
@@ -352,7 +347,7 @@ class InstallService
      */
     public function isInstalled(): bool
     {
-        return $this->hasInstallLock() || $this->hasInstallEnvBlock();
+        return InstallState::isInstalled();
     }
 
     /**
@@ -532,7 +527,7 @@ class InstallService
                 throw new \RuntimeException('添加管理员失败');
             }
 
-            $moduleService = new ModuleService();
+            $moduleService = app(ModuleLifecycle::class);
             foreach (['admin', 'common'] as $module) {
                 $moduleRes = $moduleService->install($module);
                 if (!$moduleRes['status']) {
@@ -689,7 +684,7 @@ class InstallService
     {
         $logs = [];
         $hasError = false;
-        $moduleService = new ModuleService();
+        $moduleService = app(ModuleLifecycle::class);
 
         $logs[] = $this->buildLogItem(true, '检测到上一次未完成安装，开始清理残留');
 

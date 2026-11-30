@@ -70,7 +70,7 @@
         }
 
         function gonext() {
-            window.location.href = "{:api_url('/install/index/step5')}";
+            window.location.href = "{:api_url('/admin/login/index')}";
         }
 
         $(document).ready(function () {

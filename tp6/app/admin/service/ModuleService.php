@@ -9,10 +9,7 @@ namespace app\admin\service;
 
 use Throwable;
 use think\facade\Db;
-use app\admin\libs\module\ModuleInstaller;
 use app\admin\libs\module\ModuleMenuSynchronizer;
-use app\admin\libs\module\ModuleUninstaller;
-use app\common\service\BaseService;
 
 /**
  * 模块服务
@@ -20,7 +17,7 @@ use app\common\service\BaseService;
  *
  * @package app\admin\service
  */
-class ModuleService extends BaseService
+class ModuleService extends ModuleLifecycleService
 {
     //系统模块，隐藏
     const SystemModuleList = ['admin', 'common', 'install'];
@@ -39,44 +36,6 @@ class ModuleService extends BaseService
     {
         $map = $this->getInstallModuleMap()['data'];
         return isset($map[strtolower($module)]);
-    }
-
-    /**
-     * 安装模块
-     *
-     * @param $module
-     *
-     * @return array|int|string
-     * @throws \think\db\exception\DataNotFoundException
-     * @throws \think\db\exception\DbException
-     * @throws \think\db\exception\ModelNotFoundException
-     */
-    function install($module)
-    {
-        $moduleName = strtolower($module);
-        if (empty($moduleName)) {
-            return self::createReturn(false, null, '参数异常');
-        }
-        $installer = new ModuleInstaller($moduleName);
-        return $installer->run();
-    }
-
-    /**
-     * 卸载模块
-     *
-     * @param $module
-     *
-     * @return array|int|string
-     * @throws \think\db\exception\DbException
-     */
-    function uninstall($module)
-    {
-        $moduleName = strtolower($module);
-        if (empty($moduleName)) {
-            return self::createReturn(false, null, '参数异常');
-        }
-        $installer = new ModuleUninstaller($moduleName);
-        return $installer->run();
     }
 
     /**
