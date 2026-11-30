@@ -285,9 +285,9 @@ if ($inputCode === $storedCode) {
 }
 ```
 
-### 场景 3：分布式锁（配合 Lock 组件）
+### 场景 3：分布式锁
 
-KV 组件是 Lock 组件的基础，用于实现分布式锁：
+使用 KV 组件可以实现简单的分布式锁：
 
 ```php
 use app\common\service\kv\KV;
