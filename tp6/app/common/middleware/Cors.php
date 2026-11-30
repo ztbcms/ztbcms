@@ -16,7 +16,8 @@ class Cors
         'Access-Control-Allow-Credentials' => 'true',
         'Access-Control-Max-Age' => 3600,
         'Access-Control-Allow-Methods' => 'GET, POST, PATCH, PUT, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers' => '*',
+        // 浏览器要求预检显式允许 Authorization。
+        'Access-Control-Allow-Headers' => 'Authorization, Content-Type, X-Requested-With, *',
     ];
 
     /**

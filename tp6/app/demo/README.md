@@ -25,6 +25,6 @@
 
 #### 图片裁剪
 
-裁剪面板通过 `common/upload.upload/getUploadToken` 获取临时上传凭证，再调用 `common/upload.api/upload` 上传，完成后向父页面派发 `ZTBCMS_IMAGE_CROP_FILE` 事件（`event.detail` 包含 `name`、`url`）。
+裁剪面板通过 `common/upload.upload/getUploadToken` 获取临时上传凭证，再调用 `api/upload/file` 上传，完成后向父页面派发 `ZTBCMS_IMAGE_CROP_FILE` 事件（`event.detail` 包含 `name`、`url`）。
 
 裁剪跨域图片（如 OSS）时，图片域名需配置允许本站的 CORS，否则无法导出裁剪结果。
