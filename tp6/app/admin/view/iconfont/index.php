@@ -4,6 +4,7 @@
             <el-tab-pane label="iconfont" name="iconfont"></el-tab-pane>
             <el-tab-pane label="Element UI" name="element"></el-tab-pane>
         </el-tabs>
+        <a v-if="type === 'iconfont'" href="/statics/admin/ztbcms/iconfont/demo_index.html" target="_blank" rel="noopener">查看内置图标用法</a>
         <ul class="icon_lists">
             <template v-for="(item, index) in icon_list">
                 <li @click="doSelectItem(index)">
