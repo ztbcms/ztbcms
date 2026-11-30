@@ -15,7 +15,6 @@ ZTBCMS 框架文档，说明安装、模块机制、组件和开发约定。本�
 ## 组件
 
 - [KV 组件](./components/KVComponent.md)
-- [Lock 组件](./components/LockComponent.md)
 - [队列任务](./components/QueueComponent.md)
 - [计划任务（Cron）](./components/CronComponent.md)
 - [下载中心（Downloader）](./components/DownloaderComponent.md)

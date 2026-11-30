@@ -285,31 +285,6 @@ if ($inputCode === $storedCode) {
 }
 ```
 
-### 场景 3：分布式锁（配合 Lock 组件）
-
-KV 组件是 Lock 组件的基础，用于实现分布式锁：
-
-```php
-use app\common\service\kv\KV;
-
-$key = 'lock:task1';
-$value = uniqid(); // 唯一值标识锁的持有者
-
-// 尝试获取锁
-if (KV::addKv($key, $value)) {
-    try {
-        // 执行业务逻辑
-        // ...
-    } finally {
-        // 释放锁
-        KV::delKv($key);
-    }
-} else {
-    // 获取锁失败
-    echo '任务正在执行中，请稍后再试';
-}
-```
-
 ## 性能优化建议
 
 1. **优先使用缓存方法**：对于读取频繁的数据，优先使用 `getKvWithCache` 和 `setKvWithCache` 方法
@@ -324,7 +299,7 @@ if (KV::addKv($key, $value)) {
 2. **唯一索引**：数据库表 `key` 字段必须有唯一索引，确保 `addKv` 的原子性
 3. **序列化**：存储复杂数据类型时，建议手动序列化（如 json_encode）
 4. **超时机制**：`delExpiredKv` 基于 `update_time` 判断，不是基于缓存 TTL
-5. **并发安全**：`addKv` 是原子操作，可用于实现简单的分布式锁
+5. **单次插入**：`addKv` 依赖数据库唯一键约束保证并发下的单次插入语义，键已存在时返回 `false`（不具备自动过期释放能力）
 
 ## 与其他存储方案对比
 
