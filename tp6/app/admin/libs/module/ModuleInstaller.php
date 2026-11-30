@@ -9,6 +9,7 @@ namespace app\admin\libs\module;
 use app\common\libs\helper\SqlHelper;
 use app\admin\model\MenuModel;
 use app\admin\model\ModuleModel;
+use app\admin\service\AdminConfigService;
 use app\admin\service\ModuleService;
 use app\common\service\BaseService;
 use think\facade\Config;
@@ -150,6 +151,8 @@ class ModuleInstaller extends BaseService
             foreach ($sql as $sql_split) {
                 Db::execute($sql_split);
             }
+            // 模块 SQL 可增删站点配置，安装和卸载后均需刷新缓存。
+            AdminConfigService::getInstance()->clearConfigCache();
         }
         return self::createReturn(true, null, 'sql安装完成');
     }

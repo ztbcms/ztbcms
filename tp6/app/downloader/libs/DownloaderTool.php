@@ -3,7 +3,7 @@
  * Author: cycle_3
  */
 
-namespace app\common\libs\downloader;
+namespace app\downloader\libs;
 
 use app\admin\service\AdminConfigService;
 use app\common\model\upload\AttachmentModel;

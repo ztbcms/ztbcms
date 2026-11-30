@@ -55,7 +55,7 @@
             props: [],
             data: function() {
                 return {
-                    request_url: "{:api_url('/common/downloader.Config/index')}",
+                    request_url: "{:api_url('/downloader/Config/index')}",
                     formData: {
                         downloader_retry_switch: "",
                         downloader_retry_num: "",

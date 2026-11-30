@@ -20,10 +20,10 @@
 
 核心实现位置：
 
-- 服务层：`tp6/app/common/service/downloader/DownloaderService.php`
-- 下载工具：`tp6/app/common/libs/downloader/DownloaderTool.php`
-- 队列任务：`tp6/app/common/job/downloader/ImplementDownloaderTaskJob.php`
-- 计划任务脚本：`tp6/app/common/cronscript/Downloader*.php`
+- 服务层：`tp6/app/downloader/service/DownloaderService.php`
+- 下载工具：`tp6/app/downloader/libs/DownloaderTool.php`
+- 队列任务：`tp6/app/downloader/job/ImplementDownloaderTaskJob.php`
+- 计划任务脚本：`tp6/app/downloader/cronscript/Downloader*.php`
 
 ## 组件能力
 
@@ -35,9 +35,11 @@
 
 ## 快速开始
 
+下载中心为可选模块。在 `tp6/` 下执行 `php think module:install downloader` 安装。卸载前请暂停下载中心的 Cron、等待运行中的任务结束，并停止提交下载。排空下载队列、停止 Worker 后执行 `php think module:uninstall downloader`。卸载将删除下载任务表、配置、菜单和模块的 Cron 调度。
+
 ### 1. 配置下载中心参数
 
-后台进入下载中心配置页（路由：`/common/downloader.Config/index`），至少配置：
+后台进入下载中心配置页（路由：`/downloader/Config/index`），至少配置：
 
 - `downloader_domain`：下载文件访问域名（示例：`http://ztbcms.com`，不要以 `/` 结尾）
 - `downloader_timeout`：任务超时时间（秒）
@@ -56,9 +58,9 @@ php think queue:work --queue downloader
 
 下载中心依赖以下 Cron 脚本：
 
-- 可选：`app\common\cronscript\DownloaderImplementScript`（轮询执行待下载任务，不推荐主流程依赖）
-- 必须：`app\common\cronscript\DownloaderRetryScript`（处理失败重试）
-- 必须：`app\common\cronscript\DownloaderProcessTimeoutScript`（处理下载超时任务）
+- 可选：`app\downloader\cronscript\DownloaderImplementScript`（轮询执行待下载任务，不推荐主流程依赖）
+- 必须：`app\downloader\cronscript\DownloaderRetryScript`（处理失败重试）
+- 必须：`app\downloader\cronscript\DownloaderProcessTimeoutScript`（处理下载超时任务）
 
 ### 4. 检查目录权限
 
@@ -66,7 +68,7 @@ php think queue:work --queue downloader
 
 ## 配置项说明
 
-默认配置定义见 `tp6/app/install/data/cms.sql`：
+默认配置定义见 `tp6/app/downloader/install/Downloader.sql`：
 
 | 配置键 | 说明 | 默认值 |
 |---|---|---|
@@ -77,7 +79,7 @@ php think queue:work --queue downloader
 
 ## 任务状态与流程
 
-状态定义见 `tp6/app/common/model/downloader/DownloaderModel.php`：
+状态定义见 `tp6/app/downloader/model/DownloaderModel.php`：
 
 | 状态值 | 含义 |
 |---|---|
@@ -111,7 +113,7 @@ php think queue:work --queue downloader
 ### 创建下载任务
 
 ```php
-use app\common\service\downloader\DownloaderService;
+use app\downloader\service\DownloaderService;
 
 $res = DownloaderService::createDownloaderTask('https://example.com/a.pdf');
 // $res['status'] 为 true 时，$res['data']['downloader_id'] 可用于后续查询
@@ -144,7 +146,7 @@ $res = DownloaderService::retryDownloaderTask($downloaderId);
 
 ### 下载中心面板
 
-控制器：`tp6/app/common/controller/downloader/Panel.php`
+控制器：`tp6/app/downloader/controller/Panel.php`
 
 | 方法 | `_action` | 说明 |
 |---|---|---|
@@ -156,7 +158,7 @@ $res = DownloaderService::retryDownloaderTask($downloaderId);
 
 ### 下载记录页
 
-控制器：`tp6/app/common/controller/downloader/Log.php`
+控制器：`tp6/app/downloader/controller/Log.php`
 
 | 方法 | `_action` | 说明 |
 |---|---|---|
@@ -167,7 +169,7 @@ $res = DownloaderService::retryDownloaderTask($downloaderId);
 
 ## 数据表说明
 
-表结构定义见 `tp6/app/common/install/Common.sql`。
+表结构定义见 `tp6/app/downloader/install/Downloader.sql`。
 
 主要表：`cms_downloader`
 

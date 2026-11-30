@@ -3,7 +3,7 @@
  * Author: cycle_3
  */
 
-namespace app\common\model\downloader;
+namespace app\downloader\model;
 
 
 use think\Model;
@@ -13,7 +13,7 @@ use think\model\concern\SoftDelete;
  * 下载中心
  * Class DownloaderModel
  *
- * @package app\common\model\downloader
+ * @package app\downloader\model
  */
 class DownloaderModel extends Model
 {

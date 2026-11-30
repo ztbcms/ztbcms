@@ -3,7 +3,7 @@
  * Author: cycle_3
  */
 
-namespace app\common\controller\downloader;
+namespace app\downloader\controller;
 
 use app\admin\service\AdminConfigService;
 use app\common\controller\AdminController;

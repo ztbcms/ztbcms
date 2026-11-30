@@ -1,6 +1,6 @@
 <?php
 
-namespace app\common\libs\downloader;
+namespace app\downloader\libs;
 
 /**
  * 下载中心 SSRF 安全校验工具

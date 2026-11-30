@@ -3,11 +3,12 @@
  * Author: cycle_3
  */
 
-namespace app\common\service\downloader;
+namespace app\downloader\service;
 
-use app\common\libs\downloader\DownloaderTool;
-use app\common\libs\downloader\SsrfGuard;
-use app\common\model\downloader\DownloaderModel;
+use app\downloader\job\ImplementDownloaderTaskJob;
+use app\downloader\libs\DownloaderTool;
+use app\downloader\libs\SsrfGuard;
+use app\downloader\model\DownloaderModel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\BaseService;
 use think\Exception;
@@ -16,7 +17,7 @@ use think\facade\Queue;
 /**
  * 下载服务
  *
- * @package app\common\service\email
+ * @package app\downloader\service
  */
 class DownloaderService extends BaseService
 {
@@ -45,7 +46,7 @@ class DownloaderService extends BaseService
                 'create_time' => time(),
                 'update_time' => time()
             ]);
-            Queue::push('app\common\job\downloader\ImplementDownloaderTaskJob', [
+            Queue::push(ImplementDownloaderTaskJob::class, [
                 'downloader_id' => $downloader_id
             ], 'downloader');
             return self::createReturn(true, [
@@ -67,7 +68,7 @@ class DownloaderService extends BaseService
                     'process_start_time' => 0,
                     'process_end_time' => 0,
                 ]);
-                Queue::push('app\common\job\downloader\ImplementDownloaderTaskJob', [
+                Queue::push(ImplementDownloaderTaskJob::class, [
                     'downloader_id' => $downloader_id
                 ], 'downloader');
                 return self::createReturn(true, [
@@ -193,7 +194,7 @@ class DownloaderService extends BaseService
         $downloader->process_start_time = 0;
         $downloader->process_end_time = 0;
         $downloader->save();
-        Queue::push('app\common\job\downloader\ImplementDownloaderTaskJob', [
+        Queue::push(ImplementDownloaderTaskJob::class, [
             'downloader_id' => $downloader_id
         ], 'downloader');
         return self::createReturn(true, [], '下载任务已重启');
