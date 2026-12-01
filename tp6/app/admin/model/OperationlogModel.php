@@ -34,6 +34,11 @@ class OperationlogModel extends Model
      */
     const SENSITIVE_MASK = '******';
 
+    /**
+     * 响应日志默认最大字节数
+     */
+    private const RESPONSE_LOG_MAX_BYTES = 4096;
+
     protected $name = 'operation_log';
 
     /**
@@ -69,8 +74,10 @@ class OperationlogModel extends Model
             return false;
         }
 
-        $content = json_decode($response->getContent(), true);
-        $status = $content['status'] ?? 0;
+        $rawResponse = $response->getContent();
+        $decoded = json_decode($rawResponse, true);
+        $responseData = is_array($decoded) ? $decoded : null;
+        $status = $responseData['status'] ?? 0;
         $adminInfo = AdminUserService::getInstance()->getInfo();
         $postParams = $request->post();
         $sanitizedParams = self::sanitizeParams(is_array($postParams) ? $postParams : []);
@@ -82,7 +89,7 @@ class OperationlogModel extends Model
             'method'   => $request->method(),
             'url'      => self::sanitizeUrl((string) $request->url(), $request),
             'params'   => $encodedParams !== false ? $encodedParams : '{}',
-            'response' => self::sanitizeResponseContent((string) $response->getContent()),
+            'response' => self::sanitizeDecodedResponse($rawResponse, $responseData, self::RESPONSE_LOG_MAX_BYTES),
             'time'     => time(),
             'ip'       => ClientIpHelper::getClientIp($request),
         ];
@@ -378,50 +385,80 @@ class OperationlogModel extends Model
      * @param int    $maxLength   最大保留字节长度
      * @return string
      */
-    public static function sanitizeResponseContent(string $rawResponse, int $maxLength = 4096): string
+    public static function sanitizeResponseContent(string $rawResponse, int $maxLength = self::RESPONSE_LOG_MAX_BYTES): string
     {
-        if ($rawResponse === '') {
+        $decoded = json_decode($rawResponse, true);
+        return self::sanitizeDecodedResponse($rawResponse, is_array($decoded) ? $decoded : null, $maxLength);
+    }
+
+    /**
+     * 复用已解析的 JSON 数组，生成脱敏且限长的日志正文
+     *
+     * @param string     $rawResponse  原始响应文本
+     * @param array|null $responseData 解析后的 JSON 数组，其他响应为 null
+     * @param int        $maxLength    最大保留字节数
+     * @return string
+     */
+    private static function sanitizeDecodedResponse(string $rawResponse, ?array $responseData, int $maxLength): string
+    {
+        if ($rawResponse === '' || $maxLength <= 0) {
             return '';
         }
 
-        $decoded = json_decode($rawResponse, true);
-        if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-            $sanitized = self::sanitizeParams($decoded);
+        if ($responseData !== null) {
+            $sanitized = self::sanitizeParams($responseData);
             $encoded = json_encode($sanitized, JSON_UNESCAPED_UNICODE);
             if ($encoded === false) {
-                return '{"_redacted":true,"msg":"Response encoding failed"}';
+                $encoded = '{"_redacted":true,"msg":"Response encoding failed"}';
             }
             if (strlen($encoded) <= $maxLength) {
                 return $encoded;
             }
 
+            $metadata = ['_truncated' => true, '_original_length' => strlen($rawResponse)];
             $summary = [
-                'status'           => $sanitized['status'] ?? null,
-                'code'             => $sanitized['code'] ?? null,
-                'msg'              => isset($sanitized['msg']) && is_string($sanitized['msg'])
+                'status' => null,
+                'code'   => null,
+                'msg'    => isset($sanitized['msg']) && is_string($sanitized['msg'])
                     ? mb_strcut($sanitized['msg'], 0, 512, 'UTF-8')
                     : '',
-                '_truncated'       => true,
-                '_original_length' => strlen($rawResponse),
-            ];
-            $summaryJson = json_encode($summary, JSON_UNESCAPED_UNICODE);
-            return $summaryJson !== false ? $summaryJson : '{"_truncated":true}';
+            ] + $metadata;
+            foreach (['status', 'code'] as $field) {
+                $value = $sanitized[$field] ?? null;
+                if (is_scalar($value) && (!is_string($value) || strlen($value) <= 64)) {
+                    $summary[$field] = $value;
+                }
+            }
+            foreach ([$summary, $metadata, ['_truncated' => true]] as $candidate) {
+                $summaryJson = json_encode($candidate, JSON_UNESCAPED_UNICODE);
+                if ($summaryJson !== false && strlen($summaryJson) <= $maxLength) {
+                    return $summaryJson;
+                }
+            }
+            return $maxLength >= 2 ? '{}' : '';
         }
 
         if (preg_match('/^\s*</', $rawResponse) === 1) {
-            return '[HTML response omitted, length=' . strlen($rawResponse) . ']';
+            $text = '[HTML response omitted, length=' . strlen($rawResponse) . ']';
+        } elseif (preg_match('/(password|passwd|pwd|secret|private_key|aes_key|access_token|refresh_token|authorization|signature|ossaccesskeyid|x-amz-signature|bearer\s+[a-z0-9._-]+)/i', $rawResponse) === 1) {
+            $text = '[Sensitive non-JSON response redacted]';
+        } else {
+            $text = self::redactSignedUrlsInText($rawResponse);
+            if (!mb_check_encoding($text, 'UTF-8')) {
+                $text = mb_scrub($text, 'UTF-8');
+            }
         }
 
-        if (preg_match('/(password|passwd|pwd|secret|private_key|aes_key|access_token|refresh_token|authorization|signature|ossaccesskeyid|x-amz-signature|bearer\s+[a-z0-9._-]+)/i', $rawResponse) === 1) {
-            return '[Sensitive non-JSON response redacted]';
+        if (strlen($text) <= $maxLength) {
+            return $text;
         }
 
-        $redactedText = self::redactSignedUrlsInText($rawResponse);
-        if (strlen($redactedText) > $maxLength) {
-            return mb_strcut($redactedText, 0, $maxLength, 'UTF-8') . '...[truncated]';
+        $marker = '...[truncated]';
+        if ($maxLength <= strlen($marker)) {
+            return substr($marker, 0, $maxLength);
         }
 
-        return $redactedText;
+        return mb_strcut($text, 0, $maxLength - strlen($marker), 'UTF-8') . $marker;
     }
 
     /**
