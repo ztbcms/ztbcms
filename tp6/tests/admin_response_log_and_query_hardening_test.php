@@ -116,6 +116,7 @@ try {
 
     assertHardening(OperationlogModel::record($sensitiveResp) === true, '操作日志应记录成功');
     $savedRow = Db::name('operation_log')->order('id', 'desc')->find();
+    assertHardening((int) $savedRow['status'] === 1, '成功响应应记录业务状态 1');
     $savedResp = (string) ($savedRow['response'] ?? '');
     assertHardening(strpos($savedResp, 'eyJhbGciOi') === false, '响应体中的 token 必须脱敏');
     assertHardening(strpos($savedResp, 'AliyunSecretXYZ') === false, '响应体中的 key_secret 必须脱敏');
@@ -128,13 +129,67 @@ try {
         'status' => true,
         'code'   => 200,
         'msg'    => 'large ok',
-        'data'   => ['blob' => str_repeat('A', 8000), 'app_secret' => 'LargeSecretValue!'],
+        'data'   => ['blob' => str_repeat('A', 1024 * 1024), 'app_secret' => 'LargeSecretValue!'],
     ], JSON_UNESCAPED_UNICODE);
     $sanitizedLarge = OperationlogModel::sanitizeResponseContent($largePayload, 4096);
     $largeDecoded = json_decode($sanitizedLarge, true);
     assertHardening(is_array($largeDecoded), '超长响应脱敏截断后仍应为合法 JSON');
     assertHardening(($largeDecoded['_truncated'] ?? false) === true, '超长响应应标记 _truncated=true');
     assertHardening(strpos($sanitizedLarge, 'LargeSecretValue!') === false, '超长响应不得泄露密钥');
+    assertHardening(strlen($sanitizedLarge) <= 4096, '1 MiB 响应的摘要应在 4 KiB 内');
+    assertHardening($largeDecoded['_original_length'] === strlen($largePayload), '摘要应记录原始字节数');
+    assertHardening($largeDecoded['status'] === true && $largeDecoded['code'] === 200, '摘要应保留标准状态和状态码');
+
+    $exactText = str_repeat('A', 4096);
+    assertHardening(OperationlogModel::sanitizeResponseContent($exactText) === $exactText, '恰好 4 KiB 的文本应完整保留');
+    $overLimit = OperationlogModel::sanitizeResponseContent($exactText . 'A');
+    assertHardening(strlen($overLimit) === 4096 && substr($overLimit, -14) === '...[truncated]', '文本的截断标记应计入 4 KiB 上限');
+
+    $exactJson = '{"data":"' . str_repeat('A', 4085) . '"}';
+    assertHardening(strlen($exactJson) === 4096, 'JSON 测试数据应恰好为 4 KiB');
+    assertHardening(OperationlogModel::sanitizeResponseContent($exactJson) === $exactJson, '恰好 4 KiB 的 JSON 应完整保留');
+    $overLimitJson = '{"data":"' . str_repeat('A', 4086) . '"}';
+    $overLimitSummary = json_decode(OperationlogModel::sanitizeResponseContent($overLimitJson), true);
+    assertHardening(($overLimitSummary['_original_length'] ?? null) === 4097, '刚超过限制的 JSON 应生成摘要');
+
+    $chineseText = OperationlogModel::sanitizeResponseContent(str_repeat('中', 1400));
+    assertHardening(
+        strlen($chineseText) <= 4096 && mb_check_encoding($chineseText, 'UTF-8') && substr($chineseText, -14) === '...[truncated]',
+        '截断中文时应保留完整字符及标记'
+    );
+    $invalidText = OperationlogModel::sanitizeResponseContent("正常文本\xFF");
+    assertHardening(mb_check_encoding($invalidText, 'UTF-8'), '非法 UTF-8 字节应替换为有效字符');
+
+    foreach ([
+        json_encode(['status' => false, 'code' => str_repeat('A', 10000)]),
+        json_encode(['status' => ['data' => str_repeat('B', 5000)], 'code' => ['data' => 200]]),
+    ] as $unusualResponse) {
+        $summary = OperationlogModel::sanitizeResponseContent($unusualResponse);
+        $decodedSummary = json_decode($summary, true);
+        assertHardening(strlen($summary) <= 4096, '异常状态字段不得让 JSON 摘要超出限制');
+        assertHardening(($decodedSummary['_truncated'] ?? false) === true, '异常状态字段应生成合法 JSON 摘要');
+        assertHardening($decodedSummary['_original_length'] === strlen($unusualResponse), '异常响应摘要应保留原始字节数');
+        assertHardening($decodedSummary['code'] === null, '摘要应省略超长或嵌套 code');
+    }
+
+    $compactSummary = OperationlogModel::sanitizeResponseContent($largePayload, 64);
+    $compactDecoded = json_decode($compactSummary, true);
+    assertHardening(strlen($compactSummary) <= 64 && ($compactDecoded['_truncated'] ?? false) === true, '自定义预算应限制最终 JSON 摘要');
+    assertHardening(strlen(OperationlogModel::sanitizeResponseContent('<html>正文</html>', 20)) <= 20, 'HTML 省略提示应服从自定义预算');
+    assertHardening(strlen(OperationlogModel::sanitizeResponseContent('password=demo', 20)) <= 20, '脱敏提示应服从自定义预算');
+
+    foreach ([
+        ['{"status":false}', 0],
+        ['{"msg":"no status"}', 0],
+        ['plain response', 0],
+        [$largePayload, 1],
+    ] as [$rawResponse, $expectedStatus]) {
+        $response = Response::create($rawResponse, 'html', 200);
+        assertHardening(OperationlogModel::record($response) === true, '响应应同步记录');
+        $row = Db::name('operation_log')->order('id', 'desc')->find();
+        assertHardening((int) $row['status'] === $expectedStatus, '日志应按原有业务状态规则标记成功或失败');
+        assertHardening($row['response'] === OperationlogModel::sanitizeResponseContent($rawResponse), '写入与独立清洗入口应产生相同结果');
+    }
 
     // 历史未脱敏响应体在 adminOperationLogList 查询时也必须兜底脱敏
     Db::name('operation_log')->insert([
@@ -147,6 +202,11 @@ try {
         'params'   => '{}',
         'response' => '{"status":true,"data":{"secret_key":"HistRespSecret!"}}',
     ]);
+    $historicalText = str_repeat('中', 1400);
+    $historicalId = Db::name('operation_log')->insertGetId([
+        'url' => '/admin/Test/historicalText',
+        'response' => $historicalText,
+    ]);
     $listReq = new Request();
     $listReq->withServer(['REQUEST_METHOD' => 'GET', 'REMOTE_ADDR' => '127.0.0.1']);
     $listReq->withGet(['_action' => 'getList', 'page' => 1, 'limit' => 20]);
@@ -155,6 +215,9 @@ try {
     $opListData = $logsCtrl->adminOperationLogList($listReq)->getData();
     $opJson = (string) json_encode($opListData, JSON_UNESCAPED_UNICODE);
     assertHardening(strpos($opJson, 'HistRespSecret!') === false, 'adminOperationLogList 读取历史日志应兜底脱敏响应体');
+    $listResponses = array_column($opListData['data']['items']->toArray(), 'response', 'id');
+    assertHardening(($listResponses[$historicalId] ?? null) === $chineseText, '列表应显示截断后的历史日志');
+    assertHardening(Db::name('operation_log')->where('id', $historicalId)->value('response') === $historicalText, '读取列表时不应改写历史日志正文');
 
     // 私有附件签名 URL 在响应写入及历史列表读取时均必须脱敏
     $signedReq = new Request();

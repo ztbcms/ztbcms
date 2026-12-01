@@ -2,9 +2,8 @@
 namespace app\common\model;
 
 
-use app\admin\service\AdminConfigService;
-use think\facade\Cache;
 use think\Model;
+use app\admin\service\AdminConfigService;
 
 /**
  *  网站配置
@@ -13,11 +12,16 @@ use think\Model;
  */
 class ConfigModel extends Model
 {
+    /** @var string 站点配置表名。 */
     protected $name = 'config';
+
+    /** @var string 配置模型主键。 */
     protected $pk = "varname";
 
 
     /**
+     * 保存旧接口传入的配置，并使全量快照失效。
+     *
      * @deprecated 请使用AdminConfigService
      * @param $configs
      *
@@ -34,6 +38,7 @@ class ConfigModel extends Model
         }
         $configModel = new self();
         $configModel->saveAll($updataData);
+        AdminConfigService::getInstance()->clearConfigCache();
         return self::getConfigs(true);
     }
 

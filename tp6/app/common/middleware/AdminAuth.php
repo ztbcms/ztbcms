@@ -61,8 +61,8 @@ class AdminAuth
                 return $next($request);
             } else {
                 // 菜单验证
-                $hasPremission = $this->hasAccessPermission($userInfo['id'], $request->baseUrl());
-                if (!$hasPremission) {
+                $hasPermission = $this->hasAccessPermission($userInfo['role_id'], $request->baseUrl());
+                if (!$hasPermission) {
                     return $this->_handleNoPermiassion($request);
                 }
             }
@@ -132,12 +132,12 @@ class AdminAuth
     /**
      * 权限检测
      *
-     * @param  int|string  $user_id  用户ID
+     * @param  int|string  $roleId  已通过账号状态检查的管理员角色 ID
      * @param  string  $base_url  路由
      *
      * @return bool
      */
-    private function hasAccessPermission($user_id, string $base_url = '')
+    private function hasAccessPermission($roleId, string $base_url = '')
     {
         if (!empty($base_url)) {
             // 格式：/app/controller/action
@@ -154,7 +154,7 @@ class AdminAuth
             $action = strtoupper(request()->action());
         }
         $rbacService = new RbacService();
-        $res = $rbacService->enableUserAccess($user_id, $app, $controller, $action);
+        $res = $rbacService->enableRoleAccess($roleId, $app, $controller, $action);
         return $res['status'];
     }
 

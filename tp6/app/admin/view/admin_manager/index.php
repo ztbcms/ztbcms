@@ -81,9 +81,9 @@
                     layout="prev, pager, next, jumper"
                     :total="listQuery.total"
                     v-show="listQuery.total > 0"
-                    :current-page.sync="listQuery.page"
-                    :page-size.sync="listQuery.limit"
-                    @current-change="getList"
+                    :current-page="listQuery.page"
+                    :page-size="listQuery.limit"
+                    @current-change="changePage"
             >
             </el-pagination>
         </div>
@@ -139,19 +139,32 @@
                         }
                     })
                 },
+                changePage: function (page) {
+                    if (page !== this.listQuery.page) {
+                        this.listQuery.page = page;
+                        this.getList();
+                    }
+                },
                 getList: function () {
                     var that = this;
+                    var page = this.listQuery.page;
                     $.ajax({
                         url:"{:api_url('/admin/AdminManager/getManagerList')}",
                         type: "get",
                         dataType:"json",
                         data:{
-                            'role_id' : that.listQuery.role_id
+                            role_id: that.listQuery.role_id,
+                            page: page,
+                            limit: that.listQuery.limit
                         },
-                        success:function (res) {
-                            if(res.status){
-                                that.Manager = res.data
+                        success: function (res) {
+                            if (!res.status || page !== that.listQuery.page) {
+                                return;
                             }
+                            var data = res.data;
+                            that.Manager = data ? data.items : [];
+                            that.listQuery.page = data ? data.page : 1;
+                            that.listQuery.total = data ? data.total_items : 0;
                         }
                     })
                 },

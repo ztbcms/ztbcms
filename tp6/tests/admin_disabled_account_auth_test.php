@@ -587,11 +587,18 @@ try {
         'action' => 'index',
         'base_url' => '/admin/AdminManager/index',
     ]);
+    $userSelectCount = 0;
+    Db::listen(static function (string $sql) use (&$userSelectCount): void {
+        if (preg_match('/^\s*SELECT\b.*?\bFROM\s+["\x60]?user["\x60]?\s/is', $sql)) {
+            ++$userSelectCount;
+        }
+    });
     $resp = $middleware->handle($reqEnabledAuthorized, function () use (&$nextCalled) {
         $nextCalled = true;
         return response('ok-authorized');
     });
     assertDisabledAuthSame(true, $nextCalled, '启用账号访问已授权菜单路由应正常放行');
+    assertDisabledAuthSame(1, $userSelectCount, '菜单鉴权应只读取一次管理员表');
     assertDisabledAuthSame('ok-authorized', $resp->getContent(), '已授权菜单路由应返回控制器响应');
 
     // 5.3 访问未授权菜单路由拦截并返回 403 无权限
