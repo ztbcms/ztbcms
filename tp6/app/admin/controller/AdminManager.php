@@ -6,14 +6,17 @@
 
 namespace app\admin\controller;
 
+use think\facade\Request;
+use think\response\Json;
 use app\admin\model\AdminUserModel;
 use app\admin\model\RoleModel;
 use app\admin\service\AdminManagerService;
 use app\admin\service\AdminUserService;
 use app\admin\service\RoleService;
 use app\common\controller\AdminController;
+use app\common\libs\helper\PaginationHelper;
 use app\common\libs\helper\TreeHelper;
-use think\facade\Request;
+use app\common\service\BaseService;
 
 /**
  * 管理员
@@ -161,52 +164,67 @@ class AdminManager extends AdminController
     }
 
     /**
-     * 获取管理员列表(只能登录用户管理下级角色的成员)
-     * 当前登录角色查看指定角色时，若当前登录角色等于或高于指定角色，可以查看指定角色的管理员列表；否则没有权限展示
+     * 获取当前管理员可管理的成员，显式传入 page 时返回分页数据。
+     *
+     * @return Json
      */
     function getManagerList()
     {
-        $AdminUserModel = new AdminUserModel();
-        $RoleModel = new RoleModel();
         $roleService = new RoleService();
         $where = [];
-        $role_id = Request::param('role_id', 0);
+        $roleId = Request::param('role_id', 0);
         $userInfo = AdminUserService::getInstance()->getInfo();
         // 指定角色时，需要判断权限
-        if (!empty($role_id) && (int) $userInfo['role_id'] !== RoleModel::SUPER_ADMIN_ROLE_ID) {
+        if (!empty($roleId) && (int) $userInfo['role_id'] !== RoleModel::SUPER_ADMIN_ROLE_ID) {
             // 角色层级权限判断
-            $result = $roleService->compareRoleLevel($userInfo['role_id'], $role_id)['data'];
+            $result = $roleService->compareRoleLevel($userInfo['role_id'], $roleId)['data'];
             if ($result <= 0) {
                 return json(self::createReturn(true, null, '当前登录用户无权限操作'));
             }
         }
-        if (empty($role_id)) {
+        if (empty($roleId)) {
             // 没有指定角色，则获取当前登录用户角色的旗下角色
-            $role_list = $roleService->getRoleList()['data'];
-            $son_role_list = TreeHelper::getSonNodeFromArray($role_list, $userInfo['role_id'], ['parentKey' => 'parentid']);
-            $son_role_id_list = array_map(function ($item)
-            {
-                return $item['id'];
-            }, $son_role_list);
+            $roleList = $roleService->getRoleList()['data'];
+            $childRoles = TreeHelper::getSonNodeFromArray($roleList, $userInfo['role_id'], ['parentKey' => 'parentid']);
+            $childRoleIds = array_column($childRoles, 'id');
             // 超管可以管理全部管理员，包括其他管理角色
             if ((int) $userInfo['role_id'] === RoleModel::SUPER_ADMIN_ROLE_ID) {
-                $son_role_id_list [] = $userInfo['role_id'];
+                $childRoleIds[] = $userInfo['role_id'];
             }
-            //如果没有找到下级role_ids 则默认为0
-            $where[] = ['role_id', 'in', $son_role_id_list];
+            $where[] = ['u.role_id', 'in', $childRoleIds];
         } else {
             // 指定
-            $where[] = ['role_id', '=', $role_id];
+            $where[] = ['u.role_id', '=', $roleId];
         }
 
-        $field = 'id,avatar,create_time,email,last_login_ip,last_login_time,nickname,phone,role_id,status,update_time,username';
-        $list = $AdminUserModel->where($where)->order('id desc')->field($field)->select();
-        foreach ($list as $k => $User_value) {
-            if ($User_value['last_login_time']) {
-                $list[$k]['last_login_time'] = date("Y-m-d H:i:s", $User_value['last_login_time']);
-            }
-            $list[$k]['role_name'] = $RoleModel->where('id', '=', (int) $User_value['role_id'])->value('name');
+        $query = (new AdminUserModel())->alias('u')->where($where);
+        $paginated = Request::has('page');
+        if ($paginated) {
+            $page = PaginationHelper::normalizePage(Request::param('page'));
+            $limit = PaginationHelper::normalizeLimit(Request::param('limit'));
+            $total = (clone $query)->count();
+            $totalPages = (int) ceil($total / $limit);
+            $page = min($page, max(1, $totalPages));
+            $query->page($page, $limit);
         }
+
+        $fields = [
+            'u.id', 'u.avatar', 'u.create_time', 'u.email', 'u.last_login_ip', 'u.last_login_time',
+            'u.nickname', 'u.phone', 'u.role_id', 'u.status', 'u.update_time', 'u.username',
+            'r.name AS role_name',
+        ];
+        $list = $query->leftJoin('role r', 'r.id = u.role_id')
+            ->field($fields)->order('u.id', 'desc')->select();
+        foreach ($list as $user) {
+            if ($user['last_login_time']) {
+                $user['last_login_time'] = date('Y-m-d H:i:s', $user['last_login_time']);
+            }
+        }
+
+        if ($paginated) {
+            return json(BaseService::createReturnList(true, $list, $page, $limit, $total, $totalPages));
+        }
+
         return json(self::createReturn(true, $list));
     }
 
