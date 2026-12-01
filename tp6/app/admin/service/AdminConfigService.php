@@ -7,9 +7,11 @@
 namespace app\admin\service;
 
 
-use app\common\service\BaseService;
+use think\facade\App;
 use think\facade\Cache;
 use think\facade\Db;
+use think\Request;
+use app\common\service\BaseService;
 
 /**
  * 管理后台配置（建议使用 app\common\service\ConfigService）
@@ -24,27 +26,33 @@ class AdminConfigService extends BaseService
      */
     const CacheTagName = 'AdminConfig';
 
+    /** @var string 全量配置缓存键，沿用已有缓存格式。 */
+    private const CACHE_KEY = 'AdminConfig_';
+
+    /**
+     * 创建后台配置服务。
+     *
+     * @return self
+     */
     static function getInstance()
     {
         return new AdminConfigService();
     }
 
     /**
-     * 生成缓存key
+     * 获取配置快照所属的 HTTP 请求。CLI 任务仅读取共享缓存。
      *
-     * @param  string  $key
-     *
-     * @return string
+     * @return Request|null
      */
-    private function _makeAdminConfigCacheKey($key = '')
+    private function getConfigRequest(): ?Request
     {
-        return 'AdminConfig_'.$key;
+        return App::runningInConsole() ? null : App::get('request');
     }
 
     /**
      * 获取配置
      *
-     * @param  string  $key  配置的key,为空的时候返回全部
+     * @param  string|null  $key  配置键，为空时返回全部
      * @param  bool  $enable_cache  是否启用缓存
      *
      * @return array
@@ -54,33 +62,74 @@ class AdminConfigService extends BaseService
      */
     function getConfig($key = '', $enable_cache = true)
     {
-        $key = $key ?? '';
-        $cache_key = $this->_makeAdminConfigCacheKey($key);
-        if ($enable_cache) {
-            $cache_data = Cache::get($cache_key);
-            if (!empty($cache_data)) {
-                return self::createReturn(true, $cache_data);
-            }
+        if (!$enable_cache) {
+            $value = empty($key) ? $this->readConfigList() : $this->readConfigValue($key);
+            return self::createReturn(true, $value);
         }
-        $value = '';
+
+        $configs = $this->getCachedConfigList();
         if (empty($key)) {
-            // key为空，则获取全部配置
-            $configList = Db::name('config')->field('varname,value')->select()->toArray();
-            $value = [];
-            foreach ($configList as $i => $v) {
-                $value[$v['varname']] = $v['value'];
-            }
-        } else {
-            // key为指定配置项
-            $config = Db::name('config')->where('varname', $key)->field('varname,value')->find();
-            if ($config) {
-                $value = $config['value'];
-            }
+            return self::createReturn(true, $configs);
         }
-        if ($enable_cache) {
-            Cache::tag(self::CacheTagName)->set($cache_key, $value);
-        }
+
+        // 精确键缺失时，沿用数据库列的排序规则查找，兼容历史配置键。
+        $value = array_key_exists($key, $configs) ? $configs[$key] : $this->readConfigValue($key);
         return self::createReturn(true, $value);
+    }
+
+    /**
+     * 先读取请求内快照，再从共享缓存或数据库加载配置。
+     *
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    private function getCachedConfigList(): array
+    {
+        $request = $this->getConfigRequest();
+        $configs = $request->adminConfigSnapshot ?? null;
+        if (is_array($configs)) {
+            return $configs;
+        }
+
+        $configs = Cache::get(self::CACHE_KEY);
+        if (!is_array($configs)) {
+            $configs = $this->readConfigList();
+            Cache::tag(self::CacheTagName)->set(self::CACHE_KEY, $configs);
+        }
+        if ($request !== null) {
+            $request->adminConfigSnapshot = $configs;
+        }
+
+        return $configs;
+    }
+
+    /**
+     * 从数据库读取全量配置，保留各配置项的原始值。
+     *
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    private function readConfigList(): array
+    {
+        $rows = Db::name('config')->field('varname,value')->select();
+        $configs = [];
+        foreach ($rows as $row) {
+            $configs[$row['varname']] = $row['value'];
+        }
+        return $configs;
+    }
+
+    /**
+     * 从数据库读取单项配置，缺失时返回空字符串。
+     *
+     * @param string $key
+     * @return mixed
+     * @throws \think\db\exception\DbException
+     */
+    private function readConfigValue($key)
+    {
+        $config = Db::name('config')->where('varname', $key)->field('varname,value')->find();
+        return $config ? $config['value'] : '';
     }
 
     /**
@@ -89,15 +138,19 @@ class AdminConfigService extends BaseService
      * @param  array  $keyValue
      *
      * @return array
+     * @throws \Throwable
      */
     function updateConfig(array $keyValue = [])
     {
-        foreach ($keyValue as $key => $value) {
-            Db::name('config')->where('varname', $key)->update([
-                'value' => $value
-            ]);
+        if ($keyValue !== []) {
+            Db::transaction(function () use ($keyValue): void {
+                foreach ($keyValue as $key => $value) {
+                    Db::name('config')->where('varname', $key)->update(['value' => $value]);
+                }
+            });
+            $this->clearConfigCache();
         }
-        return self::createReturn(true, null, '配置更新完成，更新缓存后生效');
+        return self::createReturn(true, null, '配置更新完成');
     }
 
     /**
@@ -119,10 +172,16 @@ class AdminConfigService extends BaseService
     }
 
     /**
-     * 清理全部配置缓存
+     * 清理请求内配置快照和共享配置缓存。
+     *
+     * @return void
      */
     function clearConfigCache()
     {
+        $request = $this->getConfigRequest();
+        if ($request !== null) {
+            $request->adminConfigSnapshot = null;
+        }
         Cache::tag(self::CacheTagName)->clear();
     }
 }
