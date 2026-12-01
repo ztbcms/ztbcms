@@ -151,7 +151,6 @@ class Logs extends AdminController
                 }
                 $admin_operation_switch = $request->post('admin_operation_switch', '0', 'trim');
                 $getConfig = AdminConfigService::getInstance()->updateConfig(['admin_operation_switch' => $admin_operation_switch]);
-                AdminConfigService::getInstance()->clearConfigCache();
                 return json($getConfig);
             } else {
                 return view('adminOperationLogList');
