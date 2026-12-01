@@ -86,6 +86,7 @@ try {
         'connections' => [
             'admin_role_id_comparison_test' => [
                 'type' => 'sqlite',
+                'trigger_sql' => true,
                 'database' => ':memory:',
                 'prefix' => '',
                 'fields_strict' => true,
@@ -227,6 +228,65 @@ try {
     assertRoleIdComparison(
         ($mgrChildRes['status'] ?? false) === true && is_countable($mgrChildRes['data']) && count($mgrChildRes['data']) === 1,
         '超管 role_id="1" 查询指定 role_id="2" 管理员列表时应返回记录'
+    );
+
+    // 兼容旧列表、分页及历史角色数据。
+    Db::name('user')->insertAll([
+        ['id' => 10, 'username' => 'staff2', 'nickname' => '专员 2', 'role_id' => 3, 'last_login_time' => 1700000000],
+        ['id' => 11, 'username' => 'staff3', 'nickname' => '专员 3', 'role_id' => 3, 'last_login_time' => 0],
+        ['id' => 12, 'username' => 'orphan', 'nickname' => '历史孤立角色', 'role_id' => 99, 'last_login_time' => 0],
+    ]);
+    $sqlQueries = [];
+    Db::listen(function ($sql) use (&$sqlQueries) {
+        $sqlQueries[] = $sql;
+    });
+    $getManagerList = function (array $params) use ($app, $adminManagerController): array {
+        $request = new Request();
+        $request->withServer(['REQUEST_METHOD' => 'GET'])->withGet($params);
+        $app->instance('request', $request);
+        return json_decode($adminManagerController->getManagerList()->getContent(), true);
+    };
+
+    $legacy = $getManagerList(['role_id' => '3'])['data'];
+    assertRoleIdComparison(array_map('intval', array_column($legacy, 'id')) === [11, 10, 3], '旧列表应返回所有成员并按 ID 倒序');
+    assertRoleIdComparison(
+        $legacy[0]['role_name'] === '运营专员' && (int) $legacy[0]['last_login_time'] === 0
+            && $legacy[1]['last_login_time'] === date('Y-m-d H:i:s', 1700000000)
+            && !array_key_exists('password', $legacy[0]),
+        '联查应保留角色名、登录时间格式和字段白名单'
+    );
+    assertRoleIdComparison(
+        count(preg_grep('/LEFT JOIN `role`/i', $sqlQueries)) === 1
+            && count(preg_grep('/FROM `role`/i', $sqlQueries)) === 0,
+        '读取指定角色列表应联查一次并消除逐项角色查询'
+    );
+
+    $firstPage = $getManagerList(['role_id' => '3', 'page' => '1', 'limit' => '2'])['data'];
+    $lastPage = $getManagerList(['role_id' => '3', 'page' => '2', 'limit' => '2'])['data'];
+    assertRoleIdComparison(
+        $firstPage['items'] === array_slice($legacy, 0, 2) && $firstPage['total_items'] === 3
+            && $firstPage['total_pages'] === 2 && $firstPage['limit'] === 2
+            && $lastPage['items'] === array_slice($legacy, 2),
+        '分页的总数、排序与旧列表应一致'
+    );
+    assertRoleIdComparison(
+        $getManagerList(['role_id' => '3', 'page' => '99999999999999999999', 'limit' => '2'])['data'] === $lastPage,
+        '超出范围的页码应定位到末页'
+    );
+    $orphan = $getManagerList(['role_id' => '99'])['data'][0];
+    assertRoleIdComparison(array_key_exists('role_name', $orphan) && $orphan['role_name'] === null, '缺失角色应返回 null');
+
+    setTestAdminUserInfo(['id' => 2, 'role_id' => '2']);
+    $visible = $getManagerList(['page' => '1', 'limit' => '2'])['data'];
+    assertRoleIdComparison($visible === $firstPage, '普通管理员只应看到下级角色的成员和总数');
+    $denied = $getManagerList(['role_id' => '1', 'page' => '1']);
+    assertRoleIdComparison($denied['data'] === null && $denied['msg'] === '当前登录用户无权限操作', '保留越权响应');
+
+    setTestAdminUserInfo(['id' => 3, 'role_id' => '3']);
+    $empty = $getManagerList(['page' => '999', 'limit' => '1000'])['data'];
+    assertRoleIdComparison(
+        $empty === ['items' => [], 'page' => 1, 'limit' => 100, 'total_items' => 0, 'total_pages' => 0],
+        '无可见下级时应返回空页并限制每页条数'
     );
 
     // 4. RoleService::compareRoleLevel / deleteRole / AdminUserService::isAdministrator / AccessService

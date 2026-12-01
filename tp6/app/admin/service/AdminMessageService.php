@@ -109,26 +109,16 @@ class AdminMessageService extends BaseService
      */
     static function createSystemMessage($title, $content, $sender = "system", $sender_type = "system", $target = "system", $target_type = "system", $receiver_type = "admin_user_id")
     {
-        $admin_ids = Db::name('user')->where('status', 1)->column('id');
-        if ($admin_ids) {
-            foreach ($admin_ids as $uid) {
-                $data = [
-                    'title'         => $title,
-                    'content'       => $content,
-                    'sender'        => $sender,
-                    'sender_type'   => $sender_type,
-                    'target'        => $target,
-                    'target_type'   => $target_type,
-                    'receiver'      => $uid,
-                    'receiver_type' => $receiver_type,
-                    'type'          => AdminMessageModel::SYSTEM_TYPE,
-                    'create_time'   => time(),
-                ];
-                Db::name('admin_message')->insert($data);
-            }
-            return self::createReturn(true, null, '操作成功');
-        }
-        return self::createReturn(false, null, '操作失败');
+        return self::broadcastMessage(
+            $title,
+            $content,
+            $sender,
+            $sender_type,
+            $target,
+            $target_type,
+            $receiver_type,
+            AdminMessageModel::SYSTEM_TYPE
+        );
     }
 
     /**
@@ -146,28 +136,52 @@ class AdminMessageService extends BaseService
      */
     static function createGroupMessage($title, $content, $sender = "system", $sender_type = "system", $target = "system", $target_type = "system", $receiver_type = "admin_user_id")
     {
-        // 对所有管理员，发送消息
-        $admin_ids = Db::name('user')->where('status', 1)->column('id');
-        if ($admin_ids) {
-            foreach ($admin_ids as $uid) {
-                $data = [
-                    'title'         => $title,
-                    'content'       => $content,
-                    'sender'        => $sender,
-                    'sender_type'   => $sender_type,
-                    'target'        => $target,
-                    'target_type'   => $target_type,
-                    'receiver'      => $uid,
-                    'receiver_type' => $receiver_type,
-                    'create_time'   => time(),
-                ];
-                Db::name('admin_message')->insert($data);
-            }
-            return self::createReturn(true, null, '操作成功');
-        }
-        return self::createReturn(false, null, '操作失败');
+        return self::broadcastMessage($title, $content, $sender, $sender_type, $target, $target_type, $receiver_type);
     }
 
+    /**
+     * 为每位启用的管理员批量写入一条消息。
+     *
+     * @param string $title 消息标题
+     * @param string $content 消息内容
+     * @param string $sender 发送者
+     * @param string $senderType 发送者类型
+     * @param string $target 消息源
+     * @param string $targetType 消息源类型
+     * @param string $receiverType 接收者类型
+     * @param string|null $type 消息类型，null 时使用数据库默认值
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    private static function broadcastMessage($title, $content, $sender, $senderType, $target, $targetType, $receiverType, ?string $type = null): array
+    {
+        $adminIds = Db::name('user')->where('status', 1)->column('id');
+        if (!$adminIds) {
+            return self::createReturn(false, null, '操作失败');
+        }
+
+        $message = [
+            'title'         => $title,
+            'content'       => $content,
+            'sender'        => $sender,
+            'sender_type'   => $senderType,
+            'target'        => $target,
+            'target_type'   => $targetType,
+            'receiver_type' => $receiverType,
+            'create_time'   => time(),
+        ];
+        if ($type !== null) {
+            $message['type'] = $type;
+        }
+
+        $rows = [];
+        foreach ($adminIds as $adminId) {
+            $rows[] = $message + ['receiver' => $adminId];
+        }
+        Db::name('admin_message')->insertAll($rows);
+
+        return self::createReturn(true, null, '操作成功');
+    }
 
     /**
      * 更新后台消息中心
