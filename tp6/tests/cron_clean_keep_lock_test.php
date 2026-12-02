@@ -190,9 +190,9 @@ try {
         '测试 runtime 应隔离在临时目录下，实际: ' . $lockfile
     );
 
-    // 3. 启动独立子进程在临时 runtime 中对 cron.lock 持排他锁
+    // 3. 启动独立子进程在临时 runtime 中对 cron.lock 持排他锁（收到退出信号后不手动解锁直接退出，验证内核自动释放锁）
     $workerPhp = sprintf(
-        '$h = fopen(%s, "c+"); if (!$h || !flock($h, LOCK_EX | LOCK_NB)) { echo "FAIL\n"; exit(2); } echo "LOCKED\n"; fflush(STDOUT); fgets(STDIN); flock($h, LOCK_UN); fclose($h);',
+        '$h = fopen(%s, "c+"); if (!$h || !flock($h, LOCK_EX | LOCK_NB)) { echo "FAIL\n"; exit(2); } echo "LOCKED\n"; fflush(STDOUT); fgets(STDIN); exit(0);',
         var_export($lockfile, true)
     );
     $cmd = escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($workerPhp);
@@ -213,7 +213,45 @@ try {
     $inodeBeforeClean = fileinode($lockfile);
     assertCronCleanKeepLock(is_int($inodeBeforeClean), '应能获取 cron.lock 的 inode');
 
-    // 4. 持锁期间通过进程内命令与隔离的真实 CLI 子进程执行 cron:clean，均应兼容退出 0 且不删除/更换锁文件
+    // 4. 持锁期间通过带超时保护的隔离 CLI 子进程先执行 cron:clean（防止阻塞挂死），再校验进程内调用
+    $cliCleanProc = proc_open(
+        escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tempProjectRoot . '/think') . ' cron:clean',
+        [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ],
+        $cliCleanPipes
+    );
+    assertCronCleanKeepLock(is_resource($cliCleanProc), '未能启动 cron:clean 子进程');
+    fclose($cliCleanPipes[0]);
+    $cliCleanDeadline = microtime(true) + 5.0;
+    $cliCleanRunning = true;
+    while (microtime(true) < $cliCleanDeadline) {
+        $procStatus = proc_get_status($cliCleanProc);
+        if (!($procStatus['running'] ?? false)) {
+            $cliCleanRunning = false;
+            break;
+        }
+        usleep(50000);
+    }
+    if ($cliCleanRunning) {
+        @proc_terminate($cliCleanProc);
+        @fclose($cliCleanPipes[1]);
+        @fclose($cliCleanPipes[2]);
+        @proc_close($cliCleanProc);
+        throw new RuntimeException('持锁期间 cron:clean 在 5 秒内未退出，疑似阻塞等锁');
+    }
+    $cliCleanOut = stream_get_contents($cliCleanPipes[1]);
+    $cliCleanErr = stream_get_contents($cliCleanPipes[2]);
+    fclose($cliCleanPipes[1]);
+    fclose($cliCleanPipes[2]);
+    $cliCleanExit = proc_close($cliCleanProc);
+    assertCronCleanKeepLock(
+        $cliCleanExit === 0 && strpos((string) $cliCleanOut, '已清理完成') !== false,
+        '持锁期间隔离 CLI 调用 cron:clean 应快速退出并输出兼容信息，exit=' . $cliCleanExit . ' out=' . $cliCleanOut . ' err=' . $cliCleanErr
+    );
+
     $cleanCmd = new Clean();
     $cleanCmd->setApp($app);
     $cleanOutput = new Output('buffer');
@@ -221,14 +259,6 @@ try {
     $cleanOutText = $cleanOutput->fetch();
     assertCronCleanKeepLock($cleanExitCode === 0, 'cron:clean 应返回退出码 0，实际: ' . $cleanExitCode);
     assertCronCleanKeepLock(strpos($cleanOutText, '已清理完成') !== false, 'cron:clean 应保持兼容输出提示');
-
-    $cliCleanLines = [];
-    $cliCleanExit = 0;
-    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tempProjectRoot . '/think') . ' cron:clean 2>&1', $cliCleanLines, $cliCleanExit);
-    assertCronCleanKeepLock(
-        $cliCleanExit === 0 && strpos(implode("\n", $cliCleanLines), '已清理完成') !== false,
-        '持锁期间隔离 CLI 调用 cron:clean 应正常退出并输出兼容信息'
-    );
 
     clearstatcache(true, $lockfile);
     assertCronCleanKeepLock(is_file($lockfile), '执行 cron:clean 后 cron.lock 必须仍然存在');
@@ -265,8 +295,8 @@ try {
     assertCronCleanKeepLock(CronCleanKeepLockTestTask::$executedCount === 0, '持锁期间任务不得被并发执行');
     assertCronCleanKeepLock(CronSchedulingLogModel::count() === 0, '持锁拦截期间不得产生调度日志');
 
-    // 6. 释放持锁子进程退出后，恢复正常调度
-    fwrite($holderPipes[0], "release\n");
+    // 6. 让持锁子进程直接退出（不手动调用 LOCK_UN/fclose），验证内核释放锁后保留原 inode 且恢复正常调度
+    fwrite($holderPipes[0], "exit\n");
     fclose($holderPipes[0]);
     fclose($holderPipes[1]);
     fclose($holderPipes[2]);
@@ -274,6 +304,12 @@ try {
     $holderProcess = null;
     $holderPipes = [];
     assertCronCleanKeepLock($holderExit === 0, '持锁子进程应正常退出');
+
+    clearstatcache(true, $lockfile);
+    assertCronCleanKeepLock(
+        is_file($lockfile) && fileinode($lockfile) === $inodeBeforeClean,
+        '持锁进程退出后 cron.lock 应仍保留原文件与原 inode'
+    );
 
     $runAfterOut = new Output('buffer');
     $runCmd->run(new Input([]), $runAfterOut);

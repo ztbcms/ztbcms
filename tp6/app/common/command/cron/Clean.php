@@ -17,7 +17,7 @@ class Clean extends Command
     protected function configure()
     {
         $this->setName('cron:clean')
-            ->setDescription('计划任务清理缓存');
+            ->setDescription('计划任务清理（保留调度锁文件，仅作兼容保留）');
     }
 
     protected function execute(Input $input, Output $output)
