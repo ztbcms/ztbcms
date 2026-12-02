@@ -63,7 +63,7 @@ class CronService extends BaseService
         }
 
         // 使用 flock 非阻塞排他锁，避免进程异常退出后残留锁文件导致永久停摆
-        $lockfile = runtime_path() . 'cron.lock';
+        $lockfile = self::getLockFilePath();
         $lockDir = dirname($lockfile);
         if (!is_dir($lockDir)) {
             mkdir($lockDir, 0777, true);
@@ -158,6 +158,16 @@ class CronService extends BaseService
                 fclose($lockHandle);
             }
         }
+    }
+
+    /**
+     * 获取计划任务调度锁文件路径（Web 多应用与 CLI 入口共享根 runtime 目录下同一把锁）
+     *
+     * @return string
+     */
+    public static function getLockFilePath(): string
+    {
+        return root_path('runtime') . 'cron.lock';
     }
 
     /**

@@ -41,7 +41,18 @@ class CronServiceTestDummyTask extends CronScript
     }
 }
 
-$app = new App(dirname(__DIR__));
+$tp6Root = dirname(__DIR__);
+$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_flock_test_' . uniqid('', true);
+$tempProjectRoot = $tempRoot . '/project';
+$tempRuntimeDir = $tempProjectRoot . '/runtime';
+$tempCacheDir = $tempRoot . '/cache';
+mkdir($tempRuntimeDir, 0777, true);
+mkdir($tempCacheDir, 0777, true);
+symlink($tp6Root . '/app', $tempProjectRoot . '/app');
+symlink($tp6Root . '/config', $tempProjectRoot . '/config');
+symlink($tp6Root . '/vendor', $tempProjectRoot . '/vendor');
+
+$app = new App($tempProjectRoot);
 $app->initialize();
 
 error_reporting(E_ALL);
@@ -81,20 +92,13 @@ function assertCronFlockLock(bool $condition, string $message): void
 
 $originalDbConfig = Config::get('database');
 $originalCacheConfig = Config::get('cache');
-$originalRuntimePath = $app->getRuntimePath();
-
-$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_flock_test_' . uniqid('', true);
-$tempRuntimeDir = $tempRoot . '/runtime';
-$tempCacheDir = $tempRoot . '/cache';
-mkdir($tempRuntimeDir, 0777, true);
-mkdir($tempCacheDir, 0777, true);
 
 $holderProcess = null;
 $holderPipes = [];
+$exitCode = 0;
 
 try {
-    // 1. 隔离 runtime_path()、缓存目录与内存 SQLite 数据库
-    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+    // 1. 隔离临时项目根（root_path('runtime')）、缓存目录与内存 SQLite 数据库
 
     Config::set([
         'default' => 'cron_flock_test',
@@ -172,6 +176,11 @@ try {
         strpos($serviceSource, 'unlink($lockfile)') === false,
         'CronService.php 不应 unlink 锁文件以免造成 inode 竞态'
     );
+    assertCronFlockLock(
+        strpos($serviceSource, "root_path('runtime') . 'cron.lock'") !== false
+        && strpos($serviceSource, "runtime_path() . 'cron.lock'") === false,
+        'CronService.php 必须使用 root_path(\'runtime\') 共享锁路径而非受 MultiApp 影响的 runtime_path()'
+    );
     foreach (['Index.php' => $indexSource, 'Run.php' => $runSource] as $filename => $source) {
         assertCronFlockLock(
             is_string($source) && strpos($source, 'CronService::runScheduler(') !== false,
@@ -183,7 +192,11 @@ try {
         );
     }
 
-    $lockfile = runtime_path() . 'cron.lock';
+    $lockfile = CronService::getLockFilePath();
+    assertCronFlockLock(
+        $lockfile === $tempRuntimeDir . DIRECTORY_SEPARATOR . 'cron.lock',
+        'CronService::getLockFilePath() 应指向根 runtime 目录下的 cron.lock，实际: ' . $lockfile
+    );
 
     // 3. 模拟进程被 kill 后残留 cron.lock 文件（文件存在但未持 flock 锁），不应阻塞调度
     file_put_contents($lockfile, 'stale-lock-from-killed-process');
@@ -362,6 +375,9 @@ try {
     );
 
     echo "cron_flock_lock_test passed\n";
+} catch (\Throwable $e) {
+    $exitCode = 1;
+    fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
 } finally {
     if (is_resource($holderProcess)) {
         foreach ($holderPipes as $pipe) {
@@ -372,7 +388,6 @@ try {
         proc_terminate($holderProcess);
         proc_close($holderProcess);
     }
-    $app->setRuntimePath($originalRuntimePath);
     if (is_array($originalDbConfig)) {
         Config::set($originalDbConfig, 'database');
     }
@@ -386,8 +401,16 @@ try {
             RecursiveIteratorIterator::CHILD_FIRST
         );
         foreach ($items as $item) {
-            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+            if ($item->isLink() || !$item->isDir()) {
+                unlink($item->getPathname());
+            } else {
+                rmdir($item->getPathname());
+            }
         }
         rmdir($tempRoot);
     }
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
 }
