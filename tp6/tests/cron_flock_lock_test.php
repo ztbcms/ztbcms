@@ -374,6 +374,68 @@ try {
         '两个到期任务应写入 2 条 cron_log 执行日志'
     );
 
+    // 8. 跨账号只读锁文件（0444）兼容性：持锁期间冲突，释放后回退只读句柄可加锁执行
+    chmod($lockfile, 0444);
+    $roHolderPhp = sprintf(
+        '$h = fopen(%s, "rb"); if (!$h || !flock($h, LOCK_EX | LOCK_NB)) { echo "FAIL\n"; exit(2); } echo "LOCKED\n"; fflush(STDOUT); fgets(STDIN); flock($h, LOCK_UN); fclose($h);',
+        var_export($lockfile, true)
+    );
+    $holderProcess = proc_open(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($roHolderPhp), $descriptorSpec, $holderPipes);
+    assertCronFlockLock(is_resource($holderProcess), '未能启动只读锁测试子进程');
+    $roReady = fgets($holderPipes[1]);
+    assertCronFlockLock(is_string($roReady) && trim($roReady) === 'LOCKED', '只读锁测试子进程获取锁失败');
+
+    $roWebLocked = $controller->index('test_secret')->getData();
+    assertCronFlockLock(
+        ($roWebLocked['msg'] ?? '') === 'Cron is Locked',
+        '只读锁文件持锁期间 Web 应返回 Cron is Locked，实际: ' . json_encode($roWebLocked, JSON_UNESCAPED_UNICODE)
+    );
+    $roCliOut = new Output('buffer');
+    $command->run(new Input([]), $roCliOut);
+    assertCronFlockLock(
+        strpos($roCliOut->fetch(), '已存在文件锁 cron.lock') !== false,
+        '只读锁文件持锁期间 CLI 应报告锁冲突'
+    );
+
+    fwrite($holderPipes[0], "release\n");
+    fclose($holderPipes[0]);
+    fclose($holderPipes[1]);
+    fclose($holderPipes[2]);
+    $roExit = proc_close($holderProcess);
+    $holderProcess = null;
+    $holderPipes = [];
+    assertCronFlockLock($roExit === 0, '只读锁子进程应正常退出');
+
+    $roWebAfter = $controller->index('test_secret')->getData();
+    assertCronFlockLock(($roWebAfter['msg'] ?? '') === 'Cron status: finish', '只读锁释放后 Web 应正常调度');
+    $roCliAfter = new Output('buffer');
+    $command->run(new Input([]), $roCliAfter);
+    assertCronFlockLock(strpos($roCliAfter->fetch(), 'Cron status: finish') !== false, '只读锁释放后 CLI 应正常调度');
+
+    // 9. 锁文件完全不可打开时应返回 STATUS_LOCK_ERROR（HTTP 500 / CLI 非零退出码），不得误报锁冲突或调度成功
+    chmod($lockfile, 0000);
+    try {
+        $errRes = CronService::runScheduler(['check_secret' => false]);
+        assertCronFlockLock(
+            ($errRes['status'] ?? true) === false && (($errRes['data']['reason'] ?? '') === CronService::STATUS_LOCK_ERROR),
+            '锁文件不可打开时应返回 STATUS_LOCK_ERROR，实际: ' . json_encode($errRes, JSON_UNESCAPED_UNICODE)
+        );
+        $errResp = $controller->index('test_secret');
+        assertCronFlockLock(
+            $errResp->getCode() === 500 && (($errResp->getData()['msg'] ?? '') === 'Cron lock file unavailable'),
+            '锁文件不可打开时 Web 应返回 500 与 Cron lock file unavailable'
+        );
+        $errCliOut = new Output('buffer');
+        $errCliCode = $command->run(new Input([]), $errCliOut);
+        $errCliText = $errCliOut->fetch();
+        assertCronFlockLock(
+            $errCliCode === 1 && strpos($errCliText, '无法打开调度锁文件 cron.lock') !== false,
+            '锁文件不可打开时 CLI 应返回退出码 1 并提示错误，实际 code=' . $errCliCode . ' out=' . $errCliText
+        );
+    } finally {
+        @chmod($lockfile, 0644);
+    }
+
     echo "cron_flock_lock_test passed\n";
 } catch (\Throwable $e) {
     $exitCode = 1;

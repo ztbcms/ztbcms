@@ -307,6 +307,10 @@ PHP;
     assertSharedLock(is_file($tempRoot . '/runtime/cron.lock'), 'HTTP 持锁期间根 runtime/cron.lock 必须存在');
     assertSharedLock(!file_exists($tempRoot . '/runtime/common/cron.lock'), 'HTTP 调度不得在 runtime/common/ 下生成独立 cron.lock');
 
+    // 先将同一任务重置为到期，确保争用方是因为共享锁被拦截而非无到期任务
+    $resetStmt = $pdo->prepare('UPDATE cron SET next_time = ? WHERE cron_id = 1');
+    $resetStmt->execute([time() - 60]);
+
     // 在独立 CLI 进程执行 cron:run
     $cliOutLines = [];
     $cliExitCode = 0;
@@ -318,6 +322,10 @@ PHP;
     );
     $execLinesDuringA = file($stateDir . '/exec_count.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
     assertSharedLock(count($execLinesDuringA) === 1, 'HTTP 持锁期间 CLI 不得重复执行任务');
+
+    // 确认持锁方在显式释放前仍在运行
+    $statusBeforeReleaseA = proc_get_status($asyncProc);
+    assertSharedLock(($statusBeforeReleaseA['running'] ?? false) === true, '方向 A 持锁 HTTP 进程在释放信号前必须仍在运行');
 
     // 释放门闩并等待 HTTP 完成
     touch($stateDir . '/release.flag');
@@ -354,6 +362,9 @@ PHP;
     assertSharedLock(waitForFile($stateDir . '/started.flag', 10), 'CLI 调度未在超时时间内进入测试任务');
     assertSharedLock(is_file($tempRoot . '/runtime/cron.lock'), 'CLI 持锁期间根 runtime/cron.lock 必须存在');
 
+    // 先将同一任务重置为到期，确保 HTTP 争用方是因为共享锁被拦截而非无到期任务
+    $resetStmt->execute([time() - 60]);
+
     $httpConflictBody = @file_get_contents($httpUrl);
     $httpJsonB = json_decode((string) $httpConflictBody, true);
     assertSharedLock(
@@ -362,6 +373,10 @@ PHP;
     );
     $execLinesDuringB = file($stateDir . '/exec_count.log', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
     assertSharedLock(count($execLinesDuringB) === 2, 'CLI 持锁期间 HTTP 不得重复执行任务');
+
+    // 确认持锁方在显式释放前仍在运行
+    $statusBeforeReleaseB = proc_get_status($asyncProc);
+    assertSharedLock(($statusBeforeReleaseB['running'] ?? false) === true, '方向 B 持锁 CLI 进程在释放信号前必须仍在运行');
 
     // 释放门闩并等待 CLI 完成
     touch($stateDir . '/release.flag');

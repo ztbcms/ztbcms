@@ -36,6 +36,9 @@ class Index extends BaseController
         if ($reason === CronService::STATUS_LOCKED) {
             return json(['used_time' => 0, 'msg' => 'Cron is Locked']);
         }
+        if ($reason === CronService::STATUS_LOCK_ERROR) {
+            return json(['used_time' => 0, 'msg' => 'Cron lock file unavailable'], 500);
+        }
 
         return json([
             'used_time' => $data['elapsed_time'] ?? 0,
