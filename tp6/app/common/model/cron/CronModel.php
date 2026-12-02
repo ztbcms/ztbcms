@@ -76,49 +76,59 @@ class CronModel extends Model
         return createReturn($result == CronLogModel::RESULT_SUCCESS, $cronLog, $result_msg);
     }
 
-    private static function _getMouthDays($month, $isLeapYear)
+    /**
+     * 获取指定年月的总天数
+     *
+     * @param int $year  年份
+     * @param int $month 月份（1-12）
+     * @return int
+     */
+    private static function _getMonthDays(int $year, int $month): int
     {
-        if (in_array($month, array('1', '3', '5', '7', '8', '10', '12'))) {
-            $days = 31;
-        } elseif ($month != 2) {
-            $days = 30;
-        } else {
-            if ($isLeapYear) {
-                $days = 29;
-            } else {
-                $days = 28;
-            }
-        }
-        return $days;
+        return (int) date('t', mktime(0, 0, 0, $month, 1, $year));
     }
 
-    static function getNextTime($loopType, $day, $hour, $minute = 0)
+    /**
+     * 计算下一次计划任务执行时间戳
+     *
+     * @param string   $loopType 循环类型（month/week/day/hour/now）
+     * @param int|string $day    日期/星期/间隔天数
+     * @param int|string $hour   小时/间隔小时数
+     * @param int|string $minute 分钟/间隔分钟数
+     * @param int|null $now      基准时间戳，默认当前时间
+     * @return int
+     */
+    static function getNextTime($loopType, $day, $hour, $minute = 0, ?int $now = null)
     {
-        $time = time();
-        $_minute = intval(date('i', $time));
-        $_hour = date('G', $time);
-        $_day = date('j', $time);
-        $_week = date('w', $time);
-        $_month = date('n', $time);
-        $_year = date('Y', $time);
+        $time = $now ?? time();
+        $day = (int) $day;
+        $hour = (int) $hour;
+        $minute = (int) $minute;
+        $_minute = (int) date('i', $time);
+        $_hour = (int) date('G', $time);
+        $_day = (int) date('j', $time);
+        $_week = (int) date('w', $time);
+        $_month = (int) date('n', $time);
+        $_year = (int) date('Y', $time);
         $nexttime = mktime($_hour, 0, 0, $_month, $_day, $_year);
         switch ($loopType) {
             case 'month':
-                //是否闰年
-                $isLeapYear = date('L', $time);
-                //获得天数
-                $mouthDays = self::_getMouthDays($_month, $isLeapYear);
-                //最后一天
-                if ($day == 99) {
-                    $day = $mouthDays;
+                $targetYear = $_year;
+                $targetMonth = $_month;
+                $monthDays = self::_getMonthDays($targetYear, $targetMonth);
+                $targetDay = ($day === 99) ? $monthDays : max(1, min($day, $monthDays));
+                $candidate = mktime($hour, 0, 0, $targetMonth, $targetDay, $targetYear);
+                if ($candidate <= $time) {
+                    $targetMonth++;
+                    if ($targetMonth > 12) {
+                        $targetMonth = 1;
+                        $targetYear++;
+                    }
+                    $monthDays = self::_getMonthDays($targetYear, $targetMonth);
+                    $targetDay = ($day === 99) ? $monthDays : max(1, min($day, $monthDays));
+                    $candidate = mktime($hour, 0, 0, $targetMonth, $targetDay, $targetYear);
                 }
-
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour && $day == $_day) {
-                    $nexttime += ($mouthDays - $_day + $day) * 86400;
-                } else {
-                    $nexttime += ($day < $_day ? $mouthDays - $_day + $day : $day - $_day) * 86400;
-                }
+                $nexttime = $candidate;
                 break;
             case 'week':
                 $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
