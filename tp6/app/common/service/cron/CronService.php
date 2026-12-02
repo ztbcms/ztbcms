@@ -91,15 +91,26 @@ class CronService extends BaseService
                 'error_amount' => 0,
             ], 'Cron lock file unavailable');
         }
-        if (!flock($lockHandle, LOCK_EX | LOCK_NB)) {
+        $wouldBlock = 0;
+        if (!flock($lockHandle, LOCK_EX | LOCK_NB, $wouldBlock)) {
             fclose($lockHandle);
+            if ((int) $wouldBlock === 1) {
+                return self::createReturn(false, [
+                    'reason' => self::STATUS_LOCKED,
+                    'used_time' => 0,
+                    'elapsed_time' => 0,
+                    'total_amount' => 0,
+                    'error_amount' => 0,
+                ], 'Cron is Locked');
+            }
+            Log::error('Cron lock acquire failed (would_block=' . $wouldBlock . '): ' . $lockfile);
             return self::createReturn(false, [
-                'reason' => self::STATUS_LOCKED,
+                'reason' => self::STATUS_LOCK_ERROR,
                 'used_time' => 0,
                 'elapsed_time' => 0,
                 'total_amount' => 0,
                 'error_amount' => 0,
-            ], 'Cron is Locked');
+            ], 'Cron lock file unavailable');
         }
 
         $progressCallback = isset($options['on_progress']) && is_callable($options['on_progress'])
