@@ -180,7 +180,7 @@ cd tp6
 php think cron:clean
 ```
 
-用于清理 `runtime/cron.lock`（例如异常中断后遗留锁文件）。
+为保持历史命令兼容性保留；调度已采用 `flock` 文件锁机制（进程退出后由操作系统自动释放），该命令不会删除 `cron.lock`。
 
 ## HTTP 触发模式
 
@@ -232,8 +232,8 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 
 出现 `Cron is Locked` 或 `已存在文件锁 cron.lock` 时：
 
-1. 先确认是否有任务正在执行
-2. 若确认无执行进程，运行 `php think cron:clean` 清理锁
+1. 调度使用 `flock` 排他锁，异常中断后操作系统会自动释放锁，残留 `cron.lock` 文件不会阻塞后续调度
+2. 提示锁定说明确实有调度进程正在执行任务，请等待其执行完成或排查对应进程状态；无需删除 `cron.lock`（`php think cron:clean` 也会保留该锁文件以免引发并发竞态）
 
 ### 3. 类找不到
 

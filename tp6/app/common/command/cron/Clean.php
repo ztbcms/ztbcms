@@ -22,11 +22,9 @@ class Clean extends Command
 
     protected function execute(Input $input, Output $output)
     {
-        $lockfile = runtime_path() . 'cron.lock';
-        if (file_exists($lockfile)) {
-            unlink($lockfile);
-            $this->output->writeln('已清理文件：cron.lock');
-        }
-        $this->output->writeln('已清理完成');
+        // 调度锁采用 flock 机制，进程退出后由内核自动释放；保留该命令兼容旧脚本，不再删除 cron.lock
+        $output->writeln('调度锁采用 flock 机制，已保留锁文件 cron.lock（进程退出后自动释放，无需删除）');
+        $output->writeln('已清理完成');
+        return 0;
     }
 }

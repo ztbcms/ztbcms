@@ -1,0 +1,308 @@
+<?php
+
+use app\common\command\cron\Clean;
+use app\common\command\cron\Run;
+use app\common\controller\cron\Index;
+use app\common\cronscript\CronScript;
+use app\common\model\cron\CronConfigModel;
+use app\common\model\cron\CronModel;
+use app\common\model\cron\CronSchedulingLogModel;
+use app\common\service\cron\CronService;
+use think\App;
+use think\console\Input;
+use think\console\Output;
+use think\facade\Cache;
+use think\facade\Config;
+use think\facade\Db;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+require_once __DIR__ . '/helpers/TestCacheHelper.php';
+
+/**
+ * cron:clean 保留锁文件测试任务脚本
+ */
+class CronCleanKeepLockTestTask extends CronScript
+{
+    /**
+     * @var int 任务执行次数
+     */
+    public static int $executedCount = 0;
+
+    /**
+     * 执行测试任务
+     *
+     * @param mixed $cronId 任务 ID
+     * @return array
+     */
+    public function run($cronId): array
+    {
+        self::$executedCount++;
+        return self::createReturn(true, ['cron_id' => $cronId]);
+    }
+}
+
+$app = new App(dirname(__DIR__));
+$app->initialize();
+
+error_reporting(E_ALL);
+
+set_error_handler(
+    function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) {
+            return false;
+        }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+);
+
+/**
+ * 断言条件成立
+ *
+ * @param bool   $condition 条件表达式
+ * @param string $message   失败提示
+ * @return void
+ */
+function assertCronCleanKeepLock(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$originalDbConfig = Config::get('database');
+$originalCacheConfig = Config::get('cache');
+$originalRuntimePath = $app->getRuntimePath();
+
+$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_clean_test_' . uniqid('', true);
+$tempRuntimeDir = $tempRoot . '/runtime';
+$tempCacheDir = $tempRoot . '/cache';
+mkdir($tempRuntimeDir, 0777, true);
+mkdir($tempCacheDir, 0777, true);
+
+$holderProcess = null;
+$holderPipes = [];
+$exitCode = 0;
+
+try {
+    // 1. 源码核查：Clean.php 不得包含删除锁文件逻辑
+    $cleanSource = file_get_contents(dirname(__DIR__) . '/app/common/command/cron/Clean.php');
+    assertCronCleanKeepLock(
+        is_string($cleanSource) && strpos($cleanSource, 'unlink(') === false,
+        'Clean.php 不得调用 unlink() 删除锁文件'
+    );
+
+    // 2. 隔离临时 runtime、缓存与内存 SQLite 数据库
+    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+
+    Config::set([
+        'default' => 'cron_clean_test',
+        'auto_timestamp' => false,
+        'datetime_format' => 'Y-m-d H:i:s',
+        'connections' => [
+            'cron_clean_test' => [
+                'type' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => '',
+                'fields_strict' => true,
+            ],
+        ],
+    ], 'database');
+
+    configureIsolatedTestFileCache($tempCacheDir);
+    Cache::clear();
+
+    Db::execute('CREATE TABLE cron_config (
+        key VARCHAR(32) NOT NULL DEFAULT "",
+        value VARCHAR(256) NOT NULL DEFAULT "",
+        title VARCHAR(32) NOT NULL DEFAULT "",
+        descrption VARCHAR(32) NOT NULL DEFAULT ""
+    )');
+    Db::execute('CREATE TABLE cron (
+        cron_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type INTEGER DEFAULT 0,
+        subject VARCHAR(50) NOT NULL DEFAULT "",
+        loop_type VARCHAR(10) NOT NULL DEFAULT "",
+        loop_daytime VARCHAR(50) NOT NULL DEFAULT "",
+        cron_file VARCHAR(512) NOT NULL DEFAULT "",
+        isopen INTEGER NOT NULL DEFAULT 1,
+        created_time INTEGER NOT NULL DEFAULT 0,
+        modified_time INTEGER NOT NULL DEFAULT 0,
+        next_time INTEGER NOT NULL DEFAULT 0,
+        data TEXT
+    )');
+    Db::execute('CREATE TABLE cron_scheduling_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        start_time INTEGER NOT NULL,
+        end_time INTEGER NOT NULL,
+        use_time INTEGER NOT NULL,
+        error_count INTEGER NOT NULL,
+        cron_count INTEGER NOT NULL
+    )');
+    Db::execute('CREATE TABLE cron_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cron_id INTEGER NOT NULL DEFAULT 0,
+        start_time INTEGER NOT NULL DEFAULT 0,
+        end_time INTEGER NOT NULL DEFAULT 0,
+        result INTEGER NOT NULL DEFAULT 0,
+        use_time INTEGER NOT NULL DEFAULT 0,
+        result_msg TEXT
+    )');
+
+    $now = time();
+    Db::name('cron_config')->insertAll([
+        ['key' => CronConfigModel::KEY_ENABLE_CRON, 'value' => (string) CronConfigModel::ENABLE_YES, 'title' => '是否启用', 'descrption' => ''],
+        ['key' => CronConfigModel::KEY_ENABLE_SECRET_KEY, 'value' => 'clean_test_secret', 'title' => '私钥', 'descrption' => ''],
+    ]);
+    Db::name('cron')->insert([
+        'cron_id' => 1,
+        'type' => 0,
+        'subject' => '清理锁兼容性测试任务',
+        'loop_type' => 'now',
+        'loop_daytime' => '0-0-5',
+        'cron_file' => CronCleanKeepLockTestTask::class,
+        'isopen' => CronModel::OPEN_STATUS_ON,
+        'created_time' => $now - 100,
+        'modified_time' => $now - 100,
+        'next_time' => $now - 60,
+        'data' => '',
+    ]);
+
+    $lockfile = runtime_path() . 'cron.lock';
+
+    // 3. 启动独立子进程在临时 runtime 中对 cron.lock 持排他锁
+    $workerPhp = sprintf(
+        '$h = fopen(%s, "c+"); if (!$h || !flock($h, LOCK_EX | LOCK_NB)) { echo "FAIL\n"; exit(2); } echo "LOCKED\n"; fflush(STDOUT); fgets(STDIN); flock($h, LOCK_UN); fclose($h);',
+        var_export($lockfile, true)
+    );
+    $cmd = escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($workerPhp);
+    $holderProcess = proc_open($cmd, [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ], $holderPipes);
+    assertCronCleanKeepLock(is_resource($holderProcess), '未能启动持锁测试子进程');
+
+    $readyLine = fgets($holderPipes[1]);
+    assertCronCleanKeepLock(
+        is_string($readyLine) && trim($readyLine) === 'LOCKED',
+        '持锁子进程未能获取锁: ' . var_export($readyLine, true)
+    );
+    clearstatcache(true, $lockfile);
+    assertCronCleanKeepLock(is_file($lockfile), '持锁期间 cron.lock 必须存在');
+    $inodeBeforeClean = fileinode($lockfile);
+    assertCronCleanKeepLock(is_int($inodeBeforeClean), '应能获取 cron.lock 的 inode');
+
+    // 4. 持锁期间执行 cron:clean，命令应兼容退出码为 0 且不删除/不更换 cron.lock
+    $cleanCmd = new Clean();
+    $cleanCmd->setApp($app);
+    $cleanOutput = new Output('buffer');
+    $cleanExitCode = $cleanCmd->run(new Input([]), $cleanOutput);
+    $cleanOutText = $cleanOutput->fetch();
+    assertCronCleanKeepLock($cleanExitCode === 0, 'cron:clean 应返回退出码 0，实际: ' . $cleanExitCode);
+    assertCronCleanKeepLock(strpos($cleanOutText, '已清理完成') !== false, 'cron:clean 应保持兼容输出提示');
+
+    clearstatcache(true, $lockfile);
+    assertCronCleanKeepLock(is_file($lockfile), '执行 cron:clean 后 cron.lock 必须仍然存在');
+    assertCronCleanKeepLock(
+        fileinode($lockfile) === $inodeBeforeClean,
+        '执行 cron:clean 后 cron.lock 的 inode 不得发生变化'
+    );
+
+    // 5. 持锁期间执行调度（Service、Run 命令与 Web 入口）均应仍报告锁冲突，任务不得执行
+    CronCleanKeepLockTestTask::$executedCount = 0;
+
+    $serviceLocked = CronService::runScheduler(['check_secret' => false]);
+    assertCronCleanKeepLock(
+        ($serviceLocked['status'] ?? true) === false && (($serviceLocked['data']['reason'] ?? '') === CronService::STATUS_LOCKED),
+        'cron:clean 后持锁期间 CronService 仍应互斥返回 locked'
+    );
+
+    $runCmd = new Run();
+    $runCmd->setApp($app);
+    $runLockedOut = new Output('buffer');
+    $runCmd->run(new Input([]), $runLockedOut);
+    $runLockedText = $runLockedOut->fetch();
+    assertCronCleanKeepLock(
+        strpos($runLockedText, '已存在文件锁 cron.lock') !== false,
+        'cron:clean 后持锁期间 cron:run 仍应输出锁冲突，实际: ' . $runLockedText
+    );
+
+    $controller = new Index($app);
+    $webLockedData = $controller->index('clean_test_secret')->getData();
+    assertCronCleanKeepLock(
+        ($webLockedData['msg'] ?? '') === 'Cron is Locked',
+        'cron:clean 后持锁期间 Web 调度仍应返回 Cron is Locked'
+    );
+    assertCronCleanKeepLock(CronCleanKeepLockTestTask::$executedCount === 0, '持锁期间任务不得被并发执行');
+    assertCronCleanKeepLock(CronSchedulingLogModel::count() === 0, '持锁拦截期间不得产生调度日志');
+
+    // 6. 释放持锁子进程退出后，恢复正常调度
+    fwrite($holderPipes[0], "release\n");
+    fclose($holderPipes[0]);
+    fclose($holderPipes[1]);
+    fclose($holderPipes[2]);
+    $holderExit = proc_close($holderProcess);
+    $holderProcess = null;
+    $holderPipes = [];
+    assertCronCleanKeepLock($holderExit === 0, '持锁子进程应正常退出');
+
+    $runAfterOut = new Output('buffer');
+    $runCmd->run(new Input([]), $runAfterOut);
+    $runAfterText = $runAfterOut->fetch();
+    assertCronCleanKeepLock(
+        strpos($runAfterText, 'Cron status: finish') !== false,
+        '持锁进程退出后 cron:run 应恢复正常调度，实际: ' . $runAfterText
+    );
+    assertCronCleanKeepLock(CronCleanKeepLockTestTask::$executedCount === 1, '持锁进程退出后应正常执行 1 次到期任务');
+    assertCronCleanKeepLock(CronSchedulingLogModel::count() === 1, '恢复调度后应写入 1 条调度日志');
+
+    // 7. 通过真实 CLI 进程调用 php think cron:clean 验证命令注册与退出码兼容性
+    $cliCleanLines = [];
+    $cliCleanExit = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/think') . ' cron:clean 2>&1', $cliCleanLines, $cliCleanExit);
+    assertCronCleanKeepLock(
+        $cliCleanExit === 0 && strpos(implode("\n", $cliCleanLines), '已清理完成') !== false,
+        '真实 CLI 调用 php think cron:clean 应正常退出并输出兼容信息'
+    );
+
+    echo "cron_clean_keep_lock_test passed\n";
+} catch (\Throwable $e) {
+    $exitCode = 1;
+    fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+} finally {
+    if (is_resource($holderProcess)) {
+        foreach ($holderPipes as $pipe) {
+            if (is_resource($pipe)) {
+                @fclose($pipe);
+            }
+        }
+        @proc_terminate($holderProcess);
+        @proc_close($holderProcess);
+    }
+    $app->setRuntimePath($originalRuntimePath);
+    if (is_array($originalDbConfig)) {
+        Config::set($originalDbConfig, 'database');
+    }
+    if (is_array($originalCacheConfig)) {
+        Config::set($originalCacheConfig, 'cache');
+    }
+    restore_error_handler();
+    if (is_dir($tempRoot)) {
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($tempRoot, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            if ($item->isLink() || !$item->isDir()) {
+                @unlink($item->getPathname());
+            } else {
+                @rmdir($item->getPathname());
+            }
+        }
+        @rmdir($tempRoot);
+    }
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
+}
