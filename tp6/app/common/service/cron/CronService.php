@@ -51,7 +51,7 @@ class CronService extends BaseService
         if (!empty($options['check_secret'])) {
             $expectedSecret = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
             $providedSecret = (string) ($options['secret_key'] ?? '');
-            if (!hash_equals($expectedSecret, $providedSecret)) {
+            if (trim($expectedSecret) === '' || !hash_equals($expectedSecret, $providedSecret)) {
                 return self::createReturn(false, [
                     'reason' => self::STATUS_INVALID_SECRET,
                     'used_time' => 0,

@@ -204,6 +204,7 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 
 说明：
 
+- 必须显式配置非空 `secret_key` 后才能通过 HTTP 入口触发调度；若配置缺失或为空（含纯空白字符），HTTP 调度会直接拒绝并返回 `Secret key invalidated`（不影响 CLI `php think cron:run` 独立运行）
 - `secret_key` 不匹配会返回 `Secret key invalidated`
 - 调度被锁定时返回 `Cron is Locked`
 - 功能关闭时返回 `Cron status: stop`

@@ -282,10 +282,20 @@ class Dashboard extends AdminController
         if (!$request->isPost()) {
             return self::returnMethodNotAllowedJson();
         }
-        $secretKey = $request->param('secret_key');
-        $res = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->update([
-            'value' => $secretKey
-        ]);
+        $secretKey = trim((string) $request->param('secret_key', ''));
+        $exists = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->findOrEmpty();
+        if ($exists->isEmpty()) {
+            $res = CronConfigModel::create([
+                'key' => CronConfigModel::KEY_ENABLE_SECRET_KEY,
+                'value' => $secretKey,
+                'title' => '私钥',
+                'descrption' => 'Web调度密钥，留空则禁用Web调度',
+            ]);
+        } else {
+            $res = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->update([
+                'value' => $secretKey,
+            ]);
+        }
         return self::createReturn(true, $res, '更新成功');
     }
 

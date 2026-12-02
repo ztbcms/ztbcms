@@ -25,7 +25,10 @@ class CronConfigModel extends Model
     {
         $cronConfig = $this->column('value', 'key');
         $cronStatus = $this->_getCronExecuteStatus();
-        $cronEntryUrl = api_url('/common/cron.index/index/cron_secret_key/' . $cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY]);
+        $secretKey = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
+        $cronEntryUrl = trim($secretKey) === ''
+            ? ''
+            : api_url('/common/cron.index/index/cron_secret_key/' . rawurlencode($secretKey));
         return [
             'cron_config' => $cronConfig,
             'cron_status' => $cronStatus,

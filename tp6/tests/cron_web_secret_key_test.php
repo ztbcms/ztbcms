@@ -1,0 +1,324 @@
+<?php
+
+use app\common\command\cron\Run;
+use app\common\controller\cron\Dashboard;
+use app\common\controller\cron\Index;
+use app\common\cronscript\CronScript;
+use app\common\model\cron\CronConfigModel;
+use app\common\model\cron\CronLogModel;
+use app\common\model\cron\CronModel;
+use app\common\model\cron\CronSchedulingLogModel;
+use app\common\service\cron\CronService;
+use think\App;
+use think\console\Input;
+use think\console\Output;
+use think\facade\Cache;
+use think\facade\Config;
+use think\facade\Db;
+use think\Request;
+use think\response\Json;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+require_once __DIR__ . '/helpers/TestCacheHelper.php';
+
+/**
+ * Web 调度密钥校验测试用任务脚本
+ */
+class CronWebSecretKeyTestTask extends CronScript
+{
+    /**
+     * @var int 任务执行次数计数
+     */
+    public static int $executedCount = 0;
+
+    /**
+     * 执行测试任务
+     *
+     * @param mixed $cronId 任务 ID
+     * @return array
+     */
+    public function run($cronId): array
+    {
+        self::$executedCount++;
+        return self::createReturn(true, ['cron_id' => $cronId]);
+    }
+}
+
+$app = new App(dirname(__DIR__));
+$app->initialize();
+
+error_reporting(E_ALL);
+
+set_error_handler(
+    function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) {
+            return false;
+        }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+);
+
+/**
+ * 断言条件成立
+ *
+ * @param bool   $condition 条件表达式
+ * @param string $message   失败提示
+ * @return void
+ */
+function assertCronWebSecret(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$originalDbConfig = Config::get('database');
+$originalCacheConfig = Config::get('cache');
+$originalRuntimePath = $app->getRuntimePath();
+
+$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_web_secret_test_' . uniqid('', true);
+$tempRuntimeDir = $tempRoot . '/runtime';
+$tempCacheDir = $tempRoot . '/cache';
+mkdir($tempRuntimeDir, 0777, true);
+mkdir($tempCacheDir, 0777, true);
+
+try {
+    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+
+    Config::set([
+        'default' => 'cron_web_secret_test',
+        'auto_timestamp' => false,
+        'datetime_format' => 'Y-m-d H:i:s',
+        'connections' => [
+            'cron_web_secret_test' => [
+                'type' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => '',
+                'fields_strict' => true,
+            ],
+        ],
+    ], 'database');
+
+    configureIsolatedTestFileCache($tempCacheDir);
+    Cache::clear();
+
+    Db::execute('CREATE TABLE cron_config (
+        key VARCHAR(32) NOT NULL DEFAULT "",
+        value VARCHAR(256) NOT NULL DEFAULT "",
+        title VARCHAR(32) NOT NULL DEFAULT "",
+        descrption VARCHAR(32) NOT NULL DEFAULT ""
+    )');
+    Db::execute('CREATE TABLE cron (
+        cron_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        type INTEGER DEFAULT 0,
+        subject VARCHAR(50) NOT NULL DEFAULT "",
+        loop_type VARCHAR(10) NOT NULL DEFAULT "",
+        loop_daytime VARCHAR(50) NOT NULL DEFAULT "",
+        cron_file VARCHAR(512) NOT NULL DEFAULT "",
+        isopen INTEGER NOT NULL DEFAULT 1,
+        created_time INTEGER NOT NULL DEFAULT 0,
+        modified_time INTEGER NOT NULL DEFAULT 0,
+        next_time INTEGER NOT NULL DEFAULT 0,
+        data TEXT
+    )');
+    Db::execute('CREATE TABLE cron_scheduling_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        start_time INTEGER NOT NULL,
+        end_time INTEGER NOT NULL,
+        use_time INTEGER NOT NULL,
+        error_count INTEGER NOT NULL,
+        cron_count INTEGER NOT NULL
+    )');
+    Db::execute('CREATE TABLE cron_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cron_id INTEGER NOT NULL DEFAULT 0,
+        start_time INTEGER NOT NULL DEFAULT 0,
+        end_time INTEGER NOT NULL DEFAULT 0,
+        result INTEGER NOT NULL DEFAULT 0,
+        use_time INTEGER NOT NULL DEFAULT 0,
+        result_msg TEXT
+    )');
+
+    // 仅插入 enable_cron，故意缺失 secret_key 配置行
+    Db::name('cron_config')->insert([
+        'key' => CronConfigModel::KEY_ENABLE_CRON,
+        'value' => (string) CronConfigModel::ENABLE_YES,
+        'title' => '是否启用',
+        'descrption' => '1启动 0停止',
+    ]);
+
+    $now = time();
+    $insertDueTask = function () use ($now): void {
+        Db::name('cron')->where('cron_id', '>', 0)->delete();
+        Db::name('cron')->insert([
+            'cron_id' => 1,
+            'type' => 0,
+            'subject' => '密钥校验测试任务',
+            'loop_type' => 'now',
+            'loop_daytime' => '0-0-5',
+            'cron_file' => CronWebSecretKeyTestTask::class,
+            'isopen' => CronModel::OPEN_STATUS_ON,
+            'created_time' => $now - 100,
+            'modified_time' => $now - 100,
+            'next_time' => $now - 30,
+            'data' => '',
+        ]);
+    };
+
+    $controller = new Index($app);
+    $configModel = new CronConfigModel();
+    $lockfile = runtime_path() . 'cron.lock';
+
+    // 1. secret_key 配置行缺失：Web 调度应在获取锁和执行任务前被拒绝
+    $insertDueTask();
+    CronWebSecretKeyTestTask::$executedCount = 0;
+
+    foreach (['', 'any_secret'] as $provided) {
+        $resp = $controller->index($provided);
+        assertCronWebSecret($resp instanceof Json, 'Web 入口应返回 Json');
+        $data = $resp->getData();
+        assertCronWebSecret(
+            ($data['used_time'] ?? -1) === 0 && ($data['msg'] ?? '') === 'Secret key invalidated',
+            'secret_key 缺失时 Web 调度必须拒绝，实际: ' . json_encode($data, JSON_UNESCAPED_UNICODE)
+        );
+    }
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 0, 'secret_key 缺失时任务不得执行');
+    assertCronWebSecret(CronLogModel::count() === 0 && CronSchedulingLogModel::count() === 0, '被密钥拦截时不得写入任何日志');
+    assertCronWebSecret(!file_exists($lockfile), '密钥校验失败应在获取锁之前结束');
+
+    // 验证 CronConfigModel::getCronStatus() 在缺失时不抛警告且返回空入口 URL
+    $statusMissing = $configModel->getCronStatus();
+    assertCronWebSecret(($statusMissing['cron_entry_url'] ?? null) === '', 'secret_key 缺失时 cron_entry_url 应为空字符串');
+
+    // 验证 CLI 在 secret_key 缺失时仍可独立运行
+    $runCmd = new Run();
+    $runCmd->setApp($app);
+    $cliOut1 = new Output('buffer');
+    $runCmd->run(new Input([]), $cliOut1);
+    $cliText1 = $cliOut1->fetch();
+    assertCronWebSecret(strpos($cliText1, 'Cron status: finish') !== false, 'secret_key 缺失时 CLI 应能独立运行: ' . $cliText1);
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 1, 'CLI 应成功执行 1 次任务');
+
+    // 2. secret_key 为空字符串或纯空白：Web 调度均应拒绝
+    Db::name('cron_config')->insert([
+        'key' => CronConfigModel::KEY_ENABLE_SECRET_KEY,
+        'value' => '',
+        'title' => '私钥',
+        'descrption' => '',
+    ]);
+
+    foreach (['', '   '] as $configuredEmpty) {
+        Db::name('cron_config')
+            ->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)
+            ->update(['value' => $configuredEmpty]);
+
+        $insertDueTask();
+        CronWebSecretKeyTestTask::$executedCount = 0;
+
+        foreach (['', '   ', 'wrong_secret'] as $provided) {
+            $resp = $controller->index($provided);
+            $data = $resp->getData();
+            assertCronWebSecret(
+                ($data['used_time'] ?? -1) === 0 && ($data['msg'] ?? '') === 'Secret key invalidated',
+                'secret_key 为空/空白时 Web 调度必须拒绝，实际: ' . json_encode($data, JSON_UNESCAPED_UNICODE)
+            );
+        }
+        assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 0, 'secret_key 为空/空白时任务不得执行');
+
+        $statusEmpty = $configModel->getCronStatus();
+        assertCronWebSecret(($statusEmpty['cron_entry_url'] ?? null) === '', 'secret_key 为空/空白时 cron_entry_url 应为空字符串');
+    }
+
+    // 验证 CLI 在 secret_key 为空值时仍可独立运行
+    Db::name('cron_config')
+        ->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)
+        ->update(['value' => '']);
+    $cliOut2 = new Output('buffer');
+    $runCmd->run(new Input([]), $cliOut2);
+    $cliText2 = $cliOut2->fetch();
+    assertCronWebSecret(strpos($cliText2, 'Cron status: finish') !== false, 'secret_key 为空值时 CLI 应能独立运行: ' . $cliText2);
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 1, '空值下 CLI 应正常执行任务');
+
+    // 3. secret_key 为有效值，传入空值或错误值应拒绝；传入正确值应执行
+    Db::name('cron_config')
+        ->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)
+        ->update(['value' => 'valid_secret_2026']);
+
+    $insertDueTask();
+    CronWebSecretKeyTestTask::$executedCount = 0;
+
+    foreach (['', 'wrong_secret', 'valid_secret_2026 '] as $badProvided) {
+        $respBad = $controller->index($badProvided);
+        $dataBad = $respBad->getData();
+        assertCronWebSecret(
+            ($dataBad['used_time'] ?? -1) === 0 && ($dataBad['msg'] ?? '') === 'Secret key invalidated',
+            '传入无效密钥 "' . $badProvided . '" 必须拒绝，实际: ' . json_encode($dataBad, JSON_UNESCAPED_UNICODE)
+        );
+    }
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 0, '密钥错误时任务不得执行');
+
+    $respGood = $controller->index('valid_secret_2026');
+    $dataGood = $respGood->getData();
+    assertCronWebSecret(
+        ($dataGood['msg'] ?? '') === 'Cron status: finish',
+        '传入正确密钥时应完成调度，实际: ' . json_encode($dataGood, JSON_UNESCAPED_UNICODE)
+    );
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 1, '传入正确密钥时应执行 1 次任务');
+
+    $statusValid = $configModel->getCronStatus();
+    assertCronWebSecret(
+        strpos((string) ($statusValid['cron_entry_url'] ?? ''), 'valid_secret_2026') !== false,
+        '配置有效密钥后 cron_entry_url 应包含密钥路径'
+    );
+
+    // 4. Dashboard::setCronSecretKey 应兼容缺失行并修剪空白
+    Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->delete();
+    $dashboardRef = new ReflectionClass(Dashboard::class);
+    /** @var Dashboard $dashboard */
+    $dashboard = $dashboardRef->newInstanceWithoutConstructor();
+    $saveReq = new Request();
+    $saveReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
+    $saveReq->setMethod('POST');
+    $saveReq->withPost([
+        '_action' => 'setCronSecretKey',
+        'secret_key' => '  new_trimmed_secret  ',
+    ]);
+    $app->instance('request', $saveReq);
+    $saveRes = $dashboard->index($saveReq);
+    assertCronWebSecret(($saveRes['status'] ?? false) === true, 'setCronSecretKey 在配置行缺失时也应保存成功');
+    assertCronWebSecret(
+        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'new_trimmed_secret',
+        'setCronSecretKey 应保存 trim 后的密钥'
+    );
+
+    // 5. 验证安装 SQL 默认密钥仍为空字符串（不写死静态默认密钥）
+    $commonSql = file_get_contents(dirname(__DIR__) . '/app/common/install/Common.sql');
+    assertCronWebSecret(
+        is_string($commonSql) && preg_match("/\('secret_key',\s*''/", $commonSql) === 1,
+        'Common.sql 中 secret_key 默认值应保持为空字符串'
+    );
+
+    echo "cron_web_secret_key_test passed\n";
+} catch (\Throwable $e) {
+    fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+    exit(1);
+} finally {
+    $app->setRuntimePath($originalRuntimePath);
+    if (is_array($originalDbConfig)) {
+        Config::set($originalDbConfig, 'database');
+    }
+    if (is_array($originalCacheConfig)) {
+        Config::set($originalCacheConfig, 'cache');
+    }
+    restore_error_handler();
+    if (is_dir($tempRoot)) {
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($tempRoot, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        }
+        rmdir($tempRoot);
+    }
+}
