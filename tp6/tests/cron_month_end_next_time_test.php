@@ -83,6 +83,38 @@ try {
         'CronModel::getLoopData(month) 应正常返回 [nextTime, loopDaytime]'
     );
 
+    // 合法整数字符串仍应正常保存
+    $stringLoopDataRes = CronModel::getLoopData('month', ['month_day' => '99', 'month_hour' => '9']);
+    assertCronMonthEnd(
+        is_array($stringLoopDataRes) && count($stringLoopDataRes) === 2 && $stringLoopDataRes[0] > $before && $stringLoopDataRes[1] === '99-9-0',
+        'CronModel::getLoopData(month) 传入合法数字字符串时应正常返回'
+    );
+    $boundaryLoopDataRes = CronModel::getLoopData('month', ['month_day' => '1', 'month_hour' => '0']);
+    assertCronMonthEnd(
+        is_array($boundaryLoopDataRes) && $boundaryLoopDataRes[1] === '1-0-0',
+        'CronModel::getLoopData(month) 传入边界 1 日 0 时应正常返回'
+    );
+
+    // 非法日期或小时不得静默转为 0 点并保存，应返回 false
+    $invalidMonthInputs = [
+        ['month_day' => 99, 'month_hour' => 'nine'],
+        ['month_day' => 99, 'month_hour' => '9.5'],
+        ['month_day' => 99, 'month_hour' => -1],
+        ['month_day' => 99, 'month_hour' => 24],
+        ['month_day' => 99, 'month_hour' => null],
+        ['month_day' => 99, 'month_hour' => ['9']],
+        ['month_day' => 0, 'month_hour' => 9],
+        ['month_day' => 32, 'month_hour' => 9],
+        ['month_day' => 98, 'month_hour' => 9],
+        ['month_day' => 'abc', 'month_hour' => 9],
+    ];
+    foreach ($invalidMonthInputs as $badInput) {
+        assertCronMonthEnd(
+            CronModel::getLoopData('month', $badInput) === false,
+            'CronModel::getLoopData(month) 传入非法参数必须返回 false: ' . json_encode($badInput, JSON_UNESCAPED_UNICODE)
+        );
+    }
+
     echo "cron_month_end_next_time_test passed\n";
 } catch (\Throwable $e) {
     $exitCode = 1;

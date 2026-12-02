@@ -101,9 +101,6 @@ class CronModel extends Model
     static function getNextTime($loopType, $day, $hour, $minute = 0, ?int $now = null)
     {
         $time = $now ?? time();
-        $day = (int) $day;
-        $hour = (int) $hour;
-        $minute = (int) $minute;
         $_minute = (int) date('i', $time);
         $_hour = (int) date('G', $time);
         $_day = (int) date('j', $time);
@@ -113,11 +110,13 @@ class CronModel extends Model
         $nexttime = mktime($_hour, 0, 0, $_month, $_day, $_year);
         switch ($loopType) {
             case 'month':
+                $monthDay = (int) $day;
+                $monthHour = (int) $hour;
                 $targetYear = $_year;
                 $targetMonth = $_month;
                 $monthDays = self::_getMonthDays($targetYear, $targetMonth);
-                $targetDay = ($day === 99) ? $monthDays : max(1, min($day, $monthDays));
-                $candidate = mktime($hour, 0, 0, $targetMonth, $targetDay, $targetYear);
+                $targetDay = ($monthDay === 99) ? $monthDays : max(1, min($monthDay, $monthDays));
+                $candidate = mktime($monthHour, 0, 0, $targetMonth, $targetDay, $targetYear);
                 if ($candidate <= $time) {
                     $targetMonth++;
                     if ($targetMonth > 12) {
@@ -125,8 +124,8 @@ class CronModel extends Model
                         $targetYear++;
                     }
                     $monthDays = self::_getMonthDays($targetYear, $targetMonth);
-                    $targetDay = ($day === 99) ? $monthDays : max(1, min($day, $monthDays));
-                    $candidate = mktime($hour, 0, 0, $targetMonth, $targetDay, $targetYear);
+                    $targetDay = ($monthDay === 99) ? $monthDays : max(1, min($monthDay, $monthDays));
+                    $candidate = mktime($monthHour, 0, 0, $targetMonth, $targetDay, $targetYear);
                 }
                 $nexttime = $candidate;
                 break;
@@ -187,15 +186,49 @@ class CronModel extends Model
         return $type;
     }
 
+    /**
+     * 解析整数或纯数字字符串并校验是否处于允许的闭区间内
+     *
+     * @param mixed $value 原始输入
+     * @param int   $min   最小值
+     * @param int   $max   最大值
+     * @return int|null
+     */
+    private static function _parseStrictInt($value, int $min, int $max): ?int
+    {
+        if (is_int($value)) {
+            $intVal = $value;
+        } elseif (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+            $intVal = (int) $value;
+        } else {
+            return null;
+        }
+
+        if ($intVal < $min || $intVal > $max) {
+            return null;
+        }
+
+        return $intVal;
+    }
+
     static function getLoopData($loopType, $loopData)
     {
+        if (!is_array($loopData)) {
+            return false;
+        }
         //计划任务循环类型
         switch ($loopType) {
             case 'month':
-                //月份
-                $day = $loopData['month_day'];
-                //几点
-                $hour = $loopData['month_hour'];
+                //月份日期（1-31 或 99 表示最后一天）
+                $day = self::_parseStrictInt($loopData['month_day'] ?? null, 1, 99);
+                if ($day === null || ($day > 31 && $day !== 99)) {
+                    return false;
+                }
+                //几点（0-23）
+                $hour = self::_parseStrictInt($loopData['month_hour'] ?? null, 0, 23);
+                if ($hour === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('month', $day, $hour);
                 //循环类型时间（日-时-分）
