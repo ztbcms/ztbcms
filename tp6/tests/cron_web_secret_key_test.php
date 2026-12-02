@@ -283,11 +283,67 @@ try {
         '配置有效密钥后 cron_entry_url 应使用查询参数传递密钥'
     );
 
-    // 4. Dashboard::setCronSecretKey 应兼容缺失行、重复保存、Unicode 空白修剪与数组拦截
+    // 验证非空白 Unicode 密钥（含私用区字符与中文）不被误判为空白，保存及鉴权均原样生效
+    foreach (["\u{E000}", "\u{E000}secret_unicode\u{E000}", '中文密钥+A&B'] as $unicodeSecret) {
+        Db::name('cron_config')
+            ->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)
+            ->update(['value' => $unicodeSecret]);
+        $insertDueTask();
+        CronWebSecretKeyTestTask::$executedCount = 0;
+
+        $respUni = $controller->index($unicodeSecret);
+        $dataUni = $respUni->getData();
+        assertCronWebSecret(
+            ($dataUni['msg'] ?? '') === 'Cron status: finish' && CronWebSecretKeyTestTask::$executedCount === 1,
+            '非空白 Unicode 密钥应正常通过 Web 鉴权并执行 1 次任务，实际: ' . json_encode($dataUni, JSON_UNESCAPED_UNICODE)
+        );
+        $statusUni = $configModel->getCronStatus();
+        assertCronWebSecret(
+            ($statusUni['cron_entry_url'] ?? '') !== '',
+            '非空白 Unicode 密钥应生成非空 cron_entry_url'
+        );
+    }
+
+    // 4. Dashboard::setCronSecretKey 应兼容缺失行、并发唯一键冲突重试、重复保存、Unicode 空白修剪与数组拦截
     Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->delete();
     $dashboardRef = new ReflectionClass(Dashboard::class);
     /** @var Dashboard $dashboard */
     $dashboard = $dashboardRef->newInstanceWithoutConstructor();
+
+    // 4.1 模拟缺失行首次保存时发生并发唯一键冲突，验证 catch 重试分支恢复并更新为最新值
+    $raceArmed = true;
+    $raceTriggered = false;
+    $app->event->listen('model.' . CronConfigModel::class . '.BeforeInsert', function () use (&$raceArmed, &$raceTriggered): void {
+        if ($raceArmed) {
+            $raceArmed = false;
+            $raceTriggered = true;
+            Db::name('cron_config')->insert([
+                'key' => CronConfigModel::KEY_ENABLE_SECRET_KEY,
+                'value' => 'concurrent_winner_secret',
+                'title' => '私钥',
+                'descrption' => '',
+            ]);
+        }
+    });
+    $raceReq = new Request();
+    $raceReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
+    $raceReq->setMethod('POST');
+    $raceReq->withPost([
+        '_action' => 'setCronSecretKey',
+        'secret_key' => "\u{E000}race_final_secret\u{E000}",
+    ]);
+    $app->instance('request', $raceReq);
+    $raceRes = $dashboard->index($raceReq);
+    assertCronWebSecret($raceTriggered === true, '并发唯一键冲突测试应触发 BeforeInsert 模拟竞态');
+    assertCronWebSecret(($raceRes['status'] ?? false) === true, '并发唯一键冲突时 setCronSecretKey 重试分支应返回成功');
+    assertCronWebSecret(
+        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->count() === 1
+        && Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === "\u{E000}race_final_secret\u{E000}",
+        '并发冲突重试后应仅保留 1 条记录，且保留私用区非空白 Unicode 字符不被裁掉'
+    );
+
+    // 4.2 再次清空后验证正常首次插入及 Unicode 空白修剪
+    Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->delete();
     $saveReq = new Request();
     $saveReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $saveReq->setMethod('POST');

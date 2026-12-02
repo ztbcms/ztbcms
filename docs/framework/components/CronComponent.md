@@ -193,7 +193,7 @@ HTTP 入口：
 可用以下方式触发：
 
 ```bash
-curl "https://your-domain/common/cron.index/index?cron_secret_key=你的密钥"
+curl --get "https://your-domain/common/cron.index/index" --data-urlencode "cron_secret_key=你的密钥"
 ```
 
 返回示例：

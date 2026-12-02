@@ -192,7 +192,7 @@ class CronService extends BaseService
      */
     public static function trimSecretKey(string $secret): string
     {
-        $trimmed = preg_replace('/^[\s\p{Z}\p{C}]+|[\s\p{Z}\p{C}]+$/u', '', $secret);
+        $trimmed = preg_replace('/^[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+|[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+$/u', '', $secret);
         return is_string($trimmed) ? $trimmed : trim($secret);
     }
 
