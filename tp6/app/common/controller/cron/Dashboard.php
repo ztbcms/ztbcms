@@ -282,15 +282,29 @@ class Dashboard extends AdminController
         if (!$request->isPost()) {
             return self::returnMethodNotAllowedJson();
         }
-        $secretKey = trim((string) $request->param('secret_key', ''));
+        $rawSecretKey = $request->param('secret_key', '');
+        if (!is_string($rawSecretKey)) {
+            return self::createReturn(false, null, '密钥格式非法');
+        }
+        $secretKey = CronService::trimSecretKey($rawSecretKey);
         $exists = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->findOrEmpty();
         if ($exists->isEmpty()) {
-            $res = CronConfigModel::create([
-                'key' => CronConfigModel::KEY_ENABLE_SECRET_KEY,
-                'value' => $secretKey,
-                'title' => '私钥',
-                'descrption' => 'Web调度密钥，留空则禁用Web调度',
-            ]);
+            try {
+                $res = CronConfigModel::create([
+                    'key' => CronConfigModel::KEY_ENABLE_SECRET_KEY,
+                    'value' => $secretKey,
+                    'title' => '私钥',
+                    'descrption' => 'Web调度密钥，留空则禁用Web调度',
+                ]);
+            } catch (\Throwable $e) {
+                $existing = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->findOrEmpty();
+                if ($existing->isEmpty()) {
+                    throw $e;
+                }
+                $res = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->update([
+                    'value' => $secretKey,
+                ]);
+            }
         } else {
             $res = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->update([
                 'value' => $secretKey,

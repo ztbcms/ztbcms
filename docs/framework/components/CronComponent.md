@@ -23,7 +23,7 @@ Cron 组件由以下部分组成：
 
 - 任务定义：`app/<module>/cronscript/*.php`
 - 调度命令：`cron:run`、`cron:exec`、`cron:clean`
-- 调度入口（HTTP）：`/common/cron.index/index/cron_secret_key/{secret_key}`
+- 调度入口（HTTP）：`/common/cron.index/index?cron_secret_key={secret_key}`
 - 配置与日志：`cms_cron*` 相关表
 
 ## 组件能力
@@ -187,13 +187,13 @@ php think cron:clean
 HTTP 入口：
 
 ```text
-/common/cron.index/index/cron_secret_key/{secret_key}
+/common/cron.index/index?cron_secret_key={secret_key}
 ```
 
 可用以下方式触发：
 
 ```bash
-curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
+curl "https://your-domain/common/cron.index/index?cron_secret_key=你的密钥"
 ```
 
 返回示例：

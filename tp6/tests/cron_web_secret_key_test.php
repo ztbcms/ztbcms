@@ -75,6 +75,7 @@ function assertCronWebSecret(bool $condition, string $message): void
 $originalDbConfig = Config::get('database');
 $originalCacheConfig = Config::get('cache');
 $originalRuntimePath = $app->getRuntimePath();
+$originalScriptFilename = $_SERVER['SCRIPT_FILENAME'] ?? null;
 
 $tempRoot = sys_get_temp_dir() . '/ztbcms_cron_web_secret_test_' . uniqid('', true);
 $tempRuntimeDir = $tempRoot . '/runtime';
@@ -103,7 +104,7 @@ try {
     Cache::clear();
 
     Db::execute('CREATE TABLE cron_config (
-        key VARCHAR(32) NOT NULL DEFAULT "",
+        key VARCHAR(32) NOT NULL DEFAULT "" UNIQUE,
         value VARCHAR(256) NOT NULL DEFAULT "",
         title VARCHAR(32) NOT NULL DEFAULT "",
         descrption VARCHAR(32) NOT NULL DEFAULT ""
@@ -207,7 +208,7 @@ try {
         'descrption' => '',
     ]);
 
-    foreach (['', '   '] as $configuredEmpty) {
+    foreach (['', '   ', "\f", "\u{3000}", "\u{00A0}", "\f \u{3000}\u{00A0}"] as $configuredEmpty) {
         Db::name('cron_config')
             ->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)
             ->update(['value' => $configuredEmpty]);
@@ -215,7 +216,7 @@ try {
         $insertDueTask();
         CronWebSecretKeyTestTask::$executedCount = 0;
 
-        foreach (['', '   ', 'wrong_secret'] as $provided) {
+        foreach (['', '   ', $configuredEmpty, 'wrong_secret'] as $provided) {
             $resp = $controller->index($provided);
             $data = $resp->getData();
             assertCronWebSecret(
@@ -265,13 +266,24 @@ try {
     );
     assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 1, '传入正确密钥时应执行 1 次任务');
 
+    // Web 入口传入数组（如 ?cron_secret_key[]=1）不得触发警告或抛异常，应返回 Secret key invalidated
+    $insertDueTask();
+    CronWebSecretKeyTestTask::$executedCount = 0;
+    $respArray = $controller->index(['invalid_array']);
+    $dataArray = $respArray->getData();
+    assertCronWebSecret(
+        ($dataArray['used_time'] ?? -1) === 0 && ($dataArray['msg'] ?? '') === 'Secret key invalidated',
+        'Web 入口传入数组参数时应拒绝且不抛异常，实际: ' . json_encode($dataArray, JSON_UNESCAPED_UNICODE)
+    );
+    assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 0, '数组参数时任务不得执行');
+
     $statusValid = $configModel->getCronStatus();
     assertCronWebSecret(
-        strpos((string) ($statusValid['cron_entry_url'] ?? ''), 'valid_secret_2026') !== false,
-        '配置有效密钥后 cron_entry_url 应包含密钥路径'
+        strpos((string) ($statusValid['cron_entry_url'] ?? ''), 'cron_secret_key=valid_secret_2026') !== false,
+        '配置有效密钥后 cron_entry_url 应使用查询参数传递密钥'
     );
 
-    // 4. Dashboard::setCronSecretKey 应兼容缺失行并修剪空白
+    // 4. Dashboard::setCronSecretKey 应兼容缺失行、重复保存、Unicode 空白修剪与数组拦截
     Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->delete();
     $dashboardRef = new ReflectionClass(Dashboard::class);
     /** @var Dashboard $dashboard */
@@ -281,17 +293,110 @@ try {
     $saveReq->setMethod('POST');
     $saveReq->withPost([
         '_action' => 'setCronSecretKey',
-        'secret_key' => '  new_trimmed_secret  ',
+        'secret_key' => "\u{3000} new_trimmed_secret.html \u{00A0}",
     ]);
     $app->instance('request', $saveReq);
     $saveRes = $dashboard->index($saveReq);
     assertCronWebSecret(($saveRes['status'] ?? false) === true, 'setCronSecretKey 在配置行缺失时也应保存成功');
     assertCronWebSecret(
-        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'new_trimmed_secret',
-        'setCronSecretKey 应保存 trim 后的密钥'
+        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'new_trimmed_secret.html',
+        'setCronSecretKey 应保存去除 Unicode 空白后的密钥'
     );
 
-    // 5. 验证安装 SQL 默认密钥仍为空字符串（不写死静态默认密钥）
+    // 重复保存（行已存在）及数组非法输入拦截（保留原配置）
+    $saveReq2 = new Request();
+    $saveReq2->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
+    $saveReq2->setMethod('POST');
+    $saveReq2->withPost([
+        '_action' => 'setCronSecretKey',
+        'secret_key' => 'second_secret.html',
+    ]);
+    $app->instance('request', $saveReq2);
+    $saveRes2 = $dashboard->index($saveReq2);
+    assertCronWebSecret(($saveRes2['status'] ?? false) === true, 'setCronSecretKey 重复保存应成功');
+    assertCronWebSecret(
+        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->count() === 1
+        && Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'second_secret.html',
+        '重复保存后应仅保留 1 条记录并更新为最新密钥'
+    );
+
+    $badTypeReq = new Request();
+    $badTypeReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
+    $badTypeReq->setMethod('POST');
+    $badTypeReq->withPost([
+        '_action' => 'setCronSecretKey',
+        'secret_key' => ['bad_array'],
+    ]);
+    $app->instance('request', $badTypeReq);
+    $badTypeRes = $dashboard->index($badTypeReq);
+    assertCronWebSecret(($badTypeRes['status'] ?? true) === false, 'setCronSecretKey 传入数组时应返回失败');
+    assertCronWebSecret(
+        Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'second_secret.html',
+        'setCronSecretKey 拒绝非字符串输入时不得覆盖原密钥'
+    );
+
+    // 5. 验证含 .html 后缀的密钥经 cron_entry_url 与真实 ThinkPHP 路由绑定后能正常调度，且路由层传入数组参数安全返回拒绝
+    $insertDueTask();
+    CronWebSecretKeyTestTask::$executedCount = 0;
+    $htmlStatus = $configModel->getCronStatus();
+    $entryUrl = (string) ($htmlStatus['cron_entry_url'] ?? '');
+    $normalizedEntryUrl = preg_replace('#^https?:///#', 'http://localhost/', $entryUrl);
+    $parsedUrl = parse_url((string) $normalizedEntryUrl);
+    assertCronWebSecret(is_array($parsedUrl), 'getCronStatus 生成的 URL 应可解析，实际 URL: ' . $entryUrl);
+    parse_str((string) ($parsedUrl['query'] ?? ''), $parsedQuery);
+    assertCronWebSecret(
+        ($parsedQuery['cron_secret_key'] ?? '') === 'second_secret.html',
+        'getCronStatus 生成的 URL 应完整保留 .html 后缀密钥，实际 URL: ' . $entryUrl
+    );
+
+    $_SERVER['SCRIPT_FILENAME'] = dirname(__DIR__) . '/public/index.php';
+    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+    $app->http->name('');
+    $app->http->setBind(false);
+
+    $httpReq = new Request();
+    $httpReq->withServer([
+        'SCRIPT_FILENAME' => $_SERVER['SCRIPT_FILENAME'],
+        'REQUEST_METHOD' => 'GET',
+        'REQUEST_URI' => ($parsedUrl['path'] ?? '/common/cron.index/index') . '?' . ($parsedUrl['query'] ?? ''),
+        'REMOTE_ADDR' => '127.0.0.1',
+    ]);
+    $httpReq->setMethod('GET');
+    $httpReq->setPathinfo(ltrim((string) ($parsedUrl['path'] ?? 'common/cron.index/index'), '/'));
+    $httpReq->withGet($parsedQuery);
+    $httpResp = $app->http->run($httpReq);
+    $httpData = json_decode((string) $httpResp->getContent(), true);
+    assertCronWebSecret(
+        ($httpData['msg'] ?? '') === 'Cron status: finish' && CronWebSecretKeyTestTask::$executedCount === 1,
+        '经由生成的 URL 和真实路由调度 .html 后缀密钥应执行 1 次任务，实际: ' . (string) $httpResp->getContent()
+    );
+
+    $insertDueTask();
+    CronWebSecretKeyTestTask::$executedCount = 0;
+    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+    $app->http->name('');
+    $app->http->setBind(false);
+
+    $httpBadArrayReq = new Request();
+    $httpBadArrayReq->withServer([
+        'SCRIPT_FILENAME' => $_SERVER['SCRIPT_FILENAME'],
+        'REQUEST_METHOD' => 'GET',
+        'REQUEST_URI' => '/common/cron.index/index?cron_secret_key[]=1',
+        'REMOTE_ADDR' => '127.0.0.1',
+    ]);
+    $httpBadArrayReq->setMethod('GET');
+    $httpBadArrayReq->setPathinfo('common/cron.index/index');
+    $httpBadArrayReq->withGet(['cron_secret_key' => ['1']]);
+    $httpBadArrayResp = $app->http->run($httpBadArrayReq);
+    $httpBadArrayData = json_decode((string) $httpBadArrayResp->getContent(), true);
+    assertCronWebSecret(
+        $httpBadArrayResp->getCode() === 200
+        && ($httpBadArrayData['msg'] ?? '') === 'Secret key invalidated'
+        && CronWebSecretKeyTestTask::$executedCount === 0,
+        '真实路由传入数组参数应返回 Secret key invalidated 且不执行任务，实际: ' . (string) $httpBadArrayResp->getContent()
+    );
+
+    // 6. 验证安装 SQL 默认密钥仍为空字符串（不写死静态默认密钥）
     $commonSql = file_get_contents(dirname(__DIR__) . '/app/common/install/Common.sql');
     assertCronWebSecret(
         is_string($commonSql) && preg_match("/\('secret_key',\s*''/", $commonSql) === 1,
@@ -303,6 +408,11 @@ try {
     fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
     exit(1);
 } finally {
+    if ($originalScriptFilename === null) {
+        unset($_SERVER['SCRIPT_FILENAME']);
+    } else {
+        $_SERVER['SCRIPT_FILENAME'] = $originalScriptFilename;
+    }
     $app->setRuntimePath($originalRuntimePath);
     if (is_array($originalDbConfig)) {
         Config::set($originalDbConfig, 'database');
