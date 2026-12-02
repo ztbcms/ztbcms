@@ -210,13 +210,8 @@ class Dashboard extends AdminController
         }
 
         return View::fetch('addOrEditCron', [
-            'cronFileList' => $this->_getCronFileList()
+            'cronFileList' => CronService::getAllowedCronFiles()
         ]);
-    }
-
-    private function _getCronFileList()
-    {
-        return CronService::getAllowedCronFiles();
     }
 
     private function getCronList()

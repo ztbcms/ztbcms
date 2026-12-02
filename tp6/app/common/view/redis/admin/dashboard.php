@@ -84,10 +84,6 @@
             watch: {},
             filters: {},
             methods: {
-                doSearch: function () {
-                    var that = this;
-                    that.getList();
-                },
                 getList: function () {
                     let that = this;
                     let url = '{:api_url("/common/redis.Admin/dashboard")}';

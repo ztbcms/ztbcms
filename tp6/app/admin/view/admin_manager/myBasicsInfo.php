@@ -70,9 +70,6 @@
                         }
                     })
                 },
-                onCancel: function () {
-                    this.$message.error('已取消');
-                },
             },
             mounted: function () {
 
