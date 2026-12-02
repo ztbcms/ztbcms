@@ -1,7 +1,10 @@
 <div id="app" style="padding: 8px;" v-cloak>
     <el-card>
         <el-row>
-            <el-col :span="5"><h3>所有通知</h3></el-col>
+            <el-col :span="5">
+                <h3>{$messageTitle}</h3>
+                {if $messageDescription}<pre>{$messageDescription}</pre>{/if}
+            </el-col>
             <el-col :span="19">
                 <div style="text-align: right;margin-top: 1em;">
                     <el-button class="filter-item" type="primary" size="mini"  @click="readAll">
@@ -67,17 +70,14 @@
 
 <script>
     $(document).ready(function () {
+        var messageUrl = {:json_encode($messageUrl, JSON_HEX_TAG)};
         new Vue({
             el: '#app',
             data: {
                 tableKey: 0,
                 tableData: [],
                 total: 0,
-                where: {
-                    page: 1,
-                    limit: 20,
-                    type: ""
-                }
+                where: {:json_encode($messageQuery, JSON_HEX_TAG)}
             },
             watch: {},
             filters: {
@@ -95,11 +95,9 @@
             methods: {
                 getList: function () {
                     var that = this;
-                    var where = that.where;
-                    where['_action'] = 'getAdminMsgList';
                     $.ajax({
-                        url: "{:api_url('/admin/AdminMessage/index')}",
-                        data: where,
+                        url: messageUrl,
+                        data: $.extend({_action: 'getAdminMsgList'}, that.where),
                         type: 'get',
                         dataType: 'json',
                         success: function (res) {
@@ -115,7 +113,7 @@
                 read:function(id){
                     var that = this;
                     $.ajax({
-                        url: "{:api_url('/admin/AdminMessage/index')}",
+                        url: messageUrl,
                         data: {
                             'ids': [id],
                             '_action' : 'readMsg'
@@ -140,7 +138,7 @@
                 doReadAll:function(){
                     var that = this;
                     $.ajax({
-                        url: "{:api_url('/admin/AdminMessage/index')}",
+                        url: messageUrl,
                         data: {
                             '_action' : 'readMsgAll'
                         },
@@ -169,7 +167,7 @@
                         ids.push(that.tableData[item]['id']);
                     }
                     $.ajax({
-                        url:  "{:api_url('/admin/AdminMessage/index')}",
+                        url: messageUrl,
                         data: {
                             ids : ids,
                             '_action' : 'readMsg'

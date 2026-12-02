@@ -2,6 +2,7 @@
 
 use app\admin\controller\AdminMessage;
 use app\admin\service\AdminUserService;
+use app\common\middleware\AdminAuth;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
@@ -158,31 +159,6 @@ try {
         $helperMethod->isPrivate(),
         'handleMessagePage 必须为 private 方法'
     );
-    assertAdminMessageDispatch(
-        $helperMethod->getNumberOfParameters() === 1,
-        'handleMessagePage 应接收 1 个模板参数'
-    );
-
-    $source = file_get_contents(dirname(__DIR__) . '/app/admin/controller/AdminMessage.php');
-    assertAdminMessageDispatch(
-        $source !== false && substr_count($source, "\$_action == 'getAdminMsgList'") === 1,
-        'AdminMessage.php 中消息列表页面 _action 分发逻辑应只保留 1 份'
-    );
-    $lines = $source !== false ? file(dirname(__DIR__) . '/app/admin/controller/AdminMessage.php') : [];
-    foreach (['index', 'noRead', 'system'] as $tpl) {
-        $entryRef = $controllerRef->getMethod($tpl);
-        $entryBody = implode('', array_slice(
-            $lines,
-            $entryRef->getStartLine() - 1,
-            $entryRef->getEndLine() - $entryRef->getStartLine() + 1
-        ));
-        assertAdminMessageDispatch(
-            strpos($entryBody, "\$this->handleMessagePage('{$tpl}')") !== false
-            && strpos($entryBody, '_action') === false,
-            "{$tpl}() 应仅委托调用 \$this->handleMessagePage('{$tpl}')"
-        );
-    }
-
     // 2. 配置临时缓存与内存 SQLite 数据库
     configureIsolatedTestFileCache($cacheDir);
 
@@ -216,17 +192,66 @@ try {
         read_status INTEGER NOT NULL DEFAULT 0
     )');
 
+    Db::execute('CREATE TABLE role (id INTEGER PRIMARY KEY)');
+    Db::execute('CREATE TABLE access (role_id INTEGER, app TEXT, controller TEXT, action TEXT)');
+    Db::execute('CREATE TABLE user (id INTEGER PRIMARY KEY, role_id INTEGER, status INTEGER)');
+    Db::name('user')->insert(['id' => 10, 'role_id' => 2, 'status' => 1]);
+
     setTestAdminMessageUserInfo([
         'id' => 10,
         'username' => 'msg_tester',
-        'role_id' => 1,
+        'role_id' => 2,
     ]);
 
     /** @var AdminMessage $controller */
     $controller = $controllerRef->newInstanceWithoutConstructor();
 
+    Config::set(array_merge(Config::get('view'), [
+        'view_path' => dirname(__DIR__) . '/app/admin/view/',
+        'layout_on' => false,
+        'cache_path' => $cacheDir,
+    ]), 'view');
+
+    $pages = [
+        'index' => ['所有通知', []],
+        'noRead' => ['未读通知', ['read_status' => 0]],
+        'system' => ['系统通知', ['type' => 'system']],
+    ];
+    $dispatch = function (Request $request, string $entry) use ($app, $controller) {
+        $request->setController('AdminMessage')->setAction($entry)->setBaseUrl('/admin/AdminMessage/' . $entry);
+        $app->instance('request', $request);
+        return (new AdminAuth())->handle($request, function () use ($controller, $entry) {
+            return $controller->{$entry}();
+        });
+    };
+
     // 3. 逐一验证 index / noRead / system 三个入口的 _action 分发行为一致
-    foreach (['index', 'noRead', 'system'] as $entryMethod) {
+    $roleId = 2;
+    foreach ($pages as $entryMethod => [$title, $filters]) {
+        Db::name('role')->insert(['id' => $roleId]);
+        Db::name('access')->insert([
+            'role_id' => $roleId, 'app' => 'admin', 'controller' => 'AdminMessage', 'action' => $entryMethod,
+        ]);
+        Db::name('user')->where('id', 10)->update(['role_id' => $roleId]);
+        $roleId++;
+        $request = (new Request())->withServer(['HTTP_HOST' => 'localhost']);
+        $html = $dispatch($request, $entryMethod);
+        assertAdminMessageDispatch(strpos($html, "<h3>{$title}</h3>") !== false, "{$entryMethod} 页面标题错误");
+        assertAdminMessageDispatch(
+            (strpos($html, '<pre>') !== false) === ($entryMethod === 'system'),
+            '仅系统通知页面应展示类型说明'
+        );
+        preg_match('/var messageUrl = (.+?);/', $html, $urlMatch);
+        assertAdminMessageDispatch(
+            json_decode($urlMatch[1] ?? '', true) === api_url('/admin/AdminMessage/' . $entryMethod),
+            "{$entryMethod} 应使用自身权限入口"
+        );
+        preg_match('/where: (\{[^}]*\})/', $html, $queryMatch);
+        $query = json_decode($queryMatch[1] ?? '', true);
+        assertAdminMessageDispatch(
+            $query === array_merge(['page' => 1, 'limit' => 20], $filters),
+            "{$entryMethod} 初始分页或筛选条件错误"
+        );
         seedAdminMessageRows();
 
         // 3.1 _action=getAdminMsgList
@@ -236,9 +261,7 @@ try {
             'page' => 1,
             'limit' => 15,
         ]);
-        $app->instance('request', $reqList);
-
-        $listRes = $controller->{$entryMethod}()->getData();
+        $listRes = $dispatch($reqList, $entryMethod)->getData();
         assertAdminMessageDispatch(
             ($listRes['status'] ?? false) === true && ($listRes['code'] ?? 0) === 200,
             "{$entryMethod} _action=getAdminMsgList 应返回成功"
@@ -248,15 +271,24 @@ try {
             "{$entryMethod} 仅应返回当前管理员(10)的 3 条消息，实际：" . ($listRes['data']['total_items'] ?? 'null')
         );
 
+        Db::name('admin_message')->where('id', 3)->update(['read_status' => 1]);
+        $reqPage = new Request();
+        $reqPage->withGet(array_merge($query, ['_action' => 'getAdminMsgList', 'page' => 2, 'limit' => 1]));
+        $page = $dispatch($reqPage, $entryMethod)->getData()['data'];
+        assertAdminMessageDispatch(
+            (int) $page['total_items'] === ($entryMethod === 'index' ? 3 : 2)
+            && array_map('intval', $page['items']->column('id')) === [$entryMethod === 'index' ? 2 : 1],
+            "{$entryMethod} 应按页面筛选条件返回第二页"
+        );
+        Db::name('admin_message')->where('id', 3)->update(['read_status' => 0]);
+
         // 3.2 _action=readMsg（携带他人消息 ID=4，验证越权消息不会被置为已读）
         $reqRead = new Request();
         $reqRead->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
             '_action' => 'readMsg',
             'ids' => [1, 4],
         ]);
-        $app->instance('request', $reqRead);
-
-        $readRes = $controller->{$entryMethod}()->getData();
+        $readRes = $dispatch($reqRead, $entryMethod)->getData();
         assertAdminMessageDispatch(
             ($readRes['status'] ?? false) === true,
             "{$entryMethod} _action=readMsg 应返回成功"
@@ -280,9 +312,7 @@ try {
             '_action' => 'readMsgAll',
             'type' => 'system',
         ]);
-        $app->instance('request', $reqReadAllSystem);
-
-        $readAllSystemRes = $controller->{$entryMethod}()->getData();
+        $readAllSystemRes = $dispatch($reqReadAllSystem, $entryMethod)->getData();
         assertAdminMessageDispatch(
             ($readAllSystemRes['status'] ?? false) === true,
             "{$entryMethod} _action=readMsgAll(type=system) 应返回成功"
@@ -304,9 +334,7 @@ try {
         $reqReadAll->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
             '_action' => 'readMsgAll',
         ]);
-        $app->instance('request', $reqReadAll);
-
-        $readAllRes = $controller->{$entryMethod}()->getData();
+        $readAllRes = $dispatch($reqReadAll, $entryMethod)->getData();
         assertAdminMessageDispatch(
             ($readAllRes['status'] ?? false) === true,
             "{$entryMethod} _action=readMsgAll(全部) 应返回成功"
