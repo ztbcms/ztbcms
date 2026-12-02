@@ -233,7 +233,7 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 出现 `Cron is Locked` 或 `已存在文件锁 cron.lock` 时：
 
 1. 调度使用 `flock` 排他锁，异常中断后操作系统会自动释放锁，残留 `cron.lock` 文件不会阻塞后续调度
-2. 提示锁定说明确实有调度进程正在执行任务，请等待其执行完成或排查对应进程状态；无需删除 `cron.lock`（`php think cron:clean` 也会保留该锁文件以免引发并发竞态）
+2. 提示锁定表示未能取得调度锁，常见原因是有调度进程正在执行任务，也可能是 `runtime` 目录或锁文件权限异常/路径不可写；请排查对应进程状态及目录文件权限，无需删除 `cron.lock`（`php think cron:clean` 也会保留该锁文件以免引发并发竞态）
 
 ### 3. 类找不到
 

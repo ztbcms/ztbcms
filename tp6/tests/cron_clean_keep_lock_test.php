@@ -41,20 +41,6 @@ class CronCleanKeepLockTestTask extends CronScript
     }
 }
 
-$app = new App(dirname(__DIR__));
-$app->initialize();
-
-error_reporting(E_ALL);
-
-set_error_handler(
-    function (int $severity, string $message, string $file, int $line): bool {
-        if (!(error_reporting() & $severity)) {
-            return false;
-        }
-        throw new ErrorException($message, 0, $severity, $file, $line);
-    }
-);
-
 /**
  * 断言条件成立
  *
@@ -69,30 +55,61 @@ function assertCronCleanKeepLock(bool $condition, string $message): void
     }
 }
 
-$originalDbConfig = Config::get('database');
-$originalCacheConfig = Config::get('cache');
-$originalRuntimePath = $app->getRuntimePath();
-
+$tp6Root = dirname(__DIR__);
 $tempRoot = sys_get_temp_dir() . '/ztbcms_cron_clean_test_' . uniqid('', true);
-$tempRuntimeDir = $tempRoot . '/runtime';
+$tempProjectRoot = $tempRoot . '/project';
+$tempRuntimeDir = $tempProjectRoot . '/runtime';
 $tempCacheDir = $tempRoot . '/cache';
-mkdir($tempRuntimeDir, 0777, true);
-mkdir($tempCacheDir, 0777, true);
 
+$app = null;
+$originalDbConfig = null;
+$originalCacheConfig = null;
 $holderProcess = null;
 $holderPipes = [];
 $exitCode = 0;
 
+error_reporting(E_ALL);
+
+set_error_handler(
+    function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) {
+            return false;
+        }
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+);
+
 try {
     // 1. 源码核查：Clean.php 不得包含删除锁文件逻辑
-    $cleanSource = file_get_contents(dirname(__DIR__) . '/app/common/command/cron/Clean.php');
+    $cleanSource = file_get_contents($tp6Root . '/app/common/command/cron/Clean.php');
     assertCronCleanKeepLock(
         is_string($cleanSource) && strpos($cleanSource, 'unlink(') === false,
         'Clean.php 不得调用 unlink() 删除锁文件'
     );
 
-    // 2. 隔离临时 runtime、缓存与内存 SQLite 数据库
-    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+    // 2. 在 try 块内创建隔离的临时项目目录（含独立 runtime 与 CLI 入口），避免初始化失败返回 0
+    if (!mkdir($tempRuntimeDir, 0777, true) && !is_dir($tempRuntimeDir)) {
+        throw new RuntimeException('无法创建临时 runtime 目录: ' . $tempRuntimeDir);
+    }
+    if (!mkdir($tempCacheDir, 0777, true) && !is_dir($tempCacheDir)) {
+        throw new RuntimeException('无法创建临时缓存目录: ' . $tempCacheDir);
+    }
+    symlink($tp6Root . '/app', $tempProjectRoot . '/app');
+    symlink($tp6Root . '/config', $tempProjectRoot . '/config');
+    symlink($tp6Root . '/vendor', $tempProjectRoot . '/vendor');
+    file_put_contents($tempProjectRoot . '/.env', "APP_DEBUG = false\n");
+
+    $isolatedThinkCode = sprintf(
+        "<?php\nnamespace think;\nrequire %s;\n(new App(%s))->console->run();\n",
+        var_export($tp6Root . '/vendor/autoload.php', true),
+        var_export($tempProjectRoot, true)
+    );
+    file_put_contents($tempProjectRoot . '/think', $isolatedThinkCode);
+
+    $app = new App($tempProjectRoot);
+    $app->initialize();
+    $originalDbConfig = Config::get('database');
+    $originalCacheConfig = Config::get('cache');
 
     Config::set([
         'default' => 'cron_clean_test',
@@ -168,6 +185,10 @@ try {
     ]);
 
     $lockfile = runtime_path() . 'cron.lock';
+    assertCronCleanKeepLock(
+        $lockfile === $tempRuntimeDir . DIRECTORY_SEPARATOR . 'cron.lock',
+        '测试 runtime 应隔离在临时目录下，实际: ' . $lockfile
+    );
 
     // 3. 启动独立子进程在临时 runtime 中对 cron.lock 持排他锁
     $workerPhp = sprintf(
@@ -192,7 +213,7 @@ try {
     $inodeBeforeClean = fileinode($lockfile);
     assertCronCleanKeepLock(is_int($inodeBeforeClean), '应能获取 cron.lock 的 inode');
 
-    // 4. 持锁期间执行 cron:clean，命令应兼容退出码为 0 且不删除/不更换 cron.lock
+    // 4. 持锁期间通过进程内命令与隔离的真实 CLI 子进程执行 cron:clean，均应兼容退出 0 且不删除/更换锁文件
     $cleanCmd = new Clean();
     $cleanCmd->setApp($app);
     $cleanOutput = new Output('buffer');
@@ -200,6 +221,14 @@ try {
     $cleanOutText = $cleanOutput->fetch();
     assertCronCleanKeepLock($cleanExitCode === 0, 'cron:clean 应返回退出码 0，实际: ' . $cleanExitCode);
     assertCronCleanKeepLock(strpos($cleanOutText, '已清理完成') !== false, 'cron:clean 应保持兼容输出提示');
+
+    $cliCleanLines = [];
+    $cliCleanExit = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tempProjectRoot . '/think') . ' cron:clean 2>&1', $cliCleanLines, $cliCleanExit);
+    assertCronCleanKeepLock(
+        $cliCleanExit === 0 && strpos(implode("\n", $cliCleanLines), '已清理完成') !== false,
+        '持锁期间隔离 CLI 调用 cron:clean 应正常退出并输出兼容信息'
+    );
 
     clearstatcache(true, $lockfile);
     assertCronCleanKeepLock(is_file($lockfile), '执行 cron:clean 后 cron.lock 必须仍然存在');
@@ -256,15 +285,6 @@ try {
     assertCronCleanKeepLock(CronCleanKeepLockTestTask::$executedCount === 1, '持锁进程退出后应正常执行 1 次到期任务');
     assertCronCleanKeepLock(CronSchedulingLogModel::count() === 1, '恢复调度后应写入 1 条调度日志');
 
-    // 7. 通过真实 CLI 进程调用 php think cron:clean 验证命令注册与退出码兼容性
-    $cliCleanLines = [];
-    $cliCleanExit = 0;
-    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/think') . ' cron:clean 2>&1', $cliCleanLines, $cliCleanExit);
-    assertCronCleanKeepLock(
-        $cliCleanExit === 0 && strpos(implode("\n", $cliCleanLines), '已清理完成') !== false,
-        '真实 CLI 调用 php think cron:clean 应正常退出并输出兼容信息'
-    );
-
     echo "cron_clean_keep_lock_test passed\n";
 } catch (\Throwable $e) {
     $exitCode = 1;
@@ -279,7 +299,6 @@ try {
         @proc_terminate($holderProcess);
         @proc_close($holderProcess);
     }
-    $app->setRuntimePath($originalRuntimePath);
     if (is_array($originalDbConfig)) {
         Config::set($originalDbConfig, 'database');
     }
