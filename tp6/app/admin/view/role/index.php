@@ -149,9 +149,6 @@
                         }
                     })
                 },
-                search: function () {
-                    this.getList();
-                },
                 roleAdd: function () {
                     var url = '{:api_url("/admin/Role/roleAdd")}';
                     this.__openWindow(url, '添加角色');

@@ -132,10 +132,6 @@
                         }
                     });
                 },
-                doSearch: function () {
-                    var that = this;
-                    that.getList();
-                },
                 handleDelete: function (index) {
                     var that = this;
                     var url = '{:api_url("/admin/Menu/menuDelete")}';

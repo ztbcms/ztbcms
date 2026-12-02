@@ -227,9 +227,6 @@
                 },
                 gotoPage4: function() {
                     this.openNewIframeByUrl('管理员管理', "{:api_url('/admin/AdminManager/index')}")
-                },
-                gotoPage5: function() {
-                    this.openNewIframeByUrl('开发文档', "http://www.ztbcms.com/")
                 }
             },
             mounted: function() {
