@@ -242,6 +242,27 @@ try {
                 'connection' => 'realtime_scope_test',
                 'retry_after' => 180,
             ],
+            str_repeat('a', 64) => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_prefix64',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
+            str_repeat('a', 64) . 'X' => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_long65',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
+            str_repeat('a', 64) . '_' . str_repeat('z', 235) => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_long300',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
         ],
         'failed' => [
             'type' => 'database',
@@ -269,7 +290,7 @@ try {
         );
     });
 
-    foreach (['queue_jobs', 'queue_jobs_alpha', 'queue_jobs_beta', 'queue_jobs_upper_alpha'] as $jobTable) {
+    foreach (['queue_jobs', 'queue_jobs_alpha', 'queue_jobs_beta', 'queue_jobs_upper_alpha', 'queue_jobs_prefix64', 'queue_jobs_long65', 'queue_jobs_long300'] as $jobTable) {
         Db::execute("CREATE TABLE {$jobTable} (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             queue VARCHAR(255) NOT NULL,
@@ -508,6 +529,82 @@ try {
         ($caseUpperQueues['shared']['failed'] ?? -1) === 4,
         'COLLATE NOCASE 下 DB_ALPHA shared failed 应为 4，实际: ' . ($caseUpperQueues['shared']['failed'] ?? -1)
     );
+
+    // 场景 4（Round 2 P1）：超长连接名（65/300 字节）与恰好 64 字节前缀连接并存，完整保存且互不丢失或串查
+    $prefix64 = str_repeat('a', 64);
+    $long65 = $prefix64 . 'X';
+    $long300 = $prefix64 . '_' . str_repeat('z', 235);
+
+    foreach ([
+        [$prefix64, 'prefix64_recent'],
+        [$long65, 'long65_recent'],
+        [$long300, 'long300_recent'],
+    ] as [$connName, $queueName]) {
+        Queue::connection($connName)->push(SucceedingRealtimeTestJob::class, [], $queueName);
+        $job = Queue::connection($connName)->pop($queueName);
+        assertRealtimeScope($job !== null, "应弹出 {$connName}/{$queueName} 任务");
+        $worker->process($connName, $job, 3, 0);
+    }
+
+    assertRealtimeScope(
+        Db::name('queue_monitor')->whereRaw('CAST(connection AS BLOB) = CAST(? AS BLOB)', [$long65])->count() === 1,
+        '65 字节连接名在 queue_monitor 中应完整保存而非截断为 64 字节'
+    );
+    assertRealtimeScope(
+        Db::name('queue_monitor')->whereRaw('CAST(connection AS BLOB) = CAST(? AS BLOB)', [$long300])->count() === 1,
+        '300 字节连接名在 queue_monitor 中应完整保存'
+    );
+
+    Db::name('queue_failed_jobs')->insert([
+        'connection' => $prefix64,
+        'queue' => 'shared_long',
+        'payload' => '{}',
+        'exception' => 'prefix64 fail',
+        'fail_time' => date('Y-m-d H:i:s'),
+    ]);
+    for ($i = 0; $i < 3; $i++) {
+        Db::name('queue_failed_jobs')->insert([
+            'connection' => $long65,
+            'queue' => 'shared_long',
+            'payload' => '{}',
+            'exception' => 'long65 fail',
+            'fail_time' => date('Y-m-d H:i:s'),
+        ]);
+    }
+
+    Config::set(['default' => $prefix64], 'queue');
+    $prefix64Queues = indexRealtimeQueues($statService->getRealtime());
+    $prefix64Keys = array_keys($prefix64Queues);
+    sort($prefix64Keys);
+    assertRealtimeScope(
+        $prefix64Keys === ['prefix64_recent', 'shared_long'] && ($prefix64Queues['shared_long']['failed'] ?? -1) === 1,
+        '64 字节前缀连接不得混入 65/300 字节长连接名的数据，实际: ' . json_encode($prefix64Queues)
+    );
+
+    Config::set(['default' => $long65], 'queue');
+    $long65Queues = indexRealtimeQueues($statService->getRealtime());
+    $long65Keys = array_keys($long65Queues);
+    sort($long65Keys);
+    assertRealtimeScope(
+        $long65Keys === ['long65_recent', 'shared_long'] && ($long65Queues['shared_long']['failed'] ?? -1) === 3,
+        '65 字节长连接应保留自身近期队列与 3 条失败计数，实际: ' . json_encode($long65Queues)
+    );
+
+    Config::set(['default' => $long300], 'queue');
+    $long300Queues = indexRealtimeQueues($statService->getRealtime());
+    assertRealtimeScope(
+        array_keys($long300Queues) === ['long300_recent'],
+        '300 字节长连接应仅展示自身近期队列，实际: ' . json_encode(array_keys($long300Queues))
+    );
+
+    // 静态检查 Common.sql 与迁移文件已将 queue_monitor.connection 扩展为 text NOT NULL
+    $commonSql = file_get_contents(dirname(__DIR__) . '/app/common/install/Common.sql');
+    assertRealtimeScope(
+        is_string($commonSql) && strpos($commonSql, "`connection` text NOT NULL COMMENT '队列连接名'") !== false,
+        'Common.sql 中 cms_queue_monitor.connection 应已更新为 text NOT NULL'
+    );
+    $migrationFile = dirname(__DIR__) . '/database/migrations/20261203010000_widen_queue_monitor_connection_to_text.php';
+    assertRealtimeScope(is_file($migrationFile), '扩展 queue_monitor.connection 的迁移文件应存在');
 
     echo "queue_monitor_realtime_connection_scope_test passed\n";
 } catch (Throwable $e) {
