@@ -41,12 +41,10 @@
                 <strong>{{cron_status.current_exec_amount}}</strong>
             </el-form-item>
             <el-form-item label="当前执行任务">
-                <template v-for="cron in cron_status.current_exec_cron">
+                <div v-for="cron in cron_status.current_exec_cron" :key="cron.cron_id">
                     <strong>{{cron.subject}}({{cron.cron_file}})</strong>
-                </template>
-                <template v-if="cron_status.current_exec_cron.length == 0">
-                    <strong>暂无</strong>
-                </template>
+                </div>
+                <strong v-if="cron_status.current_exec_cron.length == 0">暂无</strong>
             </el-form-item>
             <el-form-item>
                 <el-button type="primary" @click="getStatus">获取最新状态</el-button>

@@ -53,8 +53,11 @@
             <el-table-column
                     min-width="180"
                     align="center"
-                    prop="start_time"
+                    prop="end_time"
                     label="结束时间">
+                <template slot-scope="props">
+                    <span>{{ props.row.end_time ? props.row.end_time : '-' }}</span>
+                </template>
             </el-table-column>
             <el-table-column
                     align="center"
@@ -74,6 +77,8 @@
                     label="执行结果">
                 <template slot-scope="props">
                     <el-tag v-if="props.row.result == 1" type="success">成功</el-tag>
+                    <el-tag v-else-if="props.row.result == 3" type="warning">执行中</el-tag>
+                    <el-tag v-else-if="props.row.result == 0" type="info">待执行</el-tag>
                     <el-tag v-else type="danger">失败</el-tag>
                 </template>
             </el-table-column>
