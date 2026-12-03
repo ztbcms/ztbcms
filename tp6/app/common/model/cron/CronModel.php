@@ -52,6 +52,115 @@ class CronModel extends Model
     }
 
     /**
+     * 按最大字节数安全截断 UTF-8 字符串，避免保留不完整的多字节尾巴
+     *
+     * @param string $text     原始字符串
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function truncateUtf8Bytes(string $text, int $maxBytes): string
+    {
+        if ($maxBytes <= 0) {
+            return '';
+        }
+        if (strlen($text) <= $maxBytes) {
+            return $text;
+        }
+
+        $cut = substr($text, 0, $maxBytes);
+        $len = strlen($cut);
+        $contCount = 0;
+        while ($contCount < 3 && $len > $contCount && (ord($cut[$len - 1 - $contCount]) & 0xC0) === 0x80) {
+            $contCount++;
+        }
+        if ($len === $contCount) {
+            return substr($cut, 0, $len - $contCount);
+        }
+
+        $leadPos = $len - 1 - $contCount;
+        $lead = ord($cut[$leadPos]);
+        if ($lead < 0x80) {
+            $expectedLen = 1;
+        } elseif (($lead & 0xE0) === 0xC0) {
+            $expectedLen = 2;
+        } elseif (($lead & 0xF0) === 0xE0) {
+            $expectedLen = 3;
+        } elseif (($lead & 0xF8) === 0xF0) {
+            $expectedLen = 4;
+        } else {
+            return substr($cut, 0, $leadPos);
+        }
+
+        if ($len - $leadPos < $expectedLen) {
+            return substr($cut, 0, $leadPos);
+        }
+
+        return $cut;
+    }
+
+    /**
+     * 净化兜底失败消息：修复非法 UTF-8、移除四字节字符并按字符边界安全截断
+     *
+     * @param string $rawMsg   原始错误文本
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function sanitizeFallbackMessage(string $rawMsg, int $maxBytes): string
+    {
+        $encoded = json_encode($rawMsg, JSON_INVALID_UTF8_SUBSTITUTE);
+        $validUtf8 = is_string($encoded) ? json_decode($encoded, true) : '';
+        if (!is_string($validUtf8)) {
+            return 'Cron task failed';
+        }
+
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $validUtf8);
+        $safe = is_string($cleaned) ? $cleaned : $validUtf8;
+        $truncated = self::truncateUtf8Bytes($safe, $maxBytes);
+        if (preg_match('//u', $truncated) !== 1) {
+            return 'Cron task failed';
+        }
+
+        return $truncated;
+    }
+
+    /**
+     * 检测数据库连接当前是否处于未提交事务中
+     *
+     * @param mixed $connection ThinkORM 数据库连接实例
+     * @return bool
+     */
+    private static function isConnectionInTransaction($connection): bool
+    {
+        if (!is_object($connection) || !method_exists($connection, 'getPdo')) {
+            return false;
+        }
+        $pdo = $connection->getPdo();
+        return $pdo instanceof \PDO && $pdo->inTransaction();
+    }
+
+    /**
+     * 回滚连接上悬空未提交的事务，防止日志状态更新随任务事务一起被回滚
+     *
+     * @param mixed $connection ThinkORM 数据库连接实例
+     * @return void
+     */
+    private static function rollbackDanglingTransactions($connection): void
+    {
+        if (!self::isConnectionInTransaction($connection)) {
+            return;
+        }
+        $pdo = $connection->getPdo();
+        if (method_exists($connection, 'rollback')) {
+            for ($i = 0; $i < 64 && $pdo instanceof \PDO && $pdo->inTransaction(); $i++) {
+                $connection->rollback();
+            }
+        }
+        if ($pdo instanceof \PDO && $pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+    }
+
+    /**
      * 进程意外退出或发生致命错误时，将仍处于执行中的日志收敛为失败终态
      *
      * @return void
@@ -78,10 +187,12 @@ class CronModel extends Model
             $rawMsg = '任务进程提前退出（未正常返回）';
         }
 
-        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $rawMsg);
-        $msg = substr(is_string($cleaned) ? $cleaned : $rawMsg, 0, 1000);
+        $msg = self::sanitizeFallbackMessage($rawMsg, 1000);
         $now = time();
         $endMs = intval(microtime(true) * 1000);
+
+        $connection = (new CronLogModel())->db()->getConnection();
+        self::rollbackDanglingTransactions($connection);
 
         foreach ($pending as $logId => $meta) {
             $useTime = $endMs - (int) ($meta['start_ms'] ?? $endMs);
@@ -89,6 +200,7 @@ class CronModel extends Model
                 $useTime = 1;
             }
             try {
+                self::rollbackDanglingTransactions((new CronLogModel())->db()->getConnection());
                 CronLogModel::where('id', (int) $logId)
                     ->where('result', CronLogModel::RESULT_PROCESSING)
                     ->update([
@@ -98,7 +210,8 @@ class CronModel extends Model
                         'result_msg' => $msg,
                     ]);
             } catch (\Throwable $e) {
-                // shutdown 阶段数据库句柄不可用时静默忽略，避免二次致命错误
+                // 更新失败时重新保留登记，待恢复或后续清理阶段仍可尝试收敛
+                self::$activeProcessingLogs[(int) $logId] = $meta;
             }
         }
     }
@@ -120,6 +233,7 @@ class CronModel extends Model
         $cronLog->result_msg = '';
         $start_time = intval(microtime(true) * 1000);
         $logId = 0;
+        $hadTransactionBeforeRun = false;
 
         try {
             if (!CronService::isValidCronClass($class)) {
@@ -129,6 +243,7 @@ class CronModel extends Model
             $cronLog->save();
             $logId = (int) $cronLog->id;
             self::registerProcessingLog($logId, $start_time);
+            $hadTransactionBeforeRun = self::isConnectionInTransaction($cronLog->db()->getConnection());
 
             $cron = new $class();
             $result_msg = $cron->run($this->cron_id);
@@ -144,6 +259,9 @@ class CronModel extends Model
             //处理完成
             $result = CronLogModel::RESULT_SUCCESS;
         } catch (\Throwable $exception) {
+            if (!$hadTransactionBeforeRun) {
+                self::rollbackDanglingTransactions($cronLog->db()->getConnection());
+            }
             // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
@@ -159,19 +277,21 @@ class CronModel extends Model
         $cronLog->result = $result;
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;
+        $persisted = false;
         try {
             $cronLog->save();
+            $persisted = true;
         } catch (\Throwable $saveException) {
             // 若完整正文落库失败（如超长或字符集不兼容），仍收敛同一条记录到失败终态，避免残留执行中
             $result = CronLogModel::RESULT_FAIL;
-            $rawSaveErr = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $saveException->getMessage());
-            $fallbackMsg = '执行日志保存失败: ' . substr(is_string($rawSaveErr) ? $rawSaveErr : '', 0, 500);
+            $fallbackMsg = self::sanitizeFallbackMessage('执行日志保存失败: ' . $saveException->getMessage(), 500);
             $cronLog->result = $result;
             $cronLog->result_msg = $fallbackMsg;
             $result_msg = $fallbackMsg;
             $cronLog->save();
+            $persisted = true;
         } finally {
-            if ($logId > 0) {
+            if ($persisted && $logId > 0) {
                 unset(self::$activeProcessingLogs[$logId]);
             }
         }
