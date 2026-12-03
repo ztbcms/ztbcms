@@ -52,6 +52,16 @@ class MonitorDatabase extends Database
     protected function createPayloadArray($job, $data = '')
     {
         $payload = parent::createPayloadArray($job, $data);
+        if (is_string($job) && ($payload['maxTries'] ?? null) === null) {
+            $className = explode('@', $job, 2)[0];
+            $constName = $className . '::MAX_TRIES';
+            if ($className !== '' && class_exists($className) && defined($constName)) {
+                $maxTries = intval(constant($constName));
+                if ($maxTries > 0) {
+                    $payload['maxTries'] = $maxTries;
+                }
+            }
+        }
 
         return self::withMonitorFields($payload);
     }

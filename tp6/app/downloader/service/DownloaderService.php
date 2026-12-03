@@ -113,13 +113,18 @@ class DownloaderService extends BaseService
      * @param int $downloader_id 下载任务ID
      * @param bool $allowRetryFromFail 是否允许从 STATE_FAIL 状态重新执行（队列重试与人工重投时使用）
      * @param bool $throwOnExecutionFailure 发生执行异常或状态归属冲突时是否向上抛出异常（队列任务传 true，同步入口保持返回标准数组）
+     * @param string|null $acquiredToken 输出本次抢占成功获得的执行归属令牌（未抢占成功为 null）
+     * @param string $jobOwnerKey 队列消息链路标识（用于同消息前次滞留自愈与归属隔离）
      * @return array
      */
     static function implementDownloaderTask(
         int $downloader_id = 0,
         bool $allowRetryFromFail = false,
-        bool $throwOnExecutionFailure = false
+        bool $throwOnExecutionFailure = false,
+        ?string &$acquiredToken = null,
+        string $jobOwnerKey = ''
     ) {
+        $acquiredToken = null;
         $start_time = time();
         $DownloaderModel = new DownloaderModel();
         $downloader = $DownloaderModel->where('downloader_id', '=', $downloader_id)->findOrEmpty();
@@ -131,7 +136,8 @@ class DownloaderService extends BaseService
             return self::createReturn(true, $downloader, '已下载');
         }
 
-        $executionToken = self::generateExecutionToken();
+        $executionToken = self::generateExecutionToken($jobOwnerKey);
+        $ownerPrefix = self::buildQueueOwnerPrefix($jobOwnerKey);
         $canAcquire = false;
         $acquireQuery = $DownloaderModel->where('downloader_id', '=', $downloader_id);
 
@@ -142,14 +148,29 @@ class DownloaderService extends BaseService
             $canAcquire = true;
             $acquireQuery->where('downloader_state', '=', $currentState);
         } elseif ($currentState === DownloaderModel::STATE_PROCESSING) {
+            $currentResult = (string)$downloader->downloader_result;
             $processStartTime = intval($downloader->process_start_time);
             $timeout = self::getDownloaderTimeout();
-            if ($allowRetryFromFail && $processStartTime > 0 && ($start_time - $processStartTime) >= $timeout) {
-                // 超时任务允许由队列重试接管，并按原 process_start_time 做 CAS 抢占
+            $isSameMessageStuck = $allowRetryFromFail
+                && $ownerPrefix !== ''
+                && strpos($currentResult, $ownerPrefix) === 0;
+            $isTimedOut = $allowRetryFromFail
+                && $processStartTime > 0
+                && ($start_time - $processStartTime) >= $timeout;
+
+            if ($isSameMessageStuck) {
+                // 同一消息前次尝试因写入 STATE_FAIL 失败滞留 STATE_PROCESSING，允许按原令牌 CAS 自愈接管
                 $canAcquire = true;
                 $acquireQuery
                     ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING)
-                    ->where('process_start_time', '=', $processStartTime);
+                    ->where('downloader_result', '=', $currentResult);
+            } elseif ($isTimedOut) {
+                // 超时任务允许由队列重试接管，并按原 process_start_time 与原令牌做 CAS 抢占
+                $canAcquire = true;
+                $acquireQuery
+                    ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING)
+                    ->where('process_start_time', '=', $processStartTime)
+                    ->where('downloader_result', '=', $currentResult);
             } else {
                 if ($throwOnExecutionFailure) {
                     throw new \RuntimeException('下载任务处于处理中或等待恢复');
@@ -178,6 +199,7 @@ class DownloaderService extends BaseService
             }
             return self::createReturn(false, $downloader, '下载状态异常，请稍候再试');
         }
+        $acquiredToken = $executionToken;
 
         $downloader_url = (string)$downloader->downloader_url;
         try {
@@ -196,7 +218,11 @@ class DownloaderService extends BaseService
         if (!is_array($downloaderRes) || empty($downloaderRes['status'])) {
             $failMsg = self::formatResultMessage((string)($downloaderRes['msg'] ?? '下载失败'));
             $failMsg = $failMsg !== '' ? $failMsg : '下载失败';
-            self::markProcessingTaskFailed($downloader_id, $executionToken, $start_time, $failMsg);
+            $writeError = null;
+            $marked = self::markProcessingTaskFailed($downloader_id, $executionToken, $start_time, $failMsg, $writeError);
+            if (!$marked && $throwOnExecutionFailure) {
+                throw $writeError ?? new \RuntimeException('更新下载任务失败状态异常，归属校验未通过');
+            }
             return self::createReturn(false, [], $failMsg);
         }
 
@@ -243,13 +269,42 @@ class DownloaderService extends BaseService
     }
 
     /**
-     * 生成单次执行租约令牌，确保状态回收与成功提交时校验执行归属
+     * 规范化队列任务链路归属键
      *
+     * @param string $jobOwnerKey 原始消息链路标识
      * @return string
      */
-    private static function generateExecutionToken(): string
+    public static function sanitizeJobOwnerKey(string $jobOwnerKey): string
     {
-        return '__processing:' . bin2hex(random_bytes(8));
+        return (string)preg_replace('/[^a-zA-Z0-9-]/', '', $jobOwnerKey);
+    }
+
+    /**
+     * 构造队列任务链路在 downloader_result 中的前缀标识
+     *
+     * @param string $jobOwnerKey 原始消息链路标识
+     * @return string
+     */
+    public static function buildQueueOwnerPrefix(string $jobOwnerKey): string
+    {
+        $ownerKey = self::sanitizeJobOwnerKey($jobOwnerKey);
+        return $ownerKey !== '' ? '__processing:q:' . $ownerKey . ':' : '';
+    }
+
+    /**
+     * 生成单次执行租约令牌，确保状态回收与成功提交时校验执行归属
+     *
+     * @param string $jobOwnerKey 队列消息链路标识
+     * @return string
+     */
+    private static function generateExecutionToken(string $jobOwnerKey = ''): string
+    {
+        $ownerPrefix = self::buildQueueOwnerPrefix($jobOwnerKey);
+        if ($ownerPrefix !== '') {
+            return $ownerPrefix . bin2hex(random_bytes(4));
+        }
+
+        return '__processing:s:' . bin2hex(random_bytes(8));
     }
 
     /**
@@ -257,7 +312,7 @@ class DownloaderService extends BaseService
      *
      * @return int
      */
-    private static function getDownloaderTimeout(): int
+    public static function getDownloaderTimeout(): int
     {
         try {
             $timeout = intval(AdminConfigService::getInstance()->getConfig('downloader_timeout')['data'] ?? 300);
@@ -308,17 +363,20 @@ class DownloaderService extends BaseService
      * @param string $executionToken 执行归属令牌
      * @param int $startTime 开始时间戳
      * @param string $reason 失败原因
-     * @return void
+     * @param \Throwable|null $writeError 输出写库过程中捕获的异常
+     * @return bool 是否成功更新至少 1 条记录
      */
     private static function markProcessingTaskFailed(
         int $downloaderId,
         string $executionToken,
         int $startTime,
-        string $reason
-    ): void {
+        string $reason,
+        ?\Throwable &$writeError = null
+    ): bool {
+        $writeError = null;
         $endTime = time();
         try {
-            (new DownloaderModel())
+            $affected = (new DownloaderModel())
                 ->where('downloader_id', '=', $downloaderId)
                 ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING)
                 ->where('downloader_result', '=', $executionToken)
@@ -329,11 +387,14 @@ class DownloaderService extends BaseService
                     'downloader_duration' => max(1, $endTime - $startTime),
                     'update_time' => $endTime,
                 ]);
+            return $affected > 0;
         } catch (\Throwable $e) {
+            $writeError = $e;
             try {
                 Log::error('[downloader] 标记处理中任务失败异常(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
             } catch (\Throwable $ignored) {
             }
+            return false;
         }
     }
 
