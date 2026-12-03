@@ -98,6 +98,8 @@ try {
     // 非法日期或小时不得静默转为 0 点并保存，应返回 false
     $invalidMonthInputs = [
         ['month_day' => 99, 'month_hour' => 'nine'],
+        ['month_day' => 99, 'month_hour' => "9\n"],
+        ['month_day' => "99\n", 'month_hour' => 9],
         ['month_day' => 99, 'month_hour' => '9.5'],
         ['month_day' => 99, 'month_hour' => -1],
         ['month_day' => 99, 'month_hour' => 24],

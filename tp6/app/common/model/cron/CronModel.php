@@ -198,7 +198,7 @@ class CronModel extends Model
     {
         if (is_int($value)) {
             $intVal = $value;
-        } elseif (is_string($value) && preg_match('/^\d+$/', $value) === 1) {
+        } elseif (is_string($value) && preg_match('/\A[0-9]+\z/', $value) === 1) {
             $intVal = (int) $value;
         } else {
             return null;
