@@ -134,6 +134,7 @@ class QueueMonitorStatService extends BaseService
 
         // 失败任务数
         $failedRows = Db::name(self::failedTable())
+            ->where('connection', $conn['name'])
             ->fieldRaw('queue, COUNT(*) AS total')
             ->group('queue')
             ->select()
@@ -148,12 +149,14 @@ class QueueMonitorStatService extends BaseService
 
         // 近 24 小时执行过的队列，空闲时也展示
         $recentQueues = Db::name(QueueMonitorService::table())
-            ->where('started_at', '>=', (time() - 86400) * 1000)
+            ->where('connection', $conn['name'])
+            ->where('started_at', '>=', ($now - 86400) * 1000)
             ->group('queue')
             ->column('queue');
         foreach ($recentQueues as $queue) {
+            $queue = (string)$queue;
             if (!isset($queues[$queue])) {
-                $queues[$queue] = self::emptyQueueRow((string)$queue);
+                $queues[$queue] = self::emptyQueueRow($queue);
             }
         }
         ksort($queues);

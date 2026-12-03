@@ -1,0 +1,460 @@
+<?php
+
+namespace tests\queue_monitor_realtime_connection_scope_test;
+
+use ErrorException;
+use Psr\Log\NullLogger;
+use RuntimeException;
+use Throwable;
+use app\common\libs\queue\connector\MonitorDatabase;
+use app\common\service\queue\QueueMonitorStatService;
+use think\App;
+use think\exception\Handle;
+use think\facade\Config;
+use think\facade\Db;
+use think\facade\Queue;
+use think\queue\Job;
+use think\queue\Worker;
+use think\queue\connector\Redis as RedisConnector;
+use think\queue\event\JobFailed;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$app = new App(dirname(__DIR__));
+$app->initialize();
+Config::set(['close' => true], 'log');
+Db::setLog(new NullLogger());
+
+error_reporting(E_ALL);
+
+set_error_handler(
+    function (int $severity, string $message, string $file, int $line): bool {
+        if (!(error_reporting() & $severity)) {
+            return false;
+        }
+
+        throw new ErrorException($message, 0, $severity, $file, $line);
+    }
+);
+
+/**
+ * 断言条件成立
+ *
+ * @param bool $condition 条件结果
+ * @param string $message 失败提示
+ * @return void
+ */
+function assertRealtimeScope(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+class InMemoryRedisClient
+{
+    /** @var array<string, array<int, string>> */
+    public array $lists = [];
+
+    /** @var array<string, array<string, float>> */
+    public array $zsets = [];
+
+    public function rPush(string $key, ...$values): int
+    {
+        if (!isset($this->lists[$key])) {
+            $this->lists[$key] = [];
+        }
+        foreach ($values as $value) {
+            $this->lists[$key][] = (string)$value;
+        }
+        return count($this->lists[$key]);
+    }
+
+    public function lpop(string $key)
+    {
+        if (empty($this->lists[$key])) {
+            return false;
+        }
+        return array_shift($this->lists[$key]);
+    }
+
+    public function lLen(string $key): int
+    {
+        return count($this->lists[$key] ?? []);
+    }
+
+    public function zAdd(string $key, $score, string $member): int
+    {
+        if (!isset($this->zsets[$key])) {
+            $this->zsets[$key] = [];
+        }
+        $isNew = !array_key_exists($member, $this->zsets[$key]);
+        $this->zsets[$key][$member] = (float)$score;
+        return $isNew ? 1 : 0;
+    }
+
+    public function zRem(string $key, string $member): int
+    {
+        if (!isset($this->zsets[$key]) || !array_key_exists($member, $this->zsets[$key])) {
+            return 0;
+        }
+        unset($this->zsets[$key][$member]);
+        return 1;
+    }
+
+    public function zCard(string $key): int
+    {
+        return count($this->zsets[$key] ?? []);
+    }
+
+    public function zRangeByScore(string $key, $min, $max): array
+    {
+        return [];
+    }
+
+    public function zRemRangeByRank(string $key, int $start, int $stop): int
+    {
+        return 0;
+    }
+
+    public function watch(string $key): bool
+    {
+        return true;
+    }
+
+    public function unwatch(): bool
+    {
+        return true;
+    }
+
+    public function multi(): bool
+    {
+        return true;
+    }
+
+    public function exec(): array
+    {
+        return [true];
+    }
+
+    public function discard(): bool
+    {
+        return true;
+    }
+}
+
+class InMemoryRedisConnector extends RedisConnector
+{
+    /** @var InMemoryRedisClient|null */
+    public static ?InMemoryRedisClient $sharedClient = null;
+
+    public static function __make($config)
+    {
+        $client = self::$sharedClient ?? new InMemoryRedisClient();
+        self::$sharedClient = $client;
+
+        return new static($client, $config['queue'] ?? 'default', $config['retry_after'] ?? 60, null);
+    }
+}
+
+class FailingRealtimeTestJob
+{
+    public function fire(Job $job, $data): void
+    {
+        throw new RuntimeException('intentional realtime scope test failure');
+    }
+}
+
+class SucceedingRealtimeTestJob
+{
+    public function fire(Job $job, $data): void
+    {
+        $job->delete();
+    }
+}
+
+/**
+ * 将 getRealtime() 返回的 queues 数组转为以队列名为键的映射
+ *
+ * @param array $res getRealtime() 返回值
+ * @return array<string, array>
+ */
+function indexRealtimeQueues(array $res): array
+{
+    assertRealtimeScope(($res['status'] ?? false) === true, 'getRealtime 应返回 status=true: ' . ($res['msg'] ?? ''));
+    $map = [];
+    foreach ($res['data']['queues'] ?? [] as $row) {
+        $map[$row['queue']] = $row;
+    }
+    return $map;
+}
+
+try {
+    InMemoryRedisConnector::$sharedClient = new InMemoryRedisClient();
+
+    Config::set([
+        'default' => 'realtime_scope_test',
+        'auto_timestamp' => false,
+        'datetime_format' => 'Y-m-d H:i:s',
+        'connections' => [
+            'realtime_scope_test' => [
+                'type' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => '',
+                'fields_strict' => true,
+            ],
+        ],
+    ], 'database');
+
+    Config::set([
+        'default' => 'database',
+        'connections' => [
+            'database' => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
+            'redis' => [
+                'type' => InMemoryRedisConnector::class,
+                'queue' => 'default',
+                'retry_after' => 60,
+            ],
+            'db_alpha' => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_alpha',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
+            'db_beta' => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_beta',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
+        ],
+        'failed' => [
+            'type' => 'database',
+            'table' => 'queue_failed_jobs',
+        ],
+        'monitor' => [
+            'enable' => true,
+            'table' => 'queue_monitor',
+            'keep_days' => 7,
+            'exception_max_length' => 8000,
+            'payload_max_length' => 16000,
+            'lost_after_seconds' => 3600,
+            'worker_active_seconds' => 300,
+        ],
+    ], 'queue');
+    $app->delete('queue');
+    $app->delete('queue.failer');
+
+    $app->event->listen(JobFailed::class, function (JobFailed $event) use ($app): void {
+        $app['queue.failer']->log(
+            $event->connection,
+            $event->job->getQueue(),
+            $event->job->getRawBody(),
+            $event->exception
+        );
+    });
+
+    foreach (['queue_jobs', 'queue_jobs_alpha', 'queue_jobs_beta'] as $jobTable) {
+        Db::execute("CREATE TABLE {$jobTable} (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            queue VARCHAR(255) NOT NULL,
+            payload TEXT NOT NULL,
+            attempts INTEGER NOT NULL,
+            reserve_time INTEGER DEFAULT NULL,
+            available_time INTEGER NOT NULL,
+            create_time INTEGER NOT NULL
+        )");
+    }
+
+    Db::execute('CREATE TABLE queue_failed_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        connection TEXT NOT NULL,
+        queue TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        exception TEXT NOT NULL,
+        fail_time TEXT NOT NULL DEFAULT ""
+    )');
+
+    Db::execute('CREATE TABLE queue_monitor (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        monitor_uuid VARCHAR(36) NOT NULL DEFAULT "",
+        queue_job_id INTEGER NOT NULL DEFAULT 0,
+        connection VARCHAR(64) NOT NULL DEFAULT "",
+        queue VARCHAR(128) NOT NULL DEFAULT "",
+        job_name VARCHAR(255) NOT NULL DEFAULT "",
+        attempt INTEGER NOT NULL DEFAULT 0,
+        status VARCHAR(16) NOT NULL DEFAULT "",
+        pushed_at INTEGER NOT NULL DEFAULT 0,
+        started_at INTEGER NOT NULL DEFAULT 0,
+        finished_at INTEGER NOT NULL DEFAULT 0,
+        wait_ms INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        memory_peak INTEGER NOT NULL DEFAULT 0,
+        hostname VARCHAR(128) NOT NULL DEFAULT "",
+        pid INTEGER NOT NULL DEFAULT 0,
+        exception_class VARCHAR(255) NOT NULL DEFAULT "",
+        exception_message TEXT,
+        payload TEXT,
+        create_time INTEGER NOT NULL DEFAULT 0
+    )');
+
+    $worker = new Worker($app->make('queue'), $app->event, $app->make(Handle::class), $app->cache);
+    $statService = new QueueMonitorStatService();
+
+    // 场景 1：Redis 与 database 共用 default 队列，仅在 Redis 制造失败记录，database 看板对应队列失败数必须为 0
+    Queue::connection('database')->push(SucceedingRealtimeTestJob::class, ['from' => 'db'], 'default');
+    Queue::connection('redis')->push(FailingRealtimeTestJob::class, ['from' => 'redis'], 'default');
+    Queue::connection('redis')->push(FailingRealtimeTestJob::class, ['from' => 'redis_only'], 'redis_only');
+
+    foreach (['default', 'redis_only'] as $redisQueue) {
+        $redisJob = Queue::connection('redis')->pop($redisQueue);
+        assertRealtimeScope($redisJob !== null, "应弹出 Redis {$redisQueue} 测试任务");
+        try {
+            $worker->process('redis', $redisJob, 1, 0);
+        } catch (Throwable $ignored) {
+        }
+    }
+    assertRealtimeScope(Db::name('queue_failed_jobs')->count() === 2, 'Redis 应产生 2 条失败记录');
+
+    // 默认连接为 database 时检查
+    $realtimeDb = $statService->getRealtime();
+    $dbQueues = indexRealtimeQueues($realtimeDb);
+    assertRealtimeScope(($realtimeDb['data']['connection'] ?? '') === 'database', '当前连接应为 database');
+    assertRealtimeScope(isset($dbQueues['default']), 'database 看板应包含 default 队列');
+    assertRealtimeScope($dbQueues['default']['pending'] === 1, 'database default 队列 pending 应为 1');
+    assertRealtimeScope($dbQueues['default']['failed'] === 0, 'Redis 失败任务不应计入 database default 队列 failed 数');
+    assertRealtimeScope(!isset($dbQueues['redis_only']), 'database 看板不应展示仅 Redis 存在失败记录的 redis_only 队列');
+
+    // 默认连接切换为 redis（resolveDatabaseConnection 回退选中 database）时同样按 database 过滤
+    Config::set(['default' => 'redis'], 'queue');
+    $realtimeFallback = $statService->getRealtime();
+    $fallbackQueues = indexRealtimeQueues($realtimeFallback);
+    assertRealtimeScope(
+        ($realtimeFallback['data']['connection'] ?? '') === 'database'
+        && ($realtimeFallback['data']['is_default'] ?? true) === false,
+        '默认驱动为 redis 时应回退选择 database 连接'
+    );
+    assertRealtimeScope(($fallbackQueues['default']['failed'] ?? -1) === 0, '回退选中 database 时 default failed 仍应为 0');
+    assertRealtimeScope(!isset($fallbackQueues['redis_only']), '回退选中 database 时不应展示 redis_only 队列');
+
+    // 追加 1 条 database 自身的失败记录后，仅统计 database 的 1 条
+    Db::name('queue_failed_jobs')->insert([
+        'connection' => 'database',
+        'queue' => 'default',
+        'payload' => '{}',
+        'exception' => 'db error',
+        'fail_time' => date('Y-m-d H:i:s'),
+    ]);
+    $dbQueuesAfter = indexRealtimeQueues($statService->getRealtime());
+    assertRealtimeScope(($dbQueuesAfter['default']['failed'] ?? -1) === 1, '新增 database 失败记录后 default failed 应恰好为 1');
+
+    // 场景 2：两个 database 连接（db_alpha / db_beta），各自独立展示最近执行的队列与失败计数
+    // 通过真实 Worker + QueueSubscribe 在两个连接上分别执行任务写入 queue_monitor
+    Queue::connection('db_alpha')->push(SucceedingRealtimeTestJob::class, [], 'alpha_recent');
+    Queue::connection('db_alpha')->push(SucceedingRealtimeTestJob::class, [], 'shared');
+    Queue::connection('db_beta')->push(SucceedingRealtimeTestJob::class, [], 'beta_recent');
+    Queue::connection('db_beta')->push(SucceedingRealtimeTestJob::class, [], 'shared');
+
+    foreach ([['db_alpha', 'alpha_recent'], ['db_alpha', 'shared'], ['db_beta', 'beta_recent'], ['db_beta', 'shared']] as [$c, $q]) {
+        $job = Queue::connection($c)->pop($q);
+        assertRealtimeScope($job !== null, "应弹出 {$c}/{$q} 任务");
+        $worker->process($c, $job, 3, 0);
+    }
+
+    // 额外插入一条超过 24 小时的 alpha_old 记录（不应展示）
+    Db::name('queue_monitor')->insert([
+        'monitor_uuid' => 'old-alpha-uuid',
+        'queue_job_id' => 999,
+        'connection' => 'db_alpha',
+        'queue' => 'alpha_old',
+        'job_name' => 'OldJob',
+        'attempt' => 1,
+        'status' => 'succeeded',
+        'pushed_at' => (time() - 90000) * 1000,
+        'started_at' => (time() - 90000) * 1000,
+        'finished_at' => (time() - 90000) * 1000,
+        'create_time' => time() - 90000,
+    ]);
+
+    // 分别写入两连接的待处理任务与失败任务
+    Queue::connection('db_alpha')->push(SucceedingRealtimeTestJob::class, [], 'alpha_pending');
+    Queue::connection('db_beta')->push(SucceedingRealtimeTestJob::class, [], 'beta_pending');
+
+    for ($i = 0; $i < 2; $i++) {
+        Db::name('queue_failed_jobs')->insert([
+            'connection' => 'db_alpha',
+            'queue' => 'shared',
+            'payload' => '{}',
+            'exception' => 'alpha err',
+            'fail_time' => date('Y-m-d H:i:s'),
+        ]);
+    }
+    Db::name('queue_failed_jobs')->insert([
+        'connection' => 'db_alpha',
+        'queue' => 'alpha_failed',
+        'payload' => '{}',
+        'exception' => 'alpha only err',
+        'fail_time' => date('Y-m-d H:i:s'),
+    ]);
+    for ($i = 0; $i < 5; $i++) {
+        Db::name('queue_failed_jobs')->insert([
+            'connection' => 'db_beta',
+            'queue' => 'shared',
+            'payload' => '{}',
+            'exception' => 'beta err',
+            'fail_time' => date('Y-m-d H:i:s'),
+        ]);
+    }
+    Db::name('queue_failed_jobs')->insert([
+        'connection' => 'db_beta',
+        'queue' => 'beta_failed',
+        'payload' => '{}',
+        'exception' => 'beta only err',
+        'fail_time' => date('Y-m-d H:i:s'),
+    ]);
+
+    // 切换至 db_alpha
+    Config::set(['default' => 'db_alpha'], 'queue');
+    $alphaRes = $statService->getRealtime();
+    $alphaQueues = indexRealtimeQueues($alphaRes);
+    $alphaKeys = array_keys($alphaQueues);
+    sort($alphaKeys);
+    assertRealtimeScope(($alphaRes['data']['connection'] ?? '') === 'db_alpha', '当前连接应为 db_alpha');
+    assertRealtimeScope(
+        $alphaKeys === ['alpha_failed', 'alpha_pending', 'alpha_recent', 'shared'],
+        'db_alpha 展示队列应严格限定为自身队列，实际: ' . json_encode($alphaKeys)
+    );
+    assertRealtimeScope(($alphaQueues['shared']['failed'] ?? -1) === 2, 'db_alpha shared failed 应为 2');
+    assertRealtimeScope(($alphaQueues['alpha_failed']['failed'] ?? -1) === 1, 'db_alpha alpha_failed 应为 1');
+    assertRealtimeScope(($alphaQueues['alpha_pending']['pending'] ?? -1) === 1, 'db_alpha alpha_pending 应为 1');
+
+    // 切换至 db_beta
+    Config::set(['default' => 'db_beta'], 'queue');
+    $betaRes = $statService->getRealtime();
+    $betaQueues = indexRealtimeQueues($betaRes);
+    $betaKeys = array_keys($betaQueues);
+    sort($betaKeys);
+    assertRealtimeScope(($betaRes['data']['connection'] ?? '') === 'db_beta', '当前连接应为 db_beta');
+    assertRealtimeScope(
+        $betaKeys === ['beta_failed', 'beta_pending', 'beta_recent', 'shared'],
+        'db_beta 展示队列应严格限定为自身队列，实际: ' . json_encode($betaKeys)
+    );
+    assertRealtimeScope(($betaQueues['shared']['failed'] ?? -1) === 5, 'db_beta shared failed 应为 5');
+    assertRealtimeScope(($betaQueues['beta_failed']['failed'] ?? -1) === 1, 'db_beta beta_failed 应为 1');
+    assertRealtimeScope(($betaQueues['beta_pending']['pending'] ?? -1) === 1, 'db_beta beta_pending 应为 1');
+
+    echo "queue_monitor_realtime_connection_scope_test passed\n";
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+    exit(1);
+} finally {
+    restore_error_handler();
+}
