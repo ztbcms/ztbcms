@@ -139,24 +139,31 @@ class CronModel extends Model
     }
 
     /**
-     * 回滚连接上悬空未提交的事务，防止日志状态更新随任务事务一起被回滚
+     * 原子回滚连接上悬空未提交的事务并同步清零 ThinkORM 事务计数，防止日志状态更新随任务事务一起被回滚
      *
      * @param mixed $connection ThinkORM 数据库连接实例
      * @return void
      */
     private static function rollbackDanglingTransactions($connection): void
     {
-        if (!self::isConnectionInTransaction($connection)) {
+        if (!is_object($connection) || !method_exists($connection, 'getPdo')) {
             return;
         }
         $pdo = $connection->getPdo();
-        if (method_exists($connection, 'rollback')) {
-            for ($i = 0; $i < 64 && $pdo instanceof \PDO && $pdo->inTransaction(); $i++) {
-                $connection->rollback();
-            }
-        }
         if ($pdo instanceof \PDO && $pdo->inTransaction()) {
             $pdo->rollBack();
+        }
+        if (!($pdo instanceof \PDO) || !$pdo->inTransaction()) {
+            $ref = new \ReflectionObject($connection);
+            while ($ref !== false) {
+                if ($ref->hasProperty('transTimes')) {
+                    $prop = $ref->getProperty('transTimes');
+                    $prop->setAccessible(true);
+                    $prop->setValue($connection, 0);
+                    break;
+                }
+                $ref = $ref->getParentClass();
+            }
         }
     }
 
@@ -191,9 +198,6 @@ class CronModel extends Model
         $now = time();
         $endMs = intval(microtime(true) * 1000);
 
-        $connection = (new CronLogModel())->db()->getConnection();
-        self::rollbackDanglingTransactions($connection);
-
         foreach ($pending as $logId => $meta) {
             $useTime = $endMs - (int) ($meta['start_ms'] ?? $endMs);
             if ($useTime <= 0) {
@@ -210,7 +214,7 @@ class CronModel extends Model
                         'result_msg' => $msg,
                     ]);
             } catch (\Throwable $e) {
-                // 更新失败时重新保留登记，待恢复或后续清理阶段仍可尝试收敛
+                // 回滚或更新失败时重新保留登记，待恢复或后续清理阶段仍可尝试收敛
                 self::$activeProcessingLogs[(int) $logId] = $meta;
             }
         }
@@ -240,7 +244,9 @@ class CronModel extends Model
                 throw new \InvalidArgumentException('非法的计划任务脚本类：' . $class);
             }
             // 先写入执行中记录，确保状态页与日志页能实时展示正在执行的任务
-            $cronLog->save();
+            if (!$cronLog->save() || (int) $cronLog->id <= 0) {
+                throw new \RuntimeException('计划任务执行中日志写入失败');
+            }
             $logId = (int) $cronLog->id;
             self::registerProcessingLog($logId, $start_time);
             $hadTransactionBeforeRun = self::isConnectionInTransaction($cronLog->db()->getConnection());
@@ -259,9 +265,6 @@ class CronModel extends Model
             //处理完成
             $result = CronLogModel::RESULT_SUCCESS;
         } catch (\Throwable $exception) {
-            if (!$hadTransactionBeforeRun) {
-                self::rollbackDanglingTransactions($cronLog->db()->getConnection());
-            }
             // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
@@ -271,6 +274,13 @@ class CronModel extends Model
         } finally {
             $end_time = intval(microtime(true) * 1000);
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;
+            if ($logId > 0 && !$hadTransactionBeforeRun) {
+                try {
+                    self::rollbackDanglingTransactions($cronLog->db()->getConnection());
+                } catch (\Throwable $rollbackEx) {
+                    // 回滚悬空事务异常不应覆盖或阻断后续终态保存尝试
+                }
+            }
         }
 
         $cronLog->end_time = time();
@@ -279,16 +289,20 @@ class CronModel extends Model
         $cronLog->result_msg = $result_msg;
         $persisted = false;
         try {
-            $cronLog->save();
+            if (!$cronLog->save()) {
+                throw new \RuntimeException('计划任务执行日志更新失败');
+            }
             $persisted = true;
         } catch (\Throwable $saveException) {
-            // 若完整正文落库失败（如超长或字符集不兼容），仍收敛同一条记录到失败终态，避免残留执行中
+            // 若完整正文落库失败或被模型事件拒绝，尝试兜底将同一条记录收敛至失败终态
             $result = CronLogModel::RESULT_FAIL;
             $fallbackMsg = self::sanitizeFallbackMessage('执行日志保存失败: ' . $saveException->getMessage(), 500);
             $cronLog->result = $result;
             $cronLog->result_msg = $fallbackMsg;
             $result_msg = $fallbackMsg;
-            $cronLog->save();
+            if (!$cronLog->save()) {
+                throw new \RuntimeException('计划任务执行日志兜底更新失败', 0, $saveException);
+            }
             $persisted = true;
         } finally {
             if ($persisted && $logId > 0) {

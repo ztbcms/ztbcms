@@ -7,6 +7,7 @@ use app\common\model\cron\CronModel;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
+use think\facade\Event;
 use think\Request;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -366,6 +367,64 @@ class PausableFatalChineseCronTask extends CronScript
         trigger_error(str_repeat('中文致命错误', 300), E_USER_ERROR);
     }
 }
+
+class PausableTxReturnCronTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        PausableTestCoordinator::pauseUntilReleased();
+        Db::startTrans();
+        Db::table('cron_config')->insert([
+            'key' => 'tx_return_probe',
+            'value' => 'uncommitted',
+            'title' => 'tx',
+            'descrption' => '',
+        ]);
+        return self::createReturn(true, ['cron_id' => $cronId], 'tx_return_success');
+    }
+}
+
+class PausableDeepTxExitCronTask extends CronScript
+{
+    public function run($cronId)
+    {
+        PausableTestCoordinator::pauseUntilReleased();
+        for ($i = 0; $i < 65; $i++) {
+            Db::startTrans();
+        }
+        try {
+            $pdo = Db::connect()->getPdo();
+            if ($pdo instanceof \PDO) {
+                $pdo->exec('RELEASE SAVEPOINT trans65');
+            }
+        } catch (\Throwable $e) {
+            // SQLite 不支持或不存在该保存点时忽略，继续验证深层事务回滚
+        }
+        exit(1);
+    }
+}
+
+class PausableDeepTxReturnCronTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        for ($i = 0; $i < 65; $i++) {
+            Db::startTrans();
+        }
+        return self::createReturn(true, [], 'deep_tx_done');
+    }
+}
+
+class PausableCountingTask extends CronScript
+{
+    public static int $runs = 0;
+
+    public function run($cronId): array
+    {
+        self::$runs++;
+        return self::createReturn(true, [], 'counted');
+    }
+}
 PHP;
     file_put_contents($tempRoot . '/PausableTasks.php', $tasksPhp);
 
@@ -450,6 +509,10 @@ PHP,
     $insertCron->execute([46, '可暂停事务早退任务', 'hour', '0-0-10', 'PausableTxExitCronTask', $now, $now + 3600, '']);
     $insertCron->execute([47, '可暂停事务异常任务', 'hour', '0-0-10', 'PausableTxThrowCronTask', $now, $now + 3600, '']);
     $insertCron->execute([48, '可暂停长中文致命错误任务', 'hour', '0-0-10', 'PausableFatalChineseCronTask', $now, $now + 3600, '']);
+    $insertCron->execute([49, '可暂停事务正常返回任务', 'hour', '0-0-10', 'PausableTxReturnCronTask', $now, $now + 3600, '']);
+    $insertCron->execute([50, '可暂停65层事务早退任务', 'hour', '0-0-10', 'PausableDeepTxExitCronTask', $now, $now + 3600, '']);
+    $insertCron->execute([51, '同步65层事务返回任务', 'hour', '0-0-10', 'PausableDeepTxReturnCronTask', $now, $now + 3600, '']);
+    $insertCron->execute([52, '事件阻断计数任务', 'hour', '0-0-10', 'PausableCountingTask', $now, $now + 3600, '']);
 
     $app = new App($tempProjectRoot);
     $app->initialize();
@@ -772,6 +835,136 @@ PHP,
         && $activeProp->getValue() === [],
         '恢复写入后调用 finalizeInterruptedLogs 应将该残留日志收敛为 RESULT_FAIL 并清空登记'
     );
+
+    // 7d. 正常返回但打开事务未提交（cron_id=49）：worker 退出码 0、日志持久化为 RESULT_SUCCESS、未提交写入已回滚
+    $started49 = $tempRoot . '/s49';
+    $release49 = $tempRoot . '/r49';
+    $worker49 = startPausedCronWorker($workerEntry, 49, $started49, $release49, $procRegistry);
+    $logs49Before = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 49')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronProcessing(
+        count($logs49Before) === 1 && (int) $logs49Before[0]['result'] === CronLogModel::RESULT_PROCESSING,
+        '事务正常返回任务暂停期间应存在 1 条执行中日志'
+    );
+    $txRetLogId = (int) $logs49Before[0]['id'];
+    $res49 = releaseAndWaitCronWorker($worker49, $release49);
+    assertCronProcessing($res49['exit_code'] === 0, '事务正常返回任务退出码应为 0');
+    $logs49After = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 49')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronProcessing(
+        count($logs49After) === 1
+        && (int) $logs49After[0]['id'] === $txRetLogId
+        && (int) $logs49After[0]['result'] === CronLogModel::RESULT_SUCCESS
+        && (int) $logs49After[0]['end_time'] > 0
+        && (int) $pdo->query("SELECT COUNT(*) FROM cron_config WHERE key = 'tx_return_probe'")->fetchColumn() === 0,
+        '事务正常返回任务必须持久化 RESULT_SUCCESS 且回滚悬空事务: ' . json_encode($logs49After, JSON_UNESCAPED_UNICODE)
+    );
+
+    // 7e. 65 层深层嵌套事务（含保存点释放）后 exit(1)，仍能收敛同一条日志为 RESULT_FAIL
+    $started50 = $tempRoot . '/s50';
+    $release50 = $tempRoot . '/r50';
+    $worker50 = startPausedCronWorker($workerEntry, 50, $started50, $release50, $procRegistry);
+    $logs50Before = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 50')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronProcessing(
+        count($logs50Before) === 1 && (int) $logs50Before[0]['result'] === CronLogModel::RESULT_PROCESSING,
+        '65 层事务早退任务暂停期间应存在 1 条执行中日志'
+    );
+    $deepExitLogId = (int) $logs50Before[0]['id'];
+    $res50 = releaseAndWaitCronWorker($worker50, $release50);
+    assertCronProcessing($res50['exit_code'] === 1, '65 层事务早退任务应返回退出码 1');
+    $logs50After = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 50')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronProcessing(
+        count($logs50After) === 1
+        && (int) $logs50After[0]['id'] === $deepExitLogId
+        && (int) $logs50After[0]['result'] === CronLogModel::RESULT_FAIL
+        && (int) $logs50After[0]['end_time'] > 0,
+        '65 层事务早退后应收敛同一条日志为 RESULT_FAIL'
+    );
+
+    // 7f. 同步执行 65 层嵌套事务任务后，连接事务状态与 transTimes 必须完全归零且后续 startTrans 可正常工作
+    $cron51 = CronModel::where('cron_id', 51)->find();
+    $deepSyncRes = $cron51->runAction();
+    assertCronProcessing($deepSyncRes['status'] === true, '同步 65 层事务任务应执行成功');
+    $conn = Db::connect();
+    $mainPdo = $conn->getPdo();
+    assertCronProcessing($mainPdo instanceof PDO && !$mainPdo->inTransaction(), '任务结束后 PDO 不得仍处于事务中');
+    $connRef = new ReflectionObject($conn);
+    $transTimesVal = null;
+    while ($connRef !== false) {
+        if ($connRef->hasProperty('transTimes')) {
+            $tp = $connRef->getProperty('transTimes');
+            $tp->setAccessible(true);
+            $transTimesVal = $tp->getValue($conn);
+            break;
+        }
+        $connRef = $connRef->getParentClass();
+    }
+    assertCronProcessing($transTimesVal === 0, '回滚悬空事务后 ThinkORM transTimes 必须同步归零，实际: ' . var_export($transTimesVal, true));
+    Db::startTrans();
+    assertCronProcessing($mainPdo->inTransaction() === true, 'transTimes 归零后下一次 Db::startTrans 必须开启真实 PDO 事务');
+    Db::rollback();
+
+    // 7g. CronLogModel BeforeInsert / BeforeUpdate 返回 false 的事件阻断场景
+    $blockBeforeInsert = false;
+    $blockBeforeUpdate = false;
+    Event::listen('model.' . CronLogModel::class . '.BeforeInsert', static function () use (&$blockBeforeInsert): bool {
+        return !$blockBeforeInsert;
+    });
+    Event::listen('model.' . CronLogModel::class . '.BeforeUpdate', static function () use (&$blockBeforeUpdate): bool {
+        return !$blockBeforeUpdate;
+    });
+
+    try {
+        // BeforeInsert = false：runAction 必须抛异常且不得执行目标脚本、不得新增日志或登记
+        $blockBeforeInsert = true;
+        PausableCountingTask::$runs = 0;
+        $logsBeforeEventInsert = (int) $pdo->query('SELECT COUNT(*) FROM cron_log WHERE cron_id = 52')->fetchColumn();
+        $insertBlocked = false;
+        try {
+            CronModel::where('cron_id', 52)->find()->runAction();
+        } catch (\Throwable $ex) {
+            $insertBlocked = true;
+        }
+        $blockBeforeInsert = false;
+        assertCronProcessing(
+            $insertBlocked
+            && PausableCountingTask::$runs === 0
+            && (int) $pdo->query('SELECT COUNT(*) FROM cron_log WHERE cron_id = 52')->fetchColumn() === $logsBeforeEventInsert
+            && $activeProp->getValue() === [],
+            'BeforeInsert 返回 false 时必须中止且不得启动任务或残留登记'
+        );
+
+        // BeforeUpdate = false：终态与兜底均返回 false 时必须抛异常、保留登记、库中仍为 3；调用 finalizeInterruptedLogs 可收敛
+        $blockBeforeUpdate = true;
+        $updateBlocked = false;
+        try {
+            CronModel::where('cron_id', 52)->find()->runAction();
+        } catch (\Throwable $ex) {
+            $updateBlocked = true;
+        }
+        $blockBeforeUpdate = false;
+        assertCronProcessing($updateBlocked, 'BeforeUpdate 返回 false 时不得误报保存成功');
+
+        $eventRow = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 52 ORDER BY id DESC LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+        $eventLogId = (int) ($eventRow['id'] ?? 0);
+        $eventPending = $activeProp->getValue();
+        assertCronProcessing(
+            $eventLogId > 0
+            && (int) $eventRow['result'] === CronLogModel::RESULT_PROCESSING
+            && is_array($eventPending)
+            && isset($eventPending[$eventLogId]),
+            'BeforeUpdate 阻断后必须保留 activeProcessingLogs[$eventLogId] 登记'
+        );
+
+        CronModel::finalizeInterruptedLogs();
+        $eventRecovered = $pdo->query('SELECT * FROM cron_log WHERE id = ' . $eventLogId)->fetch(PDO::FETCH_ASSOC);
+        assertCronProcessing(
+            (int) ($eventRecovered['result'] ?? -1) === CronLogModel::RESULT_FAIL
+            && $activeProp->getValue() === [],
+            'finalizeInterruptedLogs 应将 BeforeUpdate 阻断的记录收敛为 RESULT_FAIL 并清空登记'
+        );
+    } finally {
+        $blockBeforeInsert = false;
+        $blockBeforeUpdate = false;
+    }
 
     // 8. 场景八：CronConfigModel 去重、多任务、孤儿日志、缺失 secret_key 边界
     $pdo->exec("INSERT INTO cron_log (cron_id, start_time, end_time, result, use_time, result_msg) VALUES
