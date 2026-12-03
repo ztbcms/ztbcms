@@ -17,6 +17,7 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+    const MAX_RESULT_MSG_BYTES = 65535;
 
     /**
      * 判断计划任务脚本返回值是否显式表示执行失败
@@ -34,6 +35,118 @@ class CronModel extends Model
             return !$rawResult['status'];
         }
         return false;
+    }
+
+    /**
+     * 清洗字符串中的非法 UTF-8 字节序列
+     *
+     * @param string $value 原始字符串
+     * @return string
+     */
+    private static function _sanitizeUtf8(string $value): string
+    {
+        if (function_exists('mb_convert_encoding')) {
+            return (string) mb_convert_encoding($value, 'UTF-8', 'UTF-8');
+        }
+        $converted = @iconv('UTF-8', 'UTF-8//IGNORE', $value);
+        return is_string($converted) ? $converted : $value;
+    }
+
+    /**
+     * 安全截取不超过指定字节数的 UTF-8 字符串
+     *
+     * @param string $value    原始字符串
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function _truncateUtf8Bytes(string $value, int $maxBytes): string
+    {
+        if ($maxBytes <= 0) {
+            return '';
+        }
+        if (strlen($value) <= $maxBytes) {
+            return $value;
+        }
+        if (function_exists('mb_strcut')) {
+            return (string) mb_strcut($value, 0, $maxBytes, 'UTF-8');
+        }
+        return substr($value, 0, $maxBytes);
+    }
+
+    /**
+     * 序列化并裁剪任务返回日志，避免无效 UTF-8 丢失消息或超出 TEXT 字段 65535 字节上限阻断调度
+     *
+     * @param mixed $payload  日志正文原始值（字符串或结构化数据）
+     * @param int   $maxBytes 最大字节数，默认 MySQL TEXT 上限 65535
+     * @return string
+     */
+    private static function _formatResultMessage($payload, int $maxBytes = self::MAX_RESULT_MSG_BYTES): string
+    {
+        $jsonFlags = JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE;
+
+        if (is_string($payload)) {
+            $sanitized = self::_sanitizeUtf8($payload);
+            if (strlen($sanitized) <= $maxBytes) {
+                return $sanitized;
+            }
+            $suffix = '...[truncated]';
+            return self::_truncateUtf8Bytes($sanitized, max(0, $maxBytes - strlen($suffix))) . $suffix;
+        }
+
+        $encoded = json_encode($payload, $jsonFlags);
+        if (!is_string($encoded)) {
+            $encoded = self::_sanitizeUtf8(var_export($payload, true));
+        }
+        if (strlen($encoded) <= $maxBytes) {
+            return $encoded;
+        }
+
+        if (is_array($payload)) {
+            $compact = [];
+            if (array_key_exists('status', $payload)) {
+                $compact['status'] = (bool) $payload['status'];
+            }
+            if (array_key_exists('code', $payload)) {
+                $compact['code'] = $payload['code'];
+            }
+            $compact['truncated'] = true;
+
+            $rawMsg = isset($payload['msg']) && is_scalar($payload['msg'])
+                ? self::_sanitizeUtf8((string) $payload['msg'])
+                : '';
+
+            // 优先保留 status/code/truncated 与截断后的 msg；若仍留有充足预算再尝试附带截断 data 提示
+            $baseEmpty = $compact;
+            $baseEmpty['msg'] = '';
+            $baseEmpty['data'] = '[truncated]';
+            $baseJson = json_encode($baseEmpty, $jsonFlags);
+            $overhead = is_string($baseJson) ? strlen($baseJson) : 128;
+            // JSON 字符串转义可能膨胀，预留 4 倍余量后如仍超限则循环收窄 msg
+            $msgBudget = max(0, intdiv(max(0, $maxBytes - $overhead), 2));
+            $compact['msg'] = self::_truncateUtf8Bytes($rawMsg, $msgBudget);
+            if (array_key_exists('data', $payload)) {
+                $compact['data'] = '[truncated]';
+            }
+
+            $candidate = json_encode($compact, $jsonFlags);
+            while (is_string($candidate) && strlen($candidate) > $maxBytes && $compact['msg'] !== '') {
+                $msgBudget = intdiv($msgBudget, 2);
+                $compact['msg'] = self::_truncateUtf8Bytes($rawMsg, $msgBudget);
+                $candidate = json_encode($compact, $jsonFlags);
+            }
+            if (is_string($candidate) && strlen($candidate) <= $maxBytes) {
+                return $candidate;
+            }
+
+            unset($compact['data'], $compact['msg']);
+            $fallbackJson = json_encode($compact, $jsonFlags);
+            if (is_string($fallbackJson) && strlen($fallbackJson) <= $maxBytes) {
+                return $fallbackJson;
+            }
+        }
+
+        $suffix = '...[truncated]';
+        return self::_truncateUtf8Bytes($encoded, max(0, $maxBytes - strlen($suffix))) . $suffix;
     }
 
     /**
@@ -56,26 +169,23 @@ class CronModel extends Model
             $rawResult = $cron->run($this->cron_id);
             if (self::isFailureResult($rawResult)) {
                 $result = CronLogModel::RESULT_FAIL;
-                $result_msg = $rawResult === false
+                $payload = $rawResult === false
                     ? ['status' => false, 'msg' => '执行失败']
                     : $rawResult;
             } else {
                 $result = CronLogModel::RESULT_SUCCESS;
-                $result_msg = ($rawResult === null || $rawResult === '' || $rawResult === [])
+                $payload = ($rawResult === null || $rawResult === '' || $rawResult === [])
                     ? ['status' => true, 'msg' => '执行完成，未返回结果']
                     : $rawResult;
             }
-            if (!is_string($result_msg)) {
-                $encoded = json_encode($result_msg, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
-                $result_msg = is_string($encoded) ? $encoded : var_export($result_msg, true);
-            }
+            $result_msg = self::_formatResultMessage($payload);
         } catch (\Throwable $exception) {
             // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
+            $result_msg = self::_formatResultMessage($errorStr);
         } finally {
             $end_time = intval(microtime(true) * 1000);
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;

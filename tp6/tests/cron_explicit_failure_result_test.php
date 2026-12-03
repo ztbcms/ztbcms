@@ -127,6 +127,32 @@ class CronPhpErrorTask extends CronScript
 }
 
 /**
+ * 返回超长失败结构（超出 MySQL TEXT 65535 字节）的脚本
+ */
+class CronOversizedFailureTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        return self::createReturn(
+            false,
+            ['cron_id' => $cronId, 'blob' => str_repeat('D', 80000)],
+            '超长失败前缀_' . str_repeat('中', 30000)
+        );
+    }
+}
+
+/**
+ * 返回包含非法 UTF-8 字节的失败脚本
+ */
+class CronInvalidUtf8FailureTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        return self::createReturn(false, ['cron_id' => $cronId], "中文失败\xFF\xFE详情");
+    }
+}
+
+/**
  * 断言条件成立
  *
  * @param bool   $condition 条件表达式
@@ -226,7 +252,7 @@ try {
         end_time INTEGER NOT NULL DEFAULT 0,
         result INTEGER NOT NULL DEFAULT 0,
         use_time INTEGER NOT NULL DEFAULT 0,
-        result_msg TEXT
+        result_msg TEXT CHECK (length(CAST(result_msg AS BLOB)) <= 65535)
     )');
 
     Db::name('cron_config')->insertAll([
@@ -294,6 +320,7 @@ try {
             && strpos((string) $manualLog->result_msg, $expectedMsgSubstr) !== false,
             $cls . ' 手动执行日志应记为 FAIL 且保留错误信息'
         );
+        $manualLogId = (int) $manualLog->id;
 
         // 调度器执行验证（error_amount = 1, cron_scheduling_log.error_count = 1）
         $schedRes = CronService::runScheduler([]);
@@ -309,11 +336,89 @@ try {
         );
         $cronLogLatest = CronLogModel::where('cron_id', $id)->order('id', 'DESC')->find();
         assertExplicitFailure(
-            $cronLogLatest && (int) $cronLogLatest->result === CronLogModel::RESULT_FAIL
+            $cronLogLatest && (int) $cronLogLatest->id > $manualLogId
+            && (int) $cronLogLatest->result === CronLogModel::RESULT_FAIL
             && strpos((string) $cronLogLatest->result_msg, $expectedMsgSubstr) !== false,
-            $cls . ' 调度后最新任务日志应记为 FAIL'
+            $cls . ' 调度后最新任务日志应为新写入记录且记为 FAIL'
         );
+
+        if ($cls === CronExplicitStatusFalseTask::class) {
+            foreach (['手动日志' => $manualLog, '调度日志' => $cronLogLatest] as $tag => $logRow) {
+                $decoded = json_decode((string) $logRow->result_msg, true);
+                assertExplicitFailure(
+                    is_array($decoded)
+                    && ($decoded['status'] ?? null) === false
+                    && ($decoded['code'] ?? null) === 400
+                    && ($decoded['data']['cron_id'] ?? null) === $id
+                    && ($decoded['data']['reason'] ?? null) === 'remote_timeout'
+                    && ($decoded['msg'] ?? null) === '业务校验失败',
+                    $cls . ' ' . $tag . ' JSON 结构不完整: ' . (string) $logRow->result_msg
+                );
+            }
+        }
     }
+
+    // 1.1 超长失败正文（>65535 字节）不应阻断本轮调度与后续任务执行，且应保留核心失败字段和截断标记
+    Db::execute('DELETE FROM cron');
+    Db::execute('DELETE FROM cron_log');
+    Db::execute('DELETE FROM cron_scheduling_log');
+
+    $oversizedId = $seedCron(CronOversizedFailureTask::class, true);
+    $followOkId = $seedCron(CronExplicitStatusTrueTask::class, true);
+    $manualOverRes = $runManual($oversizedId);
+    assertExplicitFailure(
+        ($manualOverRes['status'] ?? true) === false && ($manualOverRes['msg'] ?? '') === '执行失败',
+        '超长失败结构手动执行应返回失败而非执行异常: ' . json_encode($manualOverRes, JSON_UNESCAPED_UNICODE)
+    );
+    $manualOverLog = CronLogModel::where('cron_id', $oversizedId)->order('id', 'DESC')->find();
+    assertExplicitFailure(
+        $manualOverLog && (int) $manualOverLog->result === CronLogModel::RESULT_FAIL
+        && strlen((string) $manualOverLog->result_msg) <= CronModel::MAX_RESULT_MSG_BYTES,
+        '超长失败日志必须安全裁剪至 TEXT 上限内'
+    );
+    $overDecoded = json_decode((string) $manualOverLog->result_msg, true);
+    assertExplicitFailure(
+        is_array($overDecoded)
+        && ($overDecoded['status'] ?? null) === false
+        && ($overDecoded['code'] ?? null) === 400
+        && ($overDecoded['truncated'] ?? false) === true
+        && strpos((string) ($overDecoded['msg'] ?? ''), '超长失败前缀_') === 0,
+        '超长失败日志应保留 status/code/truncated 与前缀 msg'
+    );
+
+    $overSchedRes = CronService::runScheduler([]);
+    assertExplicitFailure(
+        ($overSchedRes['data']['total_amount'] ?? -1) === 2
+        && ($overSchedRes['data']['error_amount'] ?? -1) === 1,
+        '同轮包含超长失败与正常任务时，应继续执行全部任务且 error_amount=1: ' . json_encode($overSchedRes, JSON_UNESCAPED_UNICODE)
+    );
+    $followLog = CronLogModel::where('cron_id', $followOkId)->order('id', 'DESC')->find();
+    assertExplicitFailure(
+        $followLog && (int) $followLog->result === CronLogModel::RESULT_SUCCESS,
+        '同轮后续正常任务应成功执行并写入日志'
+    );
+
+    // 1.2 无效 UTF-8 字节不得使 msg 丢失为 null，仍应记失败并增加调度错误数
+    Db::execute('DELETE FROM cron');
+    Db::execute('DELETE FROM cron_log');
+    Db::execute('DELETE FROM cron_scheduling_log');
+    $invalidUtf8Id = $seedCron(CronInvalidUtf8FailureTask::class, true);
+    $utf8SchedRes = CronService::runScheduler([]);
+    assertExplicitFailure(
+        ($utf8SchedRes['data']['total_amount'] ?? -1) === 1
+        && ($utf8SchedRes['data']['error_amount'] ?? -1) === 1,
+        '无效 UTF-8 失败任务调度 error_amount 必须为 1'
+    );
+    $utf8Log = CronLogModel::where('cron_id', $invalidUtf8Id)->order('id', 'DESC')->find();
+    $utf8Decoded = $utf8Log ? json_decode((string) $utf8Log->result_msg, true) : null;
+    assertExplicitFailure(
+        $utf8Log && (int) $utf8Log->result === CronLogModel::RESULT_FAIL
+        && is_array($utf8Decoded)
+        && ($utf8Decoded['status'] ?? null) === false
+        && strpos((string) ($utf8Decoded['msg'] ?? ''), '中文失败') !== false
+        && strpos((string) ($utf8Decoded['msg'] ?? ''), '详情') !== false,
+        '无效 UTF-8 失败消息不得丢失为 null，实际: ' . ($utf8Log ? (string) $utf8Log->result_msg : 'null')
+    );
 
     // 2. 向后兼容（统计数组不含 status 键、createReturn(true)、null、标量 0）：手动执行成功 + 日志成功 + 调度 error_count = 0
     $successClasses = [

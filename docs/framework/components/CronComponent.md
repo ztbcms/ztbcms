@@ -247,7 +247,8 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 
 ### 4. 执行失败但日志显示成功
 
-若脚本返回 `self::createReturn(false, ...)`、`['status' => false, ...]` 或抛出异常/错误，任务日志和调度错误数均会记录为失败。  
+若脚本返回 `self::createReturn(false, ...)`、`['status' => false, ...]` 或抛出异常/错误，任务日志和调度错误数均会记录为失败。
+
 若历史脚本仅返回统计数组（不含 `status` 键），默认视为执行成功；如需按业务判定失败，请返回包含 `status => false` 的结构或主动抛出异常。
 
 ## 最佳实践
