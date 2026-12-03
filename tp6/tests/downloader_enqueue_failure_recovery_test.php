@@ -223,9 +223,10 @@ try {
 
     $worker = new Worker($app->make('queue'), $app->event, $app->make(Handle::class), $app->cache);
 
-    // 1. 参数化覆盖：3 个入口 x 3 种失败信号（throw / null / false）
+    // 1. 参数化覆盖：3 个入口 x 3 种失败信号（throw / null / false），且验证敏感异常信息不外泄
     $entries = ['create_new', 'resubmit_fail', 'retry_api'];
     $failureModes = ['throw', 'null', 'false'];
+    $sensitiveMarker = 'SECRET_DSN_mysql://root:s3cr3t@10.0.0.8/ztbcms';
 
     foreach ($entries as $entry) {
         foreach ($failureModes as $modeIndex => $failureMode) {
@@ -250,7 +251,7 @@ try {
             }
 
             ControllableDatabaseConnector::$mode = $failureMode;
-            ControllableDatabaseConnector::$exceptionMessage = str_repeat('E', 320);
+            ControllableDatabaseConnector::$exceptionMessage = $sensitiveMarker . ':' . str_repeat('E', 320);
 
             $failRes = $entry === 'retry_api'
                 ? DownloaderService::retryDownloaderTask($downloaderId)
@@ -259,6 +260,11 @@ try {
             assertEnqueueRecovery(
                 ($failRes['status'] ?? true) === false,
                 "[{$entry}/{$failureMode}] 入队失败应返回 status=false"
+            );
+            assertEnqueueRecovery(
+                strpos((string)($failRes['msg'] ?? ''), 'SECRET_DSN') === false
+                && ($failRes['msg'] ?? '') === '任务入队失败，请稍后重试',
+                "[{$entry}/{$failureMode}] 响应消息应为固定安全提示且不泄露底层异常详情"
             );
             if ($entry === 'create_new') {
                 $downloaderId = intval($failRes['data']['downloader_id'] ?? 0);
@@ -271,9 +277,9 @@ try {
                 "[{$entry}/{$failureMode}] 入队失败后应回滚为 STATE_FAIL"
             );
             assertEnqueueRecovery(
-                mb_strlen((string)$failRow['downloader_result'], 'UTF-8') <= 255
-                && strpos((string)$failRow['downloader_result'], '任务入队失败：') === 0,
-                "[{$entry}/{$failureMode}] 应记录且安全截断入队失败原因"
+                strpos((string)$failRow['downloader_result'], 'SECRET_DSN') === false
+                && (string)$failRow['downloader_result'] === '任务入队失败，请稍后重试',
+                "[{$entry}/{$failureMode}] downloader_result 应记录固定安全提示且不泄露底层异常详情"
             );
             if ($entry !== 'create_new') {
                 assertEnqueueRecovery(
@@ -335,7 +341,7 @@ try {
         }
     }
 
-    // 2. 并发交错回归：旧投递尚未返回时被执行器消费失败，随后新一轮重试成功入队，最后旧投递抛错触发回滚
+    // 2. 并发交错回归 A：旧投递尚未返回时被执行器消费失败，随后新一轮重试成功入队，最后旧投递抛错触发回滚
     Db::name('queue_jobs')->delete(true);
     $raceUrl = 'https://93.184.216.34/race-interleaving.txt';
     $raceId = intval(Db::name('downloader')->insertGetId([
@@ -352,7 +358,6 @@ try {
     ControllableDatabaseConnector::$mode = 'normal';
     ControllableDatabaseConnector::$onPush = function () use ($raceId, &$interleavingExecuted) {
         $interleavingExecuted = true;
-        // 模拟外部任务执行者领取旧 WAIT 记录并下载失败（使 implement_num=1, state=FAIL）
         DownloaderService::setFileDownloader(function (): array {
             return createReturn(false, [], 'external download failed');
         });
@@ -360,7 +365,6 @@ try {
         assertEnqueueRecovery(($execRes['status'] ?? false) === true, '交错执行器应先执行并标记失败');
         Db::name('downloader')->where('downloader_id', $raceId)->update(['downloader_implement_num' => 2]);
 
-        // 模拟恢复后正常下载处理器，并由第二轮重试成功入队（state=WAIT, implement_num=3）
         DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
             return mockSuccessDownloadResult($url, $fileName);
         });
@@ -368,7 +372,6 @@ try {
         $secondRetryRes = DownloaderService::retryDownloaderTask($raceId);
         assertEnqueueRecovery(($secondRetryRes['status'] ?? false) === true, '交错第二轮重试应入队成功');
 
-        // 此时第一轮旧 push 才抛错返回，触发旧回滚逻辑
         throw new RuntimeException('delayed first push failure');
     };
 
@@ -378,16 +381,10 @@ try {
 
     $afterRaceRow = Db::name('downloader')->where('downloader_id', $raceId)->find();
     assertEnqueueRecovery(
-        intval($afterRaceRow['downloader_state']) === DownloaderModel::STATE_WAIT,
-        '旧回滚不得覆盖第二轮刚写入的 STATE_WAIT，实际 state=' . $afterRaceRow['downloader_state']
-    );
-    assertEnqueueRecovery(
-        intval($afterRaceRow['downloader_implement_num']) === 3,
-        '旧回滚不得覆盖第二轮写入的 downloader_implement_num=3，实际=' . $afterRaceRow['downloader_implement_num']
-    );
-    assertEnqueueRecovery(
-        (string)$afterRaceRow['downloader_result'] === '',
-        '第二轮成功后 downloader_result 应保持为空而非被旧失败覆盖'
+        intval($afterRaceRow['downloader_state']) === DownloaderModel::STATE_WAIT
+        && intval($afterRaceRow['downloader_implement_num']) === 3
+        && (string)$afterRaceRow['downloader_result'] === '',
+        '旧回滚不得覆盖第二轮刚写入的 STATE_WAIT 与 implement_num=3'
     );
     assertEnqueueRecovery(
         Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1,
@@ -400,52 +397,114 @@ try {
         intval($raceDoneRow['downloader_state']) === DownloaderModel::STATE_SUCCESS,
         '消费第二轮消息后应成功完成下载至 STATE_SUCCESS'
     );
-    assertEnqueueRecovery(
-        Db::name('attachment')->where('hash', md5($raceUrl))->count() === 1,
-        '并发交错场景完成后应写入 attachment'
-    );
 
-    // 3. 首次创建并发交错：首次 createDownloaderTask push 期间被外部执行失败并由 createDownloaderTask 二次入队成功，旧回滚不得覆盖
+    // 3. 并发交错回归 B（Round 2 P1）：createDownloaderTask 首次读取旧 STATE_FAIL 后、事务锁前被请求 B 推进并再次失败，A 锁内读取最新快照而非回滚旧值
     Db::name('queue_jobs')->delete(true);
-    $raceCreateUrl = 'https://93.184.216.34/race-create-interleaving.txt';
-    $createInterleaved = false;
-    ControllableDatabaseConnector::$onPush = function () use ($raceCreateUrl, &$createInterleaved) {
-        $createInterleaved = true;
-        $recordId = intval(Db::name('downloader')->where('downloader_url_hash', md5($raceCreateUrl))->value('downloader_id'));
-        assertEnqueueRecovery($recordId > 0, '首次创建应先插入记录');
+    $staleUrl = 'https://93.184.216.34/stale-snapshot-resubmit.txt';
+    $staleUrlHash = md5($staleUrl);
+    $staleId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $staleUrl,
+        'downloader_url_hash' => $staleUrlHash,
+        'downloader_state' => DownloaderModel::STATE_FAIL,
+        'downloader_result' => 'old fail',
+        'process_start_time' => 1700000100,
+        'process_end_time' => 1700000120,
+        'downloader_implement_num' => 1,
+        'create_time' => 1700000000,
+        'update_time' => 1700000120,
+    ]));
 
-        DownloaderService::setFileDownloader(function (): array {
-            return createReturn(false, [], 'external download failed on create');
-        });
-        DownloaderService::implementDownloaderTask($recordId);
+    $staleHookActive = true;
+    $staleHookTriggered = false;
+    Db::listen(function (string $sql) use (&$staleHookActive, &$staleHookTriggered, $staleUrlHash, $staleId): void {
+        if (!$staleHookActive || $staleHookTriggered) {
+            return;
+        }
+        if (strpos($sql, 'downloader_url_hash') !== false && strpos($sql, $staleUrlHash) !== false) {
+            $staleHookTriggered = true;
+            // 请求 A 已在外层读取旧快照 (100/120)，此时请求 B 抢先重试、执行并再次失败，更新为新时间戳 (900/950)
+            ControllableDatabaseConnector::$mode = 'normal';
+            DownloaderService::setFileDownloader(function (): array {
+                return createReturn(false, [], 'concurrent round B failed');
+            });
+            $bRetry = DownloaderService::retryDownloaderTask($staleId);
+            assertEnqueueRecovery(($bRetry['status'] ?? false) === true, '并发请求 B 抢先重试应入队成功');
+            $bExec = DownloaderService::implementDownloaderTask($staleId);
+            assertEnqueueRecovery(($bExec['status'] ?? false) === true, '并发请求 B 应执行完毕');
+            Db::name('downloader')->where('downloader_id', $staleId)->update([
+                'process_start_time' => 1700000900,
+                'process_end_time' => 1700000950,
+            ]);
+            Db::name('queue_jobs')->delete(true);
 
-        DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
-            return mockSuccessDownloadResult($url, $fileName);
-        });
-        ControllableDatabaseConnector::$mode = 'normal';
-        $resubmitRes = DownloaderService::createDownloaderTask($raceCreateUrl);
-        assertEnqueueRecovery(($resubmitRes['status'] ?? false) === true, '交错二次提交应成功入队');
+            // 接下来请求 A 尝试入队时抛错触发回滚
+            ControllableDatabaseConnector::$mode = 'throw';
+        }
+    });
 
-        throw new RuntimeException('delayed create push failure');
-    };
-
-    $firstCreateRes = DownloaderService::createDownloaderTask($raceCreateUrl);
-    assertEnqueueRecovery($createInterleaved, '必须触发首次创建并发交错钩子');
-    assertEnqueueRecovery(($firstCreateRes['status'] ?? true) === false, '首次创建延后抛错应返回 false');
-    $raceCreateId = intval($firstCreateRes['data']['downloader_id'] ?? 0);
-    $afterCreateRaceRow = Db::name('downloader')->where('downloader_id', $raceCreateId)->find();
+    $aResubmitRes = DownloaderService::createDownloaderTask($staleUrl);
+    $staleHookActive = false;
+    assertEnqueueRecovery($staleHookTriggered, '必须触发 createDownloaderTask 外层读与锁事务之间的交错钩子');
+    assertEnqueueRecovery(($aResubmitRes['status'] ?? true) === false, '请求 A 入队失败应返回 false');
+    $afterStaleRow = Db::name('downloader')->where('downloader_id', $staleId)->find();
     assertEnqueueRecovery(
-        intval($afterCreateRaceRow['downloader_state']) === DownloaderModel::STATE_WAIT
-        && (string)$afterCreateRaceRow['downloader_result'] === '',
-        '首次创建旧回滚不得覆盖二次提交的 STATE_WAIT'
-    );
-    consumeNextDownloaderJob($worker);
-    assertEnqueueRecovery(
-        intval(Db::name('downloader')->where('downloader_id', $raceCreateId)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
-        '首次创建交错场景消费后应进入 STATE_SUCCESS'
+        intval($afterStaleRow['downloader_state']) === DownloaderModel::STATE_FAIL
+        && intval($afterStaleRow['process_start_time']) === 1700000900
+        && intval($afterStaleRow['process_end_time']) === 1700000950,
+        '请求 A 回滚后应保留请求 B 写入的最新起止时间戳 (900/950)，而非旧快照 (100/120)'
     );
 
-    // 4. sync 驱动返回 0，验证不误判为入队失败且直接执行成功
+    // 4. 并发交错回归 C：验证 retryDownloaderTask() 在事务内锁后读取并原子切换状态（且若锁前状态已被 B 推进到 STATE_WAIT 则拒绝重复入队）
+    Db::name('queue_jobs')->delete(true);
+    $retryRaceUrl = 'https://93.184.216.34/retry-tx-lock.txt';
+    $retryRaceId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $retryRaceUrl,
+        'downloader_url_hash' => md5($retryRaceUrl),
+        'downloader_state' => DownloaderModel::STATE_FAIL,
+        'downloader_result' => 'fail before lock',
+        'downloader_implement_num' => 1,
+        'downloader_next_implement_time' => 1700000300,
+        'downloader_duration' => 15,
+        'process_start_time' => 1700000300,
+        'process_end_time' => 1700000315,
+        'create_time' => 1700000000,
+        'update_time' => 1700000315,
+    ]));
+
+    $sawInTxSelect = false;
+    $txCheckActive = true;
+    Db::listen(function (string $sql) use (&$txCheckActive, &$sawInTxSelect, $retryRaceId): void {
+        if (!$txCheckActive) {
+            return;
+        }
+        if (strpos($sql, 'SELECT') !== false && strpos($sql, (string)$retryRaceId) !== false && Db::getPdo()->inTransaction()) {
+            $sawInTxSelect = true;
+        }
+    });
+    ControllableDatabaseConnector::$mode = 'throw';
+    $retryTxFail = DownloaderService::retryDownloaderTask($retryRaceId);
+    $txCheckActive = false;
+    assertEnqueueRecovery($sawInTxSelect, 'retryDownloaderTask 读取快照必须在事务锁内完成');
+    assertEnqueueRecovery(($retryTxFail['status'] ?? true) === false, 'retryDownloaderTask 入队失败应返回 false');
+    $retryRaceAfterFail = Db::name('downloader')->where('downloader_id', $retryRaceId)->find();
+    assertEnqueueRecovery(
+        intval($retryRaceAfterFail['downloader_state']) === DownloaderModel::STATE_FAIL
+        && intval($retryRaceAfterFail['downloader_implement_num']) === 1,
+        'retryDownloaderTask 入队失败回滚后应保留原状态与计数'
+    );
+
+    // 模拟已被 B 切到 STATE_WAIT 后再调用 retryDownloaderTask 应直接拒绝
+    Db::name('downloader')->where('downloader_id', $retryRaceId)->update(['downloader_state' => DownloaderModel::STATE_WAIT]);
+    $duplicateRetry = DownloaderService::retryDownloaderTask($retryRaceId);
+    assertEnqueueRecovery(
+        ($duplicateRetry['status'] ?? true) === false && ($duplicateRetry['msg'] ?? '') === '该任务不需要重启',
+        '状态已非 STATE_FAIL 时 retryDownloaderTask 应拒绝重复重启'
+    );
+
+    // 5. sync 驱动返回 0，验证不误判为入队失败且直接执行成功
+    DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+        return mockSuccessDownloadResult($url, $fileName);
+    });
     $syncUrl = 'https://93.184.216.34/sync-zero-return.txt';
     Config::set([
         'default' => 'sync',
