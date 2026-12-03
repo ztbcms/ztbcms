@@ -2,13 +2,13 @@
 
 namespace tests\downloader_enqueue_failure_recovery_test;
 
+use Closure;
 use ErrorException;
 use Psr\Log\NullLogger;
 use RuntimeException;
 use Throwable;
 use app\common\libs\queue\connector\MonitorDatabase;
 use app\common\model\upload\AttachmentModel;
-use app\downloader\job\ImplementDownloaderTaskJob;
 use app\downloader\model\DownloaderModel;
 use app\downloader\service\DownloaderService;
 use think\App;
@@ -60,6 +60,9 @@ class ControllableDatabaseConnector extends MonitorDatabase
     /** @var string */
     public static string $exceptionMessage = 'simulated queue push error';
 
+    /** @var Closure|null */
+    public static ?Closure $onPush = null;
+
     public static function __make(ThinkDb $db, $config)
     {
         $connection = $db->connect($config['connection'] ?? null);
@@ -69,6 +72,11 @@ class ControllableDatabaseConnector extends MonitorDatabase
 
     public function push($job, $data = '', $queue = null)
     {
+        if (self::$onPush !== null) {
+            $callback = self::$onPush;
+            self::$onPush = null;
+            return $callback($job, $data, $queue, fn () => parent::push($job, $data, $queue));
+        }
         if (self::$mode === 'throw') {
             throw new RuntimeException(self::$exceptionMessage);
         }
@@ -94,6 +102,30 @@ function consumeNextDownloaderJob(Worker $worker): void
     $job = Queue::connection('database')->pop('downloader');
     assertEnqueueRecovery($job !== null, '队列中应存在待消费的 downloader 任务');
     $worker->process('database', $job, 3, 0);
+}
+
+/**
+ * 构建成功下载桩返回
+ *
+ * @param string $url 下载URL
+ * @param string $fileName 文件名
+ * @return array
+ */
+function mockSuccessDownloadResult(string $url, string $fileName = ''): array
+{
+    $name = $fileName !== '' ? $fileName : (md5($url) . '.txt');
+    $hash = md5($url);
+
+    return createReturn(true, [
+        'module' => AttachmentModel::MODULE_FILE,
+        'file_name' => $name,
+        'file_path' => '/downloader/mock/' . $name,
+        'file_url' => 'https://93.184.216.34/downloader/mock/' . $name,
+        'file_thumb' => 'https://93.184.216.34/statics/admin/upload/file.png',
+        'file_size' => 128,
+        'file_ext' => 'txt',
+        'file_hash' => $hash,
+    ], 'ok');
 }
 
 try {
@@ -186,173 +218,235 @@ try {
     )');
 
     DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
-        $name = $fileName !== '' ? $fileName : (md5($url) . '.txt');
-        $hash = md5($url);
-        return createReturn(true, [
-            'module' => AttachmentModel::MODULE_FILE,
-            'file_name' => $name,
-            'file_path' => '/downloader/mock/' . $name,
-            'file_url' => 'https://93.184.216.34/downloader/mock/' . $name,
-            'file_thumb' => 'https://93.184.216.34/statics/admin/upload/file.png',
-            'file_size' => 128,
-            'file_ext' => 'txt',
-            'file_hash' => $hash,
-        ], 'ok');
+        return mockSuccessDownloadResult($url, $fileName);
     });
 
     $worker = new Worker($app->make('queue'), $app->event, $app->make(Handle::class), $app->cache);
 
-    // 场景 1：首次创建时入队抛错，回滚为 STATE_FAIL；队列恢复后再次提交同一 URL 能成功投递并完成下载
-    $url1 = 'https://93.184.216.34/first-create-recover.txt';
-    ControllableDatabaseConnector::$mode = 'throw';
-    ControllableDatabaseConnector::$exceptionMessage = 'redis connection refused';
-    $res1Fail = DownloaderService::createDownloaderTask($url1);
-    assertEnqueueRecovery(($res1Fail['status'] ?? true) === false, '首次创建入队抛错时应返回 status=false');
-    $id1 = intval($res1Fail['data']['downloader_id'] ?? 0);
-    assertEnqueueRecovery($id1 > 0, '首次创建入队抛错后应返回已插入的 downloader_id');
-    $row1Fail = Db::name('downloader')->where('downloader_id', $id1)->find();
-    assertEnqueueRecovery(
-        intval($row1Fail['downloader_state']) === DownloaderModel::STATE_FAIL,
-        '首次创建入队抛错后记录状态应回滚为 STATE_FAIL，实际: ' . $row1Fail['downloader_state']
-    );
-    assertEnqueueRecovery(
-        strpos((string)$row1Fail['downloader_result'], 'redis connection refused') !== false,
-        '首次创建入队抛错后应记录入队失败原因'
-    );
-    assertEnqueueRecovery(Db::name('queue_jobs')->count() === 0, '首次创建入队抛错时队列不应有消息');
+    // 1. 参数化覆盖：3 个入口 x 3 种失败信号（throw / null / false）
+    $entries = ['create_new', 'resubmit_fail', 'retry_api'];
+    $failureModes = ['throw', 'null', 'false'];
 
-    ControllableDatabaseConnector::$mode = 'normal';
-    $res1Ok = DownloaderService::createDownloaderTask($url1);
-    assertEnqueueRecovery(($res1Ok['status'] ?? false) === true, '队列恢复后再次提交同一 URL 应创建成功');
-    assertEnqueueRecovery(
-        intval($res1Ok['data']['downloader_id'] ?? 0) === $id1,
-        '再次提交同一 URL 应复用原记录 ID'
-    );
-    assertEnqueueRecovery(Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1, '队列应有 1 条待消费消息');
-    consumeNextDownloaderJob($worker);
-    $row1Done = Db::name('downloader')->where('downloader_id', $id1)->find();
-    assertEnqueueRecovery(
-        intval($row1Done['downloader_state']) === DownloaderModel::STATE_SUCCESS,
-        '消费队列后场景 1 应完成下载并进入 STATE_SUCCESS'
-    );
-    assertEnqueueRecovery(
-        Db::name('attachment')->where('hash', md5($url1))->count() === 1,
-        '场景 1 完成后应同步写入 attachment'
-    );
+    foreach ($entries as $entry) {
+        foreach ($failureModes as $modeIndex => $failureMode) {
+            Db::name('queue_jobs')->delete(true);
+            $url = "https://93.184.216.34/{$entry}_{$failureMode}_{$modeIndex}.txt";
+            $downloaderId = 0;
 
-    // 场景 2：已有 STATE_FAIL 记录经 createDownloaderTask() 重试时入队抛错，回滚为 STATE_FAIL 与旧时间字段，恢复后再次提交完成下载
-    $url2 = 'https://93.184.216.34/resubmit-fail-recover.txt';
-    $id2 = Db::name('downloader')->insertGetId([
-        'downloader_url' => $url2,
-        'downloader_url_hash' => md5($url2),
+            if ($entry !== 'create_new') {
+                $downloaderId = intval(Db::name('downloader')->insertGetId([
+                    'downloader_url' => $url,
+                    'downloader_url_hash' => md5($url),
+                    'downloader_state' => DownloaderModel::STATE_FAIL,
+                    'downloader_result' => 'prior failure',
+                    'downloader_duration' => 12,
+                    'process_start_time' => 1700000200,
+                    'process_end_time' => 1700000212,
+                    'downloader_implement_num' => 1,
+                    'downloader_next_implement_time' => 1700000300,
+                    'create_time' => 1700000000,
+                    'update_time' => 1700000212,
+                ]));
+            }
+
+            ControllableDatabaseConnector::$mode = $failureMode;
+            ControllableDatabaseConnector::$exceptionMessage = str_repeat('E', 320);
+
+            $failRes = $entry === 'retry_api'
+                ? DownloaderService::retryDownloaderTask($downloaderId)
+                : DownloaderService::createDownloaderTask($url);
+
+            assertEnqueueRecovery(
+                ($failRes['status'] ?? true) === false,
+                "[{$entry}/{$failureMode}] 入队失败应返回 status=false"
+            );
+            if ($entry === 'create_new') {
+                $downloaderId = intval($failRes['data']['downloader_id'] ?? 0);
+                assertEnqueueRecovery($downloaderId > 0, "[{$entry}/{$failureMode}] 首次创建失败应返回 downloader_id");
+            }
+
+            $failRow = Db::name('downloader')->where('downloader_id', $downloaderId)->find();
+            assertEnqueueRecovery(
+                intval($failRow['downloader_state']) === DownloaderModel::STATE_FAIL,
+                "[{$entry}/{$failureMode}] 入队失败后应回滚为 STATE_FAIL"
+            );
+            assertEnqueueRecovery(
+                mb_strlen((string)$failRow['downloader_result'], 'UTF-8') <= 255
+                && strpos((string)$failRow['downloader_result'], '任务入队失败：') === 0,
+                "[{$entry}/{$failureMode}] 应记录且安全截断入队失败原因"
+            );
+            if ($entry !== 'create_new') {
+                assertEnqueueRecovery(
+                    intval($failRow['process_start_time']) === 1700000200
+                    && intval($failRow['process_end_time']) === 1700000212,
+                    "[{$entry}/{$failureMode}] 应回滚原起止时间戳"
+                );
+            }
+            if ($entry === 'retry_api') {
+                assertEnqueueRecovery(
+                    intval($failRow['downloader_implement_num']) === 1
+                    && intval($failRow['downloader_next_implement_time']) === 1700000300
+                    && intval($failRow['downloader_duration']) === 12,
+                    "[{$entry}/{$failureMode}] 应完整回滚重试次数与统计字段"
+                );
+            }
+            assertEnqueueRecovery(
+                Db::name('queue_jobs')->count() === 0,
+                "[{$entry}/{$failureMode}] 入队失败时队列不应有残留消息"
+            );
+
+            // 队列恢复后再次提交/重启
+            ControllableDatabaseConnector::$mode = 'normal';
+            $recoverRes = $entry === 'retry_api'
+                ? DownloaderService::retryDownloaderTask($downloaderId)
+                : DownloaderService::createDownloaderTask($url);
+
+            assertEnqueueRecovery(
+                ($recoverRes['status'] ?? false) === true,
+                "[{$entry}/{$failureMode}] 恢复后再次提交/重启应成功"
+            );
+            $waitRow = Db::name('downloader')->where('downloader_id', $downloaderId)->find();
+            assertEnqueueRecovery(
+                intval($waitRow['downloader_state']) === DownloaderModel::STATE_WAIT
+                && (string)$waitRow['downloader_result'] === '',
+                "[{$entry}/{$failureMode}] 入队成功后应处于 STATE_WAIT 且清理临时入队令牌"
+            );
+            if ($entry === 'retry_api') {
+                assertEnqueueRecovery(
+                    intval($waitRow['downloader_implement_num']) === 2,
+                    "[{$entry}/{$failureMode}] 恢复后 retryDownloaderTask 仅应递增 1 次重试次数"
+                );
+            }
+            assertEnqueueRecovery(
+                Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1,
+                "[{$entry}/{$failureMode}] 恢复后队列应恰好有 1 条消息"
+            );
+
+            consumeNextDownloaderJob($worker);
+            $doneRow = Db::name('downloader')->where('downloader_id', $downloaderId)->find();
+            assertEnqueueRecovery(
+                intval($doneRow['downloader_state']) === DownloaderModel::STATE_SUCCESS,
+                "[{$entry}/{$failureMode}] 消费后应完成下载并进入 STATE_SUCCESS"
+            );
+            assertEnqueueRecovery(
+                Db::name('attachment')->where('hash', md5($url))->count() === 1,
+                "[{$entry}/{$failureMode}] 消费后应写入 attachment"
+            );
+        }
+    }
+
+    // 2. 并发交错回归：旧投递尚未返回时被执行器消费失败，随后新一轮重试成功入队，最后旧投递抛错触发回滚
+    Db::name('queue_jobs')->delete(true);
+    $raceUrl = 'https://93.184.216.34/race-interleaving.txt';
+    $raceId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $raceUrl,
+        'downloader_url_hash' => md5($raceUrl),
         'downloader_state' => DownloaderModel::STATE_FAIL,
-        'downloader_result' => 'previous error',
-        'process_start_time' => 1700000100,
-        'process_end_time' => 1700000120,
-        'create_time' => 1700000000,
-        'update_time' => 1700000120,
-    ]);
-    ControllableDatabaseConnector::$mode = 'throw';
-    ControllableDatabaseConnector::$exceptionMessage = 'queue timeout';
-    $res2Fail = DownloaderService::createDownloaderTask($url2);
-    assertEnqueueRecovery(($res2Fail['status'] ?? true) === false, '失败记录再次提交入队抛错应返回 status=false');
-    $row2Fail = Db::name('downloader')->where('downloader_id', $id2)->find();
-    assertEnqueueRecovery(
-        intval($row2Fail['downloader_state']) === DownloaderModel::STATE_FAIL,
-        '失败记录再次提交入队抛错后状态应恢复为 STATE_FAIL'
-    );
-    assertEnqueueRecovery(
-        intval($row2Fail['process_start_time']) === 1700000100 && intval($row2Fail['process_end_time']) === 1700000120,
-        '失败记录再次提交入队抛错后应恢复原起止时间戳'
-    );
-    assertEnqueueRecovery(Db::name('queue_jobs')->count() === 0, '场景 2 入队失败时队列不应有消息');
+        'downloader_result' => 'initial fail',
+        'downloader_implement_num' => 0,
+        'create_time' => time(),
+        'update_time' => time(),
+    ]));
 
+    $interleavingExecuted = false;
     ControllableDatabaseConnector::$mode = 'normal';
-    $res2Ok = DownloaderService::createDownloaderTask($url2);
-    assertEnqueueRecovery(($res2Ok['status'] ?? false) === true, '队列恢复后再次提交失败记录应成功');
+    ControllableDatabaseConnector::$onPush = function () use ($raceId, &$interleavingExecuted) {
+        $interleavingExecuted = true;
+        // 模拟外部任务执行者领取旧 WAIT 记录并下载失败（使 implement_num=1, state=FAIL）
+        DownloaderService::setFileDownloader(function (): array {
+            return createReturn(false, [], 'external download failed');
+        });
+        $execRes = DownloaderService::implementDownloaderTask($raceId);
+        assertEnqueueRecovery(($execRes['status'] ?? false) === true, '交错执行器应先执行并标记失败');
+        Db::name('downloader')->where('downloader_id', $raceId)->update(['downloader_implement_num' => 2]);
+
+        // 模拟恢复后正常下载处理器，并由第二轮重试成功入队（state=WAIT, implement_num=3）
+        DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+            return mockSuccessDownloadResult($url, $fileName);
+        });
+        ControllableDatabaseConnector::$mode = 'normal';
+        $secondRetryRes = DownloaderService::retryDownloaderTask($raceId);
+        assertEnqueueRecovery(($secondRetryRes['status'] ?? false) === true, '交错第二轮重试应入队成功');
+
+        // 此时第一轮旧 push 才抛错返回，触发旧回滚逻辑
+        throw new RuntimeException('delayed first push failure');
+    };
+
+    $firstRetryRes = DownloaderService::retryDownloaderTask($raceId);
+    assertEnqueueRecovery($interleavingExecuted, '必须触发并发交错钩子');
+    assertEnqueueRecovery(($firstRetryRes['status'] ?? true) === false, '第一轮延后抛错应向第一轮调用方返回失败');
+
+    $afterRaceRow = Db::name('downloader')->where('downloader_id', $raceId)->find();
+    assertEnqueueRecovery(
+        intval($afterRaceRow['downloader_state']) === DownloaderModel::STATE_WAIT,
+        '旧回滚不得覆盖第二轮刚写入的 STATE_WAIT，实际 state=' . $afterRaceRow['downloader_state']
+    );
+    assertEnqueueRecovery(
+        intval($afterRaceRow['downloader_implement_num']) === 3,
+        '旧回滚不得覆盖第二轮写入的 downloader_implement_num=3，实际=' . $afterRaceRow['downloader_implement_num']
+    );
+    assertEnqueueRecovery(
+        (string)$afterRaceRow['downloader_result'] === '',
+        '第二轮成功后 downloader_result 应保持为空而非被旧失败覆盖'
+    );
+    assertEnqueueRecovery(
+        Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1,
+        '队列中应保留第二轮成功投递的 1 条消息'
+    );
+
     consumeNextDownloaderJob($worker);
-    $row2Done = Db::name('downloader')->where('downloader_id', $id2)->find();
+    $raceDoneRow = Db::name('downloader')->where('downloader_id', $raceId)->find();
     assertEnqueueRecovery(
-        intval($row2Done['downloader_state']) === DownloaderModel::STATE_SUCCESS,
-        '消费队列后场景 2 应进入 STATE_SUCCESS'
+        intval($raceDoneRow['downloader_state']) === DownloaderModel::STATE_SUCCESS,
+        '消费第二轮消息后应成功完成下载至 STATE_SUCCESS'
+    );
+    assertEnqueueRecovery(
+        Db::name('attachment')->where('hash', md5($raceUrl))->count() === 1,
+        '并发交错场景完成后应写入 attachment'
     );
 
-    // 场景 3：已有 STATE_FAIL 记录经 retryDownloaderTask() 重试时入队抛错，回滚全部重试计数与状态，恢复后重启并完成下载
-    $url3 = 'https://93.184.216.34/retry-api-recover.txt';
-    $id3 = Db::name('downloader')->insertGetId([
-        'downloader_url' => $url3,
-        'downloader_url_hash' => md5($url3),
-        'downloader_state' => DownloaderModel::STATE_FAIL,
-        'downloader_result' => 'network reset',
-        'downloader_duration' => 12,
-        'process_start_time' => 1700000200,
-        'process_end_time' => 1700000212,
-        'downloader_implement_num' => 1,
-        'downloader_next_implement_time' => 1700000300,
-        'create_time' => 1700000000,
-        'update_time' => 1700000212,
-    ]);
-    ControllableDatabaseConnector::$mode = 'throw';
-    ControllableDatabaseConnector::$exceptionMessage = str_repeat('E', 320); // 同时验证超长错误截断至 255 字符内
-    $res3Fail = DownloaderService::retryDownloaderTask($id3);
-    assertEnqueueRecovery(($res3Fail['status'] ?? true) === false, 'retryDownloaderTask 入队抛错应返回 status=false');
-    $row3Fail = Db::name('downloader')->where('downloader_id', $id3)->find();
-    assertEnqueueRecovery(
-        intval($row3Fail['downloader_state']) === DownloaderModel::STATE_FAIL,
-        'retryDownloaderTask 入队抛错后状态应恢复为 STATE_FAIL'
-    );
-    assertEnqueueRecovery(
-        intval($row3Fail['downloader_implement_num']) === 1,
-        'retryDownloaderTask 入队抛错后不应消耗 downloader_implement_num'
-    );
-    assertEnqueueRecovery(
-        intval($row3Fail['downloader_next_implement_time']) === 1700000300
-        && intval($row3Fail['downloader_duration']) === 12
-        && intval($row3Fail['process_start_time']) === 1700000200
-        && intval($row3Fail['process_end_time']) === 1700000212,
-        'retryDownloaderTask 入队抛错后应完整回滚原字段快照'
-    );
-    assertEnqueueRecovery(
-        mb_strlen((string)$row3Fail['downloader_result'], 'UTF-8') <= 255,
-        '入队失败原因写入 downloader_result 应安全截断在 255 字符以内'
-    );
+    // 3. 首次创建并发交错：首次 createDownloaderTask push 期间被外部执行失败并由 createDownloaderTask 二次入队成功，旧回滚不得覆盖
+    Db::name('queue_jobs')->delete(true);
+    $raceCreateUrl = 'https://93.184.216.34/race-create-interleaving.txt';
+    $createInterleaved = false;
+    ControllableDatabaseConnector::$onPush = function () use ($raceCreateUrl, &$createInterleaved) {
+        $createInterleaved = true;
+        $recordId = intval(Db::name('downloader')->where('downloader_url_hash', md5($raceCreateUrl))->value('downloader_id'));
+        assertEnqueueRecovery($recordId > 0, '首次创建应先插入记录');
 
-    ControllableDatabaseConnector::$mode = 'normal';
-    $res3Ok = DownloaderService::retryDownloaderTask($id3);
-    assertEnqueueRecovery(($res3Ok['status'] ?? false) === true, '队列恢复后 retryDownloaderTask 应成功');
-    $row3Wait = Db::name('downloader')->where('downloader_id', $id3)->find();
+        DownloaderService::setFileDownloader(function (): array {
+            return createReturn(false, [], 'external download failed on create');
+        });
+        DownloaderService::implementDownloaderTask($recordId);
+
+        DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+            return mockSuccessDownloadResult($url, $fileName);
+        });
+        ControllableDatabaseConnector::$mode = 'normal';
+        $resubmitRes = DownloaderService::createDownloaderTask($raceCreateUrl);
+        assertEnqueueRecovery(($resubmitRes['status'] ?? false) === true, '交错二次提交应成功入队');
+
+        throw new RuntimeException('delayed create push failure');
+    };
+
+    $firstCreateRes = DownloaderService::createDownloaderTask($raceCreateUrl);
+    assertEnqueueRecovery($createInterleaved, '必须触发首次创建并发交错钩子');
+    assertEnqueueRecovery(($firstCreateRes['status'] ?? true) === false, '首次创建延后抛错应返回 false');
+    $raceCreateId = intval($firstCreateRes['data']['downloader_id'] ?? 0);
+    $afterCreateRaceRow = Db::name('downloader')->where('downloader_id', $raceCreateId)->find();
     assertEnqueueRecovery(
-        intval($row3Wait['downloader_implement_num']) === 2 && intval($row3Wait['downloader_state']) === DownloaderModel::STATE_WAIT,
-        '队列恢复重试后 downloader_implement_num 应只递增 1 次并处于 STATE_WAIT'
+        intval($afterCreateRaceRow['downloader_state']) === DownloaderModel::STATE_WAIT
+        && (string)$afterCreateRaceRow['downloader_result'] === '',
+        '首次创建旧回滚不得覆盖二次提交的 STATE_WAIT'
     );
     consumeNextDownloaderJob($worker);
-    $row3Done = Db::name('downloader')->where('downloader_id', $id3)->find();
     assertEnqueueRecovery(
-        intval($row3Done['downloader_state']) === DownloaderModel::STATE_SUCCESS,
-        '消费队列后场景 3 应进入 STATE_SUCCESS'
+        intval(Db::name('downloader')->where('downloader_id', $raceCreateId)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
+        '首次创建交错场景消费后应进入 STATE_SUCCESS'
     );
 
-    // 场景 4：Queue::push() 返回 null / false 时同样视为失败并回滚；sync 驱动返回 0 时不误判为失败
-    $url4 = 'https://93.184.216.34/null-false-push.txt';
-    ControllableDatabaseConnector::$mode = 'null';
-    $res4Null = DownloaderService::createDownloaderTask($url4);
-    assertEnqueueRecovery(($res4Null['status'] ?? true) === false, 'push 返回 null 时应回滚并返回失败');
-    $id4 = intval($res4Null['data']['downloader_id'] ?? 0);
-    assertEnqueueRecovery(
-        intval(Db::name('downloader')->where('downloader_id', $id4)->value('downloader_state')) === DownloaderModel::STATE_FAIL,
-        'push 返回 null 后记录应回滚为 STATE_FAIL'
-    );
-
-    ControllableDatabaseConnector::$mode = 'false';
-    $res4False = DownloaderService::retryDownloaderTask($id4);
-    assertEnqueueRecovery(($res4False['status'] ?? true) === false, 'push 返回 false 时应回滚并返回失败');
-    assertEnqueueRecovery(
-        intval(Db::name('downloader')->where('downloader_id', $id4)->value('downloader_state')) === DownloaderModel::STATE_FAIL,
-        'push 返回 false 后记录应回滚为 STATE_FAIL'
-    );
-
-    // sync 驱动返回 0，验证不误判为入队失败且直接执行成功
-    ControllableDatabaseConnector::$mode = 'normal';
+    // 4. sync 驱动返回 0，验证不误判为入队失败且直接执行成功
+    $syncUrl = 'https://93.184.216.34/sync-zero-return.txt';
     Config::set([
         'default' => 'sync',
         'connections' => [
@@ -368,11 +462,11 @@ try {
         'monitor' => ['enable' => false],
     ], 'queue');
     $app->delete('queue');
-    $res4Sync = DownloaderService::createDownloaderTask($url4);
-    assertEnqueueRecovery(($res4Sync['status'] ?? false) === true, 'sync 驱动返回 0 不应误判为入队失败');
-    $row4Done = Db::name('downloader')->where('downloader_id', $id4)->find();
+    $resSync = DownloaderService::createDownloaderTask($syncUrl);
+    assertEnqueueRecovery(($resSync['status'] ?? false) === true, 'sync 驱动返回 0 不应误判为入队失败');
+    $syncId = intval($resSync['data']['downloader_id'] ?? 0);
     assertEnqueueRecovery(
-        intval($row4Done['downloader_state']) === DownloaderModel::STATE_SUCCESS,
+        intval(Db::name('downloader')->where('downloader_id', $syncId)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
         'sync 驱动下任务应执行完成且不被误回滚为 STATE_FAIL'
     );
 
@@ -381,6 +475,8 @@ try {
     fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
     exit(1);
 } finally {
+    ControllableDatabaseConnector::$onPush = null;
+    ControllableDatabaseConnector::$mode = 'normal';
     DownloaderService::setFileDownloader(null);
     restore_error_handler();
 }
