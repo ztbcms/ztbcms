@@ -21,6 +21,7 @@ class CronService extends BaseService
     const STATUS_DISABLED = 'disabled';
     const STATUS_INVALID_SECRET = 'invalid_secret';
     const STATUS_LOCKED = 'locked';
+    const STATUS_LOCK_ERROR = 'lock_error';
     const STATUS_FINISHED = 'finished';
 
     /**
@@ -68,23 +69,53 @@ class CronService extends BaseService
         }
 
         // 使用 flock 非阻塞排他锁，避免进程异常退出后残留锁文件导致永久停摆
-        $lockfile = runtime_path() . 'cron.lock';
+        $lockfile = self::getLockFilePath();
         $lockDir = dirname($lockfile);
-        if (!is_dir($lockDir)) {
-            mkdir($lockDir, 0777, true);
-        }
-        $lockHandle = fopen($lockfile, 'c+');
-        if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
-            if (is_resource($lockHandle)) {
-                fclose($lockHandle);
-            }
+        if (!is_dir($lockDir) && !@mkdir($lockDir, 0777, true) && !is_dir($lockDir)) {
+            Log::error('Cron lock directory unavailable: ' . $lockDir);
             return self::createReturn(false, [
-                'reason' => self::STATUS_LOCKED,
+                'reason' => self::STATUS_LOCK_ERROR,
                 'used_time' => 0,
                 'elapsed_time' => 0,
                 'total_amount' => 0,
                 'error_amount' => 0,
-            ], 'Cron is Locked');
+            ], 'Cron lock file unavailable');
+        }
+        $lockHandle = @fopen($lockfile, 'c+');
+        if ($lockHandle === false && is_file($lockfile)) {
+            // 跨系统账号（如 CLI 先以 0644 创建锁文件，Web 进程无写权限）时，只读句柄在 Linux 下仍可执行 flock 排他锁
+            $lockHandle = @fopen($lockfile, 'rb');
+        }
+        if (!is_resource($lockHandle)) {
+            Log::error('Cron lock file unavailable: ' . $lockfile);
+            return self::createReturn(false, [
+                'reason' => self::STATUS_LOCK_ERROR,
+                'used_time' => 0,
+                'elapsed_time' => 0,
+                'total_amount' => 0,
+                'error_amount' => 0,
+            ], 'Cron lock file unavailable');
+        }
+        $wouldBlock = 0;
+        if (!flock($lockHandle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+            fclose($lockHandle);
+            if ((int) $wouldBlock === 1) {
+                return self::createReturn(false, [
+                    'reason' => self::STATUS_LOCKED,
+                    'used_time' => 0,
+                    'elapsed_time' => 0,
+                    'total_amount' => 0,
+                    'error_amount' => 0,
+                ], 'Cron is Locked');
+            }
+            Log::error('Cron lock acquire failed (would_block=' . $wouldBlock . '): ' . $lockfile);
+            return self::createReturn(false, [
+                'reason' => self::STATUS_LOCK_ERROR,
+                'used_time' => 0,
+                'elapsed_time' => 0,
+                'total_amount' => 0,
+                'error_amount' => 0,
+            ], 'Cron lock file unavailable');
         }
 
         $progressCallback = isset($options['on_progress']) && is_callable($options['on_progress'])
@@ -163,6 +194,16 @@ class CronService extends BaseService
                 fclose($lockHandle);
             }
         }
+    }
+
+    /**
+     * 获取计划任务调度锁文件路径（Web 多应用与 CLI 入口共享根 runtime 目录下同一把锁）
+     *
+     * @return string
+     */
+    public static function getLockFilePath(): string
+    {
+        return root_path('runtime') . 'cron.lock';
     }
 
     /**
