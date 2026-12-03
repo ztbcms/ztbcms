@@ -147,7 +147,7 @@ CREATE TABLE `cms_queue_monitor` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
   `monitor_uuid` char(36) NOT NULL DEFAULT '' COMMENT '任务链路UUID（同一任务多次重试共用）',
   `queue_job_id` bigint unsigned NOT NULL DEFAULT '0' COMMENT '队列表任务ID（queue_jobs.id）',
-  `connection` varchar(64) NOT NULL DEFAULT '' COMMENT '队列连接名',
+  `connection` text NOT NULL COMMENT '队列连接名',
   `queue` varchar(128) NOT NULL DEFAULT '' COMMENT '队列名称',
   `job_name` varchar(255) NOT NULL DEFAULT '' COMMENT '任务类名',
   `attempt` int unsigned NOT NULL DEFAULT '0' COMMENT '第几次尝试执行',
