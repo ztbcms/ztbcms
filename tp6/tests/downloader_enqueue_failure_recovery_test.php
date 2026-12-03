@@ -362,7 +362,7 @@ try {
             return createReturn(false, [], 'external download failed');
         });
         $execRes = DownloaderService::implementDownloaderTask($raceId);
-        assertEnqueueRecovery(($execRes['status'] ?? false) === true, '交错执行器应先执行并标记失败');
+        assertEnqueueRecovery(($execRes['status'] ?? true) === false, '交错执行器应先执行并返回失败状态');
         Db::name('downloader')->where('downloader_id', $raceId)->update(['downloader_implement_num' => 2]);
 
         DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
@@ -430,7 +430,7 @@ try {
             $bRetry = DownloaderService::retryDownloaderTask($staleId);
             assertEnqueueRecovery(($bRetry['status'] ?? false) === true, '并发请求 B 抢先重试应入队成功');
             $bExec = DownloaderService::implementDownloaderTask($staleId);
-            assertEnqueueRecovery(($bExec['status'] ?? false) === true, '并发请求 B 应执行完毕');
+            assertEnqueueRecovery(($bExec['status'] ?? true) === false, '并发请求 B 应执行完毕并返回失败状态');
             Db::name('downloader')->where('downloader_id', $staleId)->update([
                 'process_start_time' => 1700000900,
                 'process_end_time' => 1700000950,

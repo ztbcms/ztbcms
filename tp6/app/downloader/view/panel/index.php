@@ -12,7 +12,7 @@
                     type="info"
                     :closable="false">
                 <p>1) 下载的域名使用的为『下载中心』-『配置』中设置的域名</p>
-                <p>2) 启动下载任务队列的命令为 php think queue:work --queue downloader</p>
+                <p>2) 启动下载任务队列的命令为 php think queue:work --queue downloader --tries=3 --delay=5</p>
                 <p>3) 目前支持下载的类型 视频(mp4) 图片(jpg,png,gif) 文件(pdf,docx,xls,ppt)</p>
                 <p>4) 确保下载路径（public/downloader）有读写权限 </p>
             </el-alert>

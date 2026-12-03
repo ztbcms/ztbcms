@@ -28,7 +28,7 @@ class DownloaderImplementScript extends CronScript
         while ($downloader_id) {
             try {
                 $result = DownloaderService::implementDownloaderTask($downloader_id);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 $result['status'] = false;
                 $result['code'] = 400;
                 $result['msg'] = $e->getMessage();
