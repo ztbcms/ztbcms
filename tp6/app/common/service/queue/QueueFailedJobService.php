@@ -11,6 +11,7 @@ use RuntimeException;
 use Throwable;
 use think\facade\Db;
 use think\facade\Queue;
+use think\queue\connector\Redis as RedisConnector;
 
 /**
  * 队列监控-失败任务管理
@@ -180,8 +181,7 @@ class QueueFailedJobService extends BaseService
             if (!is_array($payload) || empty($payload['job'])) {
                 throw new RuntimeException('任务 payload 无法解析');
             }
-            $payload = MonitorDatabase::withMonitorFields($payload, true);
-            $payload[self::PAYLOAD_RETRIED_FROM] = $id;
+            $payload = self::prepareRetryPayload($payload, $id, $connection);
             $raw = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             if ($raw === false) {
                 throw new RuntimeException('任务 payload 编码失败');
@@ -245,5 +245,43 @@ class QueueFailedJobService extends BaseService
         }
 
         return array_values(array_unique($result));
+    }
+
+    /**
+     * 构造人工重试入队的 payload（清零 Redis 等驱动在 payload 中保存的 attempts 计数并刷新监控标识）
+     *
+     * @param array $payload 原失败任务 payload
+     * @param int $failedId 失败记录 ID
+     * @param string $connection 队列连接名
+     * @return array
+     */
+    public static function prepareRetryPayload(array $payload, int $failedId, string $connection = ''): array
+    {
+        if (array_key_exists('attempts', $payload) || ($connection !== '' && self::isRedisConnection($connection))) {
+            $payload['attempts'] = 0;
+        }
+        $payload = MonitorDatabase::withMonitorFields($payload, true);
+        $payload[self::PAYLOAD_RETRIED_FROM] = $failedId;
+
+        return $payload;
+    }
+
+    /**
+     * 判断队列连接配置是否为 redis 驱动（含其子类驱动）
+     *
+     * @param string $connection 队列连接名
+     * @return bool
+     */
+    protected static function isRedisConnection(string $connection): bool
+    {
+        $type = (string)config('queue.connections.' . $connection . '.type', '');
+        if ($type === '') {
+            return false;
+        }
+        if (strtolower($type) === 'redis') {
+            return true;
+        }
+
+        return class_exists($type) && is_a($type, RedisConnector::class, true);
     }
 }
