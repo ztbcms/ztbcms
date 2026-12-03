@@ -76,49 +76,58 @@ class CronModel extends Model
         return createReturn($result == CronLogModel::RESULT_SUCCESS, $cronLog, $result_msg);
     }
 
-    private static function _getMouthDays($month, $isLeapYear)
+    /**
+     * 获取指定年月的总天数
+     *
+     * @param int $year  年份
+     * @param int $month 月份（1-12）
+     * @return int
+     */
+    private static function _getMonthDays(int $year, int $month): int
     {
-        if (in_array($month, array('1', '3', '5', '7', '8', '10', '12'))) {
-            $days = 31;
-        } elseif ($month != 2) {
-            $days = 30;
-        } else {
-            if ($isLeapYear) {
-                $days = 29;
-            } else {
-                $days = 28;
-            }
-        }
-        return $days;
+        return (int) date('t', mktime(0, 0, 0, $month, 1, $year));
     }
 
-    static function getNextTime($loopType, $day, $hour, $minute = 0)
+    /**
+     * 计算下一次计划任务执行时间戳
+     *
+     * @param string   $loopType 循环类型（month/week/day/hour/now）
+     * @param int|string $day    日期/星期/间隔天数
+     * @param int|string $hour   小时/间隔小时数
+     * @param int|string $minute 分钟/间隔分钟数
+     * @param int|null $now      基准时间戳，默认当前时间
+     * @return int
+     */
+    static function getNextTime($loopType, $day, $hour, $minute = 0, ?int $now = null)
     {
-        $time = time();
-        $_minute = intval(date('i', $time));
-        $_hour = date('G', $time);
-        $_day = date('j', $time);
-        $_week = date('w', $time);
-        $_month = date('n', $time);
-        $_year = date('Y', $time);
+        $time = $now ?? time();
+        $_minute = (int) date('i', $time);
+        $_hour = (int) date('G', $time);
+        $_day = (int) date('j', $time);
+        $_week = (int) date('w', $time);
+        $_month = (int) date('n', $time);
+        $_year = (int) date('Y', $time);
         $nexttime = mktime($_hour, 0, 0, $_month, $_day, $_year);
         switch ($loopType) {
             case 'month':
-                //是否闰年
-                $isLeapYear = date('L', $time);
-                //获得天数
-                $mouthDays = self::_getMouthDays($_month, $isLeapYear);
-                //最后一天
-                if ($day == 99) {
-                    $day = $mouthDays;
+                $monthDay = (int) $day;
+                $monthHour = (int) $hour;
+                $targetYear = $_year;
+                $targetMonth = $_month;
+                $monthDays = self::_getMonthDays($targetYear, $targetMonth);
+                $targetDay = ($monthDay === 99) ? $monthDays : max(1, min($monthDay, $monthDays));
+                $candidate = mktime($monthHour, 0, 0, $targetMonth, $targetDay, $targetYear);
+                if ($candidate <= $time) {
+                    $targetMonth++;
+                    if ($targetMonth > 12) {
+                        $targetMonth = 1;
+                        $targetYear++;
+                    }
+                    $monthDays = self::_getMonthDays($targetYear, $targetMonth);
+                    $targetDay = ($monthDay === 99) ? $monthDays : max(1, min($monthDay, $monthDays));
+                    $candidate = mktime($monthHour, 0, 0, $targetMonth, $targetDay, $targetYear);
                 }
-
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour && $day == $_day) {
-                    $nexttime += ($mouthDays - $_day + $day) * 86400;
-                } else {
-                    $nexttime += ($day < $_day ? $mouthDays - $_day + $day : $day - $_day) * 86400;
-                }
+                $nexttime = $candidate;
                 break;
             case 'week':
                 $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
@@ -177,15 +186,49 @@ class CronModel extends Model
         return $type;
     }
 
+    /**
+     * 解析整数或纯数字字符串并校验是否处于允许的闭区间内
+     *
+     * @param mixed $value 原始输入
+     * @param int   $min   最小值
+     * @param int   $max   最大值
+     * @return int|null
+     */
+    private static function _parseStrictInt($value, int $min, int $max): ?int
+    {
+        if (is_int($value)) {
+            $intVal = $value;
+        } elseif (is_string($value) && preg_match('/\A[0-9]+\z/', $value) === 1) {
+            $intVal = (int) $value;
+        } else {
+            return null;
+        }
+
+        if ($intVal < $min || $intVal > $max) {
+            return null;
+        }
+
+        return $intVal;
+    }
+
     static function getLoopData($loopType, $loopData)
     {
+        if (!is_array($loopData)) {
+            return false;
+        }
         //计划任务循环类型
         switch ($loopType) {
             case 'month':
-                //月份
-                $day = $loopData['month_day'];
-                //几点
-                $hour = $loopData['month_hour'];
+                //月份日期（1-31 或 99 表示最后一天）
+                $day = self::_parseStrictInt($loopData['month_day'] ?? null, 1, 99);
+                if ($day === null || ($day > 31 && $day !== 99)) {
+                    return false;
+                }
+                //几点（0-23）
+                $hour = self::_parseStrictInt($loopData['month_hour'] ?? null, 0, 23);
+                if ($hour === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('month', $day, $hour);
                 //循环类型时间（日-时-分）

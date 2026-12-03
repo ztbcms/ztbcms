@@ -59,7 +59,7 @@ CREATE TABLE `cms_cron_config` (
 INSERT INTO `cms_cron_config` (`key`, `value`, `title`, `descrption`)
 VALUES
 	('enable_cron', '1', '是否启用', '1启动 0停止'),
-	('secret_key', '', '私钥', '');
+	('secret_key', '', '私钥', 'Web调度密钥，留空则禁用Web调度');
 
 INSERT INTO `cms_cron` (`type`, `subject`, `loop_type`, `loop_daytime`, `cron_file`, `isopen`, `created_time`, `modified_time`, `next_time`, `data`)
 VALUES

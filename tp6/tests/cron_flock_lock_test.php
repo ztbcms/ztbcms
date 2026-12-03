@@ -41,7 +41,18 @@ class CronServiceTestDummyTask extends CronScript
     }
 }
 
-$app = new App(dirname(__DIR__));
+$tp6Root = dirname(__DIR__);
+$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_flock_test_' . uniqid('', true);
+$tempProjectRoot = $tempRoot . '/project';
+$tempRuntimeDir = $tempProjectRoot . '/runtime';
+$tempCacheDir = $tempRoot . '/cache';
+mkdir($tempRuntimeDir, 0777, true);
+mkdir($tempCacheDir, 0777, true);
+symlink($tp6Root . '/app', $tempProjectRoot . '/app');
+symlink($tp6Root . '/config', $tempProjectRoot . '/config');
+symlink($tp6Root . '/vendor', $tempProjectRoot . '/vendor');
+
+$app = new App($tempProjectRoot);
 $app->initialize();
 
 error_reporting(E_ALL);
@@ -81,20 +92,13 @@ function assertCronFlockLock(bool $condition, string $message): void
 
 $originalDbConfig = Config::get('database');
 $originalCacheConfig = Config::get('cache');
-$originalRuntimePath = $app->getRuntimePath();
-
-$tempRoot = sys_get_temp_dir() . '/ztbcms_cron_flock_test_' . uniqid('', true);
-$tempRuntimeDir = $tempRoot . '/runtime';
-$tempCacheDir = $tempRoot . '/cache';
-mkdir($tempRuntimeDir, 0777, true);
-mkdir($tempCacheDir, 0777, true);
 
 $holderProcess = null;
 $holderPipes = [];
+$exitCode = 0;
 
 try {
-    // 1. 隔离 runtime_path()、缓存目录与内存 SQLite 数据库
-    $app->setRuntimePath($tempRuntimeDir . DIRECTORY_SEPARATOR);
+    // 1. 隔离临时项目根（root_path('runtime')）、缓存目录与内存 SQLite 数据库
 
     Config::set([
         'default' => 'cron_flock_test',
@@ -161,8 +165,8 @@ try {
     $runSource = file_get_contents(dirname(__DIR__) . '/app/common/command/cron/Run.php');
 
     assertCronFlockLock(
-        is_string($serviceSource) && strpos($serviceSource, 'flock($lockHandle, LOCK_EX | LOCK_NB)') !== false,
-        'CronService.php 必须使用 flock($lockHandle, LOCK_EX | LOCK_NB)'
+        is_string($serviceSource) && strpos($serviceSource, 'flock($lockHandle, LOCK_EX | LOCK_NB, $wouldBlock)') !== false,
+        'CronService.php 必须使用 flock($lockHandle, LOCK_EX | LOCK_NB, $wouldBlock) 区分竞争与系统错误'
     );
     assertCronFlockLock(
         strpos($serviceSource, 'flock($lockHandle, LOCK_UN)') !== false,
@@ -171,6 +175,11 @@ try {
     assertCronFlockLock(
         strpos($serviceSource, 'unlink($lockfile)') === false,
         'CronService.php 不应 unlink 锁文件以免造成 inode 竞态'
+    );
+    assertCronFlockLock(
+        strpos($serviceSource, "root_path('runtime') . 'cron.lock'") !== false
+        && strpos($serviceSource, "runtime_path() . 'cron.lock'") === false,
+        'CronService.php 必须使用 root_path(\'runtime\') 共享锁路径而非受 MultiApp 影响的 runtime_path()'
     );
     foreach (['Index.php' => $indexSource, 'Run.php' => $runSource] as $filename => $source) {
         assertCronFlockLock(
@@ -183,7 +192,11 @@ try {
         );
     }
 
-    $lockfile = runtime_path() . 'cron.lock';
+    $lockfile = CronService::getLockFilePath();
+    assertCronFlockLock(
+        $lockfile === $tempRuntimeDir . DIRECTORY_SEPARATOR . 'cron.lock',
+        'CronService::getLockFilePath() 应指向根 runtime 目录下的 cron.lock，实际: ' . $lockfile
+    );
 
     // 3. 模拟进程被 kill 后残留 cron.lock 文件（文件存在但未持 flock 锁），不应阻塞调度
     file_put_contents($lockfile, 'stale-lock-from-killed-process');
@@ -361,7 +374,138 @@ try {
         '两个到期任务应写入 2 条 cron_log 执行日志'
     );
 
+    // 8. 跨账号只读锁文件（0444）兼容性：持锁期间冲突，释放后回退只读句柄可加锁执行
+    chmod($lockfile, 0444);
+    clearstatcache(true, $lockfile);
+    if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+        $probeWrite = @fopen($lockfile, 'c+');
+        assertCronFlockLock($probeWrite === false, '非 root 账号下 0444 锁文件应无法以 c+ 打开，确保命中只读回退分支');
+    }
+    $roHolderPhp = sprintf(
+        '$h = fopen(%s, "rb"); if (!$h || !flock($h, LOCK_EX | LOCK_NB)) { echo "FAIL\n"; exit(2); } echo "LOCKED\n"; fflush(STDOUT); fgets(STDIN); flock($h, LOCK_UN); fclose($h);',
+        var_export($lockfile, true)
+    );
+    $holderProcess = proc_open(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($roHolderPhp), $descriptorSpec, $holderPipes);
+    assertCronFlockLock(is_resource($holderProcess), '未能启动只读锁测试子进程');
+    $roReady = fgets($holderPipes[1]);
+    assertCronFlockLock(is_string($roReady) && trim($roReady) === 'LOCKED', '只读锁测试子进程获取锁失败');
+
+    $roWebLocked = $controller->index('test_secret')->getData();
+    assertCronFlockLock(
+        ($roWebLocked['msg'] ?? '') === 'Cron is Locked',
+        '只读锁文件持锁期间 Web 应返回 Cron is Locked，实际: ' . json_encode($roWebLocked, JSON_UNESCAPED_UNICODE)
+    );
+    $roCliOut = new Output('buffer');
+    $command->run(new Input([]), $roCliOut);
+    assertCronFlockLock(
+        strpos($roCliOut->fetch(), '已存在文件锁 cron.lock') !== false,
+        '只读锁文件持锁期间 CLI 应报告锁冲突'
+    );
+
+    fwrite($holderPipes[0], "release\n");
+    fclose($holderPipes[0]);
+    fclose($holderPipes[1]);
+    fclose($holderPipes[2]);
+    $roExit = proc_close($holderProcess);
+    $holderProcess = null;
+    $holderPipes = [];
+    assertCronFlockLock($roExit === 0, '只读锁子进程应正常退出');
+
+    $roWebAfter = $controller->index('test_secret')->getData();
+    assertCronFlockLock(($roWebAfter['msg'] ?? '') === 'Cron status: finish', '只读锁释放后 Web 应正常调度');
+    $roCliAfter = new Output('buffer');
+    $command->run(new Input([]), $roCliAfter);
+    assertCronFlockLock(strpos($roCliAfter->fetch(), 'Cron status: finish') !== false, '只读锁释放后 CLI 应正常调度');
+    @chmod($lockfile, 0644);
+
+    // 9. 使用同名目录模拟锁文件不可打开（不依赖系统账号权限），验证返回 STATUS_LOCK_ERROR（HTTP 500 / CLI 退出码 1）
+    @unlink($lockfile);
+    mkdir($lockfile, 0755);
+    try {
+        $errRes = CronService::runScheduler(['check_secret' => false]);
+        assertCronFlockLock(
+            ($errRes['status'] ?? true) === false && (($errRes['data']['reason'] ?? '') === CronService::STATUS_LOCK_ERROR),
+            '锁文件不可打开时应返回 STATUS_LOCK_ERROR，实际: ' . json_encode($errRes, JSON_UNESCAPED_UNICODE)
+        );
+        $errResp = $controller->index('test_secret');
+        assertCronFlockLock(
+            $errResp->getCode() === 500 && (($errResp->getData()['msg'] ?? '') === 'Cron lock file unavailable'),
+            '锁文件不可打开时 Web 应返回 500 与 Cron lock file unavailable'
+        );
+        $errCliOut = new Output('buffer');
+        $errCliCode = $command->run(new Input([]), $errCliOut);
+        $errCliText = $errCliOut->fetch();
+        assertCronFlockLock(
+            $errCliCode === 1 && strpos($errCliText, '无法打开调度锁文件 cron.lock') !== false,
+            '锁文件不可打开时 CLI 应返回退出码 1 并提示错误，实际 code=' . $errCliCode . ' out=' . $errCliText
+        );
+    } finally {
+        @rmdir($lockfile);
+    }
+
+    // 10. 验证文件已打开但 flock() 返回系统错误（would_block=0）时返回 STATUS_LOCK_ERROR 而非误报锁冲突
+    $flockFailScript = <<<'PHP'
+namespace app\common\service\cron {
+    function flock($handle, int $operation, &$wouldBlock = null): bool
+    {
+        if ($operation === (LOCK_EX | LOCK_NB)) {
+            $wouldBlock = 0;
+            return false;
+        }
+        return \flock($handle, $operation, $wouldBlock);
+    }
+}
+namespace {
+    require %s;
+    $app = new \think\App(%s);
+    $app->initialize();
+    \think\facade\Config::set([
+        'default' => 'flock_err',
+        'auto_timestamp' => false,
+        'connections' => ['flock_err' => ['type' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'fields_strict' => true]],
+    ], 'database');
+    \think\facade\Db::execute('CREATE TABLE cron_config (key VARCHAR(32) NOT NULL DEFAULT "", value VARCHAR(256) NOT NULL DEFAULT "", title VARCHAR(32) NOT NULL DEFAULT "", descrption VARCHAR(32) NOT NULL DEFAULT "")');
+    \think\facade\Db::name('cron_config')->insertAll([
+        ['key' => 'enable_cron', 'value' => '1', 'title' => '', 'descrption' => ''],
+        ['key' => 'secret_key', 'value' => 'test_secret', 'title' => '', 'descrption' => ''],
+    ]);
+    $res = \app\common\service\cron\CronService::runScheduler(['check_secret' => false]);
+    if (($res['status'] ?? true) !== false || (($res['data']['reason'] ?? '') !== \app\common\service\cron\CronService::STATUS_LOCK_ERROR)) {
+        fwrite(STDERR, 'runScheduler mismatch: ' . json_encode($res));
+        exit(2);
+    }
+    $webResp = (new \app\common\controller\cron\Index($app))->index('test_secret');
+    if ($webResp->getCode() !== 500 || (($webResp->getData()['msg'] ?? '') !== 'Cron lock file unavailable')) {
+        fwrite(STDERR, 'web mismatch: ' . $webResp->getCode() . ' ' . json_encode($webResp->getData()));
+        exit(3);
+    }
+    $cmd = new \app\common\command\cron\Run();
+    $cmd->setApp($app);
+    $out = new \think\console\Output('buffer');
+    $code = $cmd->run(new \think\console\Input([]), $out);
+    if ($code !== 1 || strpos($out->fetch(), '无法打开调度锁文件 cron.lock') === false) {
+        fwrite(STDERR, 'cli mismatch: ' . $code . ' ' . $out->fetch());
+        exit(4);
+    }
+    echo "FLOCK_ERR_OK\n";
+}
+PHP;
+    $flockFailCode = sprintf($flockFailScript, var_export($tp6Root . '/vendor/autoload.php', true), var_export($tempProjectRoot, true));
+    $flockFailFile = $tempRoot . '/flock_fail_probe.php';
+    file_put_contents($flockFailFile, "<?php\n" . $flockFailCode);
+    $probeOutLines = [];
+    $probeExit = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($flockFailFile) . ' 2>&1', $probeOutLines, $probeExit);
+    $probeOut = implode("\n", $probeOutLines);
+    assertCronFlockLock(
+        $probeExit === 0 && strpos($probeOut, 'FLOCK_ERR_OK') !== false,
+        'flock would_block=0 系统错误应被识别为 STATUS_LOCK_ERROR，实际 exit=' . $probeExit . ' out=' . $probeOut
+    );
+
     echo "cron_flock_lock_test passed\n";
+} catch (\Throwable $e) {
+    $exitCode = 1;
+    fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
 } finally {
     if (is_resource($holderProcess)) {
         foreach ($holderPipes as $pipe) {
@@ -372,7 +516,6 @@ try {
         proc_terminate($holderProcess);
         proc_close($holderProcess);
     }
-    $app->setRuntimePath($originalRuntimePath);
     if (is_array($originalDbConfig)) {
         Config::set($originalDbConfig, 'database');
     }
@@ -386,8 +529,16 @@ try {
             RecursiveIteratorIterator::CHILD_FIRST
         );
         foreach ($items as $item) {
-            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+            if ($item->isLink() || !$item->isDir()) {
+                unlink($item->getPathname());
+            } else {
+                rmdir($item->getPathname());
+            }
         }
         rmdir($tempRoot);
     }
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
 }
