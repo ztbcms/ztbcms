@@ -4,6 +4,7 @@ namespace app\common\model\cron;
 
 
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronConfigModel extends Model
 {
@@ -25,7 +26,10 @@ class CronConfigModel extends Model
     {
         $cronConfig = $this->column('value', 'key');
         $cronStatus = $this->_getCronExecuteStatus();
-        $cronEntryUrl = api_url('/common/cron.index/index/cron_secret_key/' . $cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY]);
+        $secretKey = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
+        $cronEntryUrl = CronService::isBlankSecretKey($secretKey)
+            ? ''
+            : api_url('/common/cron.index/index', ['cron_secret_key' => $secretKey]);
         return [
             'cron_config' => $cronConfig,
             'cron_status' => $cronStatus,

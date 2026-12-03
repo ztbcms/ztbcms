@@ -401,6 +401,15 @@ class CronExecOversizedThrowTask extends CronScript
     }
 }
 
+class CronExecEmojiThrowTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('emoji_throw', $cronId);
+        throw new RuntimeException('emoji_throw_🧪_' . str_repeat('e', 70000));
+    }
+}
+
 class CronExecPathThrowTask extends CronScript
 {
     public function run($cronId)
@@ -490,6 +499,7 @@ PHP,
     $insertCron->execute([53, '超长异常堆栈任务', 'hour', '0-0-10', 'CronExecOversizedThrowTask', $now, $now + 3600, '']);
     $insertCron->execute([54, '含路径异常任务', 'hour', '0-0-10', 'CronExecPathThrowTask', $now, $now + 3600, '']);
     $insertCron->execute([55, '含路径失败任务', 'hour', '0-0-10', 'CronExecPathFailTask', $now, $now + 3600, '']);
+    $insertCron->execute([56, '含emoji超长异常任务', 'hour', '0-0-10', 'CronExecEmojiThrowTask', $now, $now + 3600, '']);
     $insertCron->execute([2147483648, '超越有符号INT32任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
     $insertCron->execute([4294967295, '最大UNSIGNED INT任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
     $insertCron->execute([9223372036854775807, '浮点溢出饱和陷阱任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
@@ -621,6 +631,21 @@ PHP,
         && (int) $logs53[0]['result'] === CronLogModel::RESULT_FAIL
         && strlen((string) $logs53[0]['result_msg']) <= 65535,
         'cron_id=53 超长异常日志应截断至 <=65535 字节并成功落库'
+    );
+
+    @unlink($recordFile);
+    $resId56 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '56']);
+    assertCronExecCmd($resId56['exit_code'] === 1, 'cron:exec --id 56 含 emoji 超长异常应返回退出码 1');
+    $logs56 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 56')->fetchAll(PDO::FETCH_ASSOC);
+    $msg56 = (string) ($logs56[0]['result_msg'] ?? '');
+    assertCronExecCmd(
+        count($logs56) === 1
+        && (int) $logs56[0]['result'] === CronLogModel::RESULT_FAIL
+        && strlen($msg56) <= 65535
+        && preg_match('//u', $msg56) === 1
+        && preg_match('/[\x{10000}-\x{10FFFF}]/u', $msg56) === 0
+        && strpos($msg56, 'emoji_throw_') === 0,
+        'cron_id=56 含 emoji 超长异常日志必须清理四字节字符、截断至 <=65535 字节并保持合法 UTF-8'
     );
 
     // 6. 向后兼容：--id=47 (null) 与 --id=48 (无 status 统计数组) 仍退出 0 并记成功
