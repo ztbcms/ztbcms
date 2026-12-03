@@ -17,38 +17,25 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+    const MAX_NEXT_TIME = 4294967295;
+    const MAX_RESULT_MSG_BYTES = 65535;
 
     /**
-     * 是否已注册进程退出兜底回调
+     * 判断计划任务脚本返回值是否显式表示执行失败
+     * 兼容仅返回统计数组（不含 status 键）、true、字符串或空返回（null/''/[]）的既有脚本
      *
-     * @var bool
+     * @param mixed $rawResult 脚本 run() 原始返回值
+     * @return bool
      */
-    private static bool $shutdownHandlerRegistered = false;
-
-    /**
-     * 当前进程内处于执行中状态的日志上下文，键为 cron_log.id
-     *
-     * @var array<int, array{start_ms:int}>
-     */
-    private static array $activeProcessingLogs = [];
-
-    /**
-     * 注册处于执行中的任务日志并在首次调用时挂接进程退出兜底处理器
-     *
-     * @param int $logId   日志主键 ID
-     * @param int $startMs 开始毫秒时间戳
-     * @return void
-     */
-    private static function registerProcessingLog(int $logId, int $startMs): void
+    public static function isFailureResult($rawResult): bool
     {
-        if ($logId <= 0) {
-            return;
+        if ($rawResult === false) {
+            return true;
         }
-        self::$activeProcessingLogs[$logId] = ['start_ms' => $startMs];
-        if (!self::$shutdownHandlerRegistered) {
-            self::$shutdownHandlerRegistered = true;
-            register_shutdown_function([self::class, 'finalizeInterruptedLogs']);
+        if (is_array($rawResult) && array_key_exists('status', $rawResult)) {
+            return empty($rawResult['status']);
         }
+        return false;
     }
 
     /**
@@ -96,6 +83,162 @@ class CronModel extends Model
         }
 
         return $cut;
+    }
+
+    /**
+     * 将字符串截断至 JSON 编码后不超过指定字节预算
+     *
+     * @param string $text            原始文本
+     * @param int    $maxEncodedBytes json_encode($result) 允许的最大字节数
+     * @param string $suffix          截断后缀
+     * @return string
+     */
+    private static function fitStringToJsonBytes(string $text, int $maxEncodedBytes, string $suffix = '...'): string
+    {
+        $encodedFull = json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (is_string($encodedFull) && strlen($encodedFull) <= $maxEncodedBytes) {
+            return $text;
+        }
+        if ($maxEncodedBytes < 2) {
+            return '';
+        }
+
+        $suffixJson = json_encode($suffix, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (!is_string($suffixJson) || strlen($suffixJson) > $maxEncodedBytes) {
+            $suffix = '';
+        }
+
+        $sanitized = is_string($encodedFull) ? json_decode($encodedFull, true) : '';
+        if (!is_string($sanitized)) {
+            return '';
+        }
+
+        $low = 0;
+        $high = strlen($sanitized);
+        $best = '';
+        while ($low <= $high) {
+            $mid = intdiv($low + $high, 2);
+            $candidate = self::truncateUtf8Bytes($sanitized, $mid) . $suffix;
+            $candidateJson = json_encode($candidate, JSON_INVALID_UTF8_SUBSTITUTE);
+            if (is_string($candidateJson) && strlen($candidateJson) <= $maxEncodedBytes) {
+                $best = $candidate;
+                $low = $mid + 1;
+            } else {
+                $high = $mid - 1;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * 清理非法字节及四字节 UTF-8 字符并截断纯文本或异常消息至指定字节上限
+     *
+     * @param string $text     原始文本
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function truncatePlainMessage(string $text, int $maxBytes = self::MAX_RESULT_MSG_BYTES): string
+    {
+        $encoded = json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE);
+        $validUtf8 = is_string($encoded) ? json_decode($encoded, true) : '';
+        $safeText = is_string($validUtf8) ? $validUtf8 : '';
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $safeText);
+        $normalized = is_string($cleaned) ? $cleaned : $safeText;
+
+        if (strlen($normalized) <= $maxBytes) {
+            return $normalized;
+        }
+        if ($maxBytes <= 3) {
+            return self::truncateUtf8Bytes($normalized, $maxBytes);
+        }
+
+        return self::truncateUtf8Bytes($normalized, $maxBytes - 3) . '...';
+    }
+
+    /**
+     * 序列化任务执行结果消息（保留四字节 ASCII 转义并严格控制在 65,535 字节内）
+     *
+     * @param mixed $payload   序列化数据
+     * @param bool  $isFailure 是否失败
+     * @return string
+     */
+    public static function encodeResultMessage($payload, bool $isFailure): string
+    {
+        if (is_string($payload)) {
+            return self::truncatePlainMessage($payload, self::MAX_RESULT_MSG_BYTES);
+        }
+
+        $encoded = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (is_string($encoded) && strlen($encoded) <= self::MAX_RESULT_MSG_BYTES) {
+            return $encoded;
+        }
+
+        $base = [
+            'status' => !$isFailure,
+            'truncated' => true,
+        ];
+        if (is_array($payload) && array_key_exists('code', $payload) && is_scalar($payload['code'])) {
+            $rawCode = $payload['code'];
+            if (is_int($rawCode) || is_bool($rawCode) || (is_float($rawCode) && is_finite($rawCode))) {
+                $base['code'] = $rawCode;
+            } elseif (is_string($rawCode)) {
+                $base['code'] = self::fitStringToJsonBytes($rawCode, 256);
+            }
+        }
+
+        $rawMsg = (is_array($payload) && isset($payload['msg']) && is_scalar($payload['msg']))
+            ? (string) $payload['msg']
+            : ($encoded === false
+                ? ($isFailure ? '任务执行失败（返回值序列化失败）' : '执行完成（返回值序列化失败）')
+                : ($isFailure ? '任务执行失败（返回值超长已截断）' : '执行完成（返回值超长已截断）'));
+
+        $skeleton = $base;
+        $skeleton['msg'] = '';
+        $skeletonJson = json_encode($skeleton, JSON_INVALID_UTF8_SUBSTITUTE);
+        $overhead = is_string($skeletonJson) ? (strlen($skeletonJson) - 2) : 64;
+        $msgBudget = max(2, self::MAX_RESULT_MSG_BYTES - $overhead);
+
+        $base['msg'] = self::fitStringToJsonBytes($rawMsg, $msgBudget);
+        $compactJson = json_encode($base, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (is_string($compactJson) && strlen($compactJson) <= self::MAX_RESULT_MSG_BYTES) {
+            return $compactJson;
+        }
+
+        return $isFailure ? '{"status":false,"truncated":true}' : '{"status":true,"truncated":true}';
+    }
+
+    /**
+     * 是否已注册进程退出兜底回调
+     *
+     * @var bool
+     */
+    private static bool $shutdownHandlerRegistered = false;
+
+    /**
+     * 当前进程内处于执行中状态的日志上下文，键为 cron_log.id
+     *
+     * @var array<int, array{start_ms:int}>
+     */
+    private static array $activeProcessingLogs = [];
+
+    /**
+     * 注册处于执行中的任务日志并在首次调用时挂接进程退出兜底处理器
+     *
+     * @param int $logId   日志主键 ID
+     * @param int $startMs 开始毫秒时间戳
+     * @return void
+     */
+    private static function registerProcessingLog(int $logId, int $startMs): void
+    {
+        if ($logId <= 0) {
+            return;
+        }
+        self::$activeProcessingLogs[$logId] = ['start_ms' => $startMs];
+        if (!self::$shutdownHandlerRegistered) {
+            self::$shutdownHandlerRegistered = true;
+            register_shutdown_function([self::class, 'finalizeInterruptedLogs']);
+        }
     }
 
     /**
@@ -222,15 +365,18 @@ class CronModel extends Model
 
     /**
      * 执行任务
+     *
+     * @param int|null $now 可选基准时间戳，默认使用实时 time()
      * @return array
      */
-    public function runAction()
+    public function runAction(?int $now = null)
     {
         //载入文件
         $class = CronService::normalizeCronClass((string) $this->cron_file);
         $cronLog = new CronLogModel();
-        $cronLog->cron_id = (int) $this->cron_id;
-        $cronLog->start_time = time();
+        $cronId = (int) $this->cron_id;
+        $cronLog->cron_id = $cronId;
+        $cronLog->start_time = $now ?? time();
         $cronLog->end_time = 0;
         $cronLog->result = CronLogModel::RESULT_PROCESSING;
         $cronLog->use_time = 0;
@@ -252,25 +398,31 @@ class CronModel extends Model
             $hadTransactionBeforeRun = self::isConnectionInTransaction($cronLog->db()->getConnection());
 
             $cron = new $class();
-            $result_msg = $cron->run($this->cron_id);
-            if (!$result_msg) {
-                $result_msg = [
+            $rawResult = $cron->run($cronId);
+            $isFailure = self::isFailureResult($rawResult);
+            if ($rawResult === false) {
+                $payload = [
+                    'status' => false,
+                    'msg' => '执行失败',
+                ];
+            } elseif (!$rawResult && !$isFailure) {
+                $payload = [
                     'status' => true,
                     'msg' => '执行完成，未返回结果',
                 ];
+            } else {
+                $payload = $rawResult;
             }
-            if (!is_string($result_msg)) {
-                $result_msg = json_encode($result_msg, true);
-            }
+            $result_msg = self::encodeResultMessage($payload, $isFailure);
             //处理完成
-            $result = CronLogModel::RESULT_SUCCESS;
+            $result = $isFailure ? CronLogModel::RESULT_FAIL : CronLogModel::RESULT_SUCCESS;
         } catch (\Throwable $exception) {
             // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
+            $result_msg = self::truncatePlainMessage($errorStr);
         } finally {
             $end_time = intval(microtime(true) * 1000);
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;
@@ -283,7 +435,7 @@ class CronModel extends Model
             }
         }
 
-        $cronLog->end_time = time();
+        $cronLog->end_time = $now ?? time();
         $cronLog->result = $result;
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;
@@ -366,29 +518,48 @@ class CronModel extends Model
                 $nexttime = $candidate;
                 break;
             case 'week':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour && $day == $_week) {
-                    $nexttime += (7 - $_week + $day) * 86400;
-                } else {
-                    $nexttime += ($day < $_week ? 7 - $_week + $day : $day - $_week) * 86400;
+                $weekDay = (int) $day;
+                $weekHour = (int) $hour;
+                $normalizedWeekDay = (($weekDay % 7) + 7) % 7;
+                $dayOffset = ($normalizedWeekDay - $_week + 7) % 7;
+                $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset + 7, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'day':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour) {
-                    $nexttime += 86400;
+                $dayHour = (int) $hour;
+                $candidate = mktime($dayHour, 0, 0, $_month, $_day, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($dayHour, 0, 0, $_month, $_day + 1, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'hour':
-                $nexttime += $minute < $_minute ? 3600 + $minute * 60 : $minute * 60;
+                $hourMinute = max(0, min(59, (int) $minute));
+                $minuteStart = $time - ((int) date('s', $time));
+                // 按实际时间戳顺序查找严格晚于 $time 的下一个匹配分钟，避免 DST 回拨导致时间倒退
+                $probe = $minuteStart + 60;
+                for ($step = 0; $step < 120; $step++) {
+                    if ((int) date('i', $probe) === $hourMinute) {
+                        break;
+                    }
+                    $probe += 60;
+                }
+                $nexttime = $probe;
                 break;
             case 'now':
-                $nexttime = mktime($_hour, $_minute, 0, $_month, $_day, $_year);
-                $_time = $day * 24 * 60;
-                $_time += $hour * 60;
-                $_time += $minute;
-                $_time = $_time * 60;
-                $nexttime += $_time;
+                $nowDays = (int) $day;
+                $nowHours = (int) $hour;
+                $nowMinutes = (int) $minute;
+                $intervalSeconds = ($nowDays * 86400) + ($nowHours * 3600) + ($nowMinutes * 60);
+                $minuteStart = $time - ((int) date('s', $time));
+                $nexttime = $minuteStart + $intervalSeconds;
+                if ($nexttime <= $time) {
+                    // 若配置间隔异常或未超过当前秒，在真实时间轴上推进至下一分钟起点，保证严格晚于当前时间
+                    $nexttime = $minuteStart + 60;
+                }
                 break;
         }
         return $nexttime;
@@ -435,6 +606,9 @@ class CronModel extends Model
         if (is_int($value)) {
             $intVal = $value;
         } elseif (is_string($value) && preg_match('/\A[0-9]+\z/', $value) === 1) {
+            if ((float) $value < (float) $min || (float) $value > (float) $max) {
+                return null;
+            }
             $intVal = (int) $value;
         } else {
             return null;
@@ -471,35 +645,59 @@ class CronModel extends Model
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'week':
-                $day = $loopData['week_day'];
-                $hour = $loopData['week_hour'];
+                $day = self::_parseStrictInt($loopData['week_day'] ?? null, 0, 6);
+                $hour = self::_parseStrictInt($loopData['week_hour'] ?? null, 0, 23);
+                if ($day === null || $hour === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('week', $day, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'day':
-                $hour = $loopData['day_hour'];
+                $hour = self::_parseStrictInt($loopData['day_hour'] ?? null, 0, 23);
+                if ($hour === null) {
+                    return false;
+                }
                 $nextTime = self::getNextTime('day', 0, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = '0-' . $hour . '-0';
                 break;
             case 'hour':
-                $minute = $loopData['hour_minute'];
+                $minute = self::_parseStrictInt($loopData['hour_minute'] ?? null, 0, 59);
+                if ($minute === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('hour', 0, 0, $minute);
                 $loopDaytime = '0-0-' . $minute;
                 break;
             case 'now':
-                $time = (int)$loopData['now_time'];
-                $type = $loopData['now_type'];
-                if (!$time) {
+                $type = $loopData['now_type'] ?? null;
+                $unitSecondsMap = [
+                    'minute' => 60,
+                    'hour' => 3600,
+                    'day' => 86400,
+                ];
+                if (!is_string($type) || !isset($unitSecondsMap[$type])) {
                     return false;
                 }
-                $minute = $type == 'minute' ? $time : 0;
-                $hour = $type == 'hour' ? $time : 0;
-                $day = $type == 'day' ? $time : 0;
-                $nexttime = self::getNextTime('now', $day, $hour, $minute);
+                $unitSeconds = $unitSecondsMap[$type];
+                $nowTs = time();
+                $minuteStart = $nowTs - ((int) date('s', $nowTs));
+                $maxIntervalCount = intdiv(max(0, self::MAX_NEXT_TIME - $minuteStart), $unitSeconds);
+                if ($maxIntervalCount < 1) {
+                    return false;
+                }
+                $time = self::_parseStrictInt($loopData['now_time'] ?? null, 1, $maxIntervalCount);
+                if ($time === null) {
+                    return false;
+                }
+                $minute = $type === 'minute' ? $time : 0;
+                $hour = $type === 'hour' ? $time : 0;
+                $day = $type === 'day' ? $time : 0;
+                $nexttime = self::getNextTime('now', $day, $hour, $minute, $nowTs);
                 $nextTime = $nexttime;
                 $loopDaytime = $day . '-' . $hour . '-' . $minute;
                 break;

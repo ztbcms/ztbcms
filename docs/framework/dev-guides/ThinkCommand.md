@@ -56,7 +56,7 @@
 |------|------|
 | `php think cron:run` | 启动计划任务 |
 | `php think cron:exec` | 执行指定的计划任务 |
-| `php think cron:clean` | 清理计划任务缓存 |
+| `php think cron:clean` | 计划任务清理（保留调度锁文件，兼容命令） |
 
 ## 模块管理（module）
 | 命令 | 说明 |

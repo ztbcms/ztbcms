@@ -21,7 +21,12 @@
             </el-form-item>
 
             <el-form-item label="HTTP启动入口">
-                <a :href="cron_entry_url" target="_blank">{{cron_entry_url}}</a>
+                <template v-if="cron_entry_url">
+                    <a :href="cron_entry_url" target="_blank">{{cron_entry_url}}</a>
+                </template>
+                <template v-else>
+                    <span style="color: #E6A23C">未配置有效密钥，HTTP 调度入口已禁用</span>
+                </template>
                 <p style="margin: 0;font-size: 12px;color: grey">* 接入方式请参考<a href="http://ztbcms.com/module/cron/" target="_blank">计划任务文档</a></p>
             </el-form-item>
             <el-form-item label="命令方式启动">

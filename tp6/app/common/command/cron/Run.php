@@ -46,6 +46,10 @@ class Run extends Command
             $output->error('已存在文件锁 cron.lock ');
             return;
         }
+        if ($reason === CronService::STATUS_LOCK_ERROR) {
+            $output->error('无法打开调度锁文件 cron.lock');
+            return 1;
+        }
 
         $output->writeln(json_encode([
             'used_time' => $data['used_time'] ?? 1,
