@@ -54,6 +54,9 @@ class QueueSubscribe
      */
     public function onJobProcessing(JobProcessing $event)
     {
+        if (!QueueMonitorService::supports($event->job)) {
+            return;
+        }
 //        Log::info($event->job->getJobId().' starting');
         $this->current = null;
         $startedAt = QueueMonitorService::nowMs();
@@ -68,6 +71,9 @@ class QueueSubscribe
      */
     public function onJobProcessed(JobProcessed $event)
     {
+        if (!QueueMonitorService::supports($event->job)) {
+            return;
+        }
 //        Log::info($event->job->getJobId().' success');
         $this->finishCurrent($event->job, QueueMonitorService::resolveProcessedStatus($event->job));
     }
@@ -77,6 +83,9 @@ class QueueSubscribe
      */
     public function onJobFailed(JobFailed $event)
     {
+        if (!QueueMonitorService::supports($event->job)) {
+            return;
+        }
 //        Log::info($event->job->getJobId().' faild');
         $this->finishCurrent($event->job, QueueMonitorModel::STATUS_FAILED, $event->exception, false);
     }
@@ -86,6 +95,9 @@ class QueueSubscribe
      */
     public function onJobExceptionOccurred(JobExceptionOccurred $event)
     {
+        if (!QueueMonitorService::supports($event->job)) {
+            return;
+        }
 //        Log::info($event->job->getJobId().' Excepiton');
         $this->finishCurrent($event->job, QueueMonitorService::resolveExceptionStatus($event->job), $event->exception);
     }

@@ -4,6 +4,7 @@ namespace app\common\model\cron;
 
 
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronConfigModel extends Model
 {
@@ -25,7 +26,10 @@ class CronConfigModel extends Model
     {
         $cronConfig = $this->column('value', 'key');
         $cronStatus = $this->_getCronExecuteStatus();
-        $cronEntryUrl = api_url('/common/cron.index/index/cron_secret_key/' . $cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY]);
+        $secretKey = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
+        $cronEntryUrl = CronService::isBlankSecretKey($secretKey)
+            ? ''
+            : api_url('/common/cron.index/index', ['cron_secret_key' => $secretKey]);
         return [
             'cron_config' => $cronConfig,
             'cron_status' => $cronStatus,
@@ -47,23 +51,34 @@ class CronConfigModel extends Model
         $CronLogModel = new CronLogModel();
         $CronModel = new CronModel();
 
-        //正在执行任务数量
-        $cronlog_list = $CronLogModel->where('result', CronLogModel::RESULT_PROCESSING)->select();
-        $cron_execute_status['current_exec_amount'] = count($cronlog_list);
+        $cronIds = $CronLogModel
+            ->where('result', CronLogModel::RESULT_PROCESSING)
+            ->order('id', 'ASC')
+            ->column('cron_id');
 
-        //，正在执行任务列表
+        // 正在执行任务列表（按 cron_id 去重并过滤已删除的孤儿任务日志）
         $exec_cron_list = [];
         $exec_cron_map = [];
-        foreach ($cronlog_list as $i => $log) {
-            $cron = $CronModel->where('cron_id', $log['cron_id'])->findOrEmpty();
-            if (!$cron->isEmpty() && empty($exec_cron_map[$cron->cron_id])) {
-                $exec_cron_list [] = [
-                    'cron_id' => $cron->cron_id,
-                    'subject' => $cron->subject,
-                    'cron_file' => $cron->cron_file,
-                ];
+        if (!empty($cronIds)) {
+            $uniqueIds = array_values(array_unique(array_map('intval', $cronIds)));
+            $crons = $CronModel->whereIn('cron_id', $uniqueIds)->select();
+            $cronById = [];
+            foreach ($crons as $cron) {
+                $cronById[(int) $cron->cron_id] = $cron;
+            }
+            foreach ($uniqueIds as $cronId) {
+                if (isset($cronById[$cronId]) && empty($exec_cron_map[$cronId])) {
+                    $cron = $cronById[$cronId];
+                    $exec_cron_map[$cronId] = true;
+                    $exec_cron_list[] = [
+                        'cron_id' => $cron->cron_id,
+                        'subject' => $cron->subject,
+                        'cron_file' => $cron->cron_file,
+                    ];
+                }
             }
         }
+        $cron_execute_status['current_exec_amount'] = count($exec_cron_list);
         $cron_execute_status['current_exec_cron'] = $exec_cron_list;
         return $cron_execute_status;
     }

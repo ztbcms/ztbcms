@@ -22,9 +22,9 @@ CREATE TABLE `cms_cron` (
 DROP TABLE IF EXISTS `cms_cron_log`;
 CREATE TABLE `cms_cron_log` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
-  `cron_id` int(11) NOT NULL COMMENT '计划任务ID',
-  `start_time` int(11) NOT NULL COMMENT '开始时间',
-  `end_time` int(11) NOT NULL COMMENT '结束时间',
+  `cron_id` int(10) unsigned NOT NULL COMMENT '计划任务ID',
+  `start_time` int(10) unsigned NOT NULL COMMENT '开始时间',
+  `end_time` int(10) unsigned NOT NULL COMMENT '结束时间',
   `result` tinyint(2) NOT NULL DEFAULT '1' COMMENT '执行结果：0待执行 1正常 2异常 3执行中',
   `use_time` int(11) NOT NULL DEFAULT '0' COMMENT '耗时',
   `result_msg` text COMMENT '执行日志信息',
@@ -37,8 +37,8 @@ CREATE TABLE `cms_cron_log` (
 DROP TABLE IF EXISTS `cms_cron_scheduling_log`;
 CREATE TABLE `cms_cron_scheduling_log` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
-  `start_time` int(11) NOT NULL COMMENT '开始时间',
-  `end_time` int(11) NOT NULL COMMENT '结束时间',
+  `start_time` int(10) unsigned NOT NULL COMMENT '开始时间',
+  `end_time` int(10) unsigned NOT NULL COMMENT '结束时间',
   `use_time` int(11) NOT NULL COMMENT '耗时',
   `error_count` int(11) NOT NULL COMMENT '错误数量',
   `cron_count` int(11) NOT NULL COMMENT '周期内执行计划任务次数',
@@ -59,7 +59,7 @@ CREATE TABLE `cms_cron_config` (
 INSERT INTO `cms_cron_config` (`key`, `value`, `title`, `descrption`)
 VALUES
 	('enable_cron', '1', '是否启用', '1启动 0停止'),
-	('secret_key', '', '私钥', '');
+	('secret_key', '', '私钥', 'Web调度密钥，留空则禁用Web调度');
 
 INSERT INTO `cms_cron` (`type`, `subject`, `loop_type`, `loop_daytime`, `cron_file`, `isopen`, `created_time`, `modified_time`, `next_time`, `data`)
 VALUES
@@ -147,7 +147,7 @@ CREATE TABLE `cms_queue_monitor` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
   `monitor_uuid` char(36) NOT NULL DEFAULT '' COMMENT '任务链路UUID（同一任务多次重试共用）',
   `queue_job_id` bigint unsigned NOT NULL DEFAULT '0' COMMENT '队列表任务ID（queue_jobs.id）',
-  `connection` varchar(64) NOT NULL DEFAULT '' COMMENT '队列连接名',
+  `connection` text NOT NULL COMMENT '队列连接名',
   `queue` varchar(128) NOT NULL DEFAULT '' COMMENT '队列名称',
   `job_name` varchar(255) NOT NULL DEFAULT '' COMMENT '任务类名',
   `attempt` int unsigned NOT NULL DEFAULT '0' COMMENT '第几次尝试执行',

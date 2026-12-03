@@ -103,7 +103,7 @@ class QueueMonitorService extends BaseService
             return intval(Db::name(self::table())->insertGetId([
                 'monitor_uuid'      => substr((string)($payload[MonitorDatabase::PAYLOAD_UUID] ?? ''), 0, 36),
                 'queue_job_id'      => intval($job->getJobId()),
-                'connection'        => substr($connection, 0, 64),
+                'connection'        => $connection,
                 'queue'             => substr((string)$job->getQueue(), 0, 128),
                 'job_name'          => substr(self::resolveJobName($payload), 0, 255),
                 'attempt'           => max(0, intval($job->attempts())),

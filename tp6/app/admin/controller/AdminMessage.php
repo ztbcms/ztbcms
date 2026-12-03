@@ -24,10 +24,13 @@ class AdminMessage extends AdminController
     /**
      * 处理消息页面请求与动作分发
      *
-     * @param string $template 视图模板名称
+     * @param string $entry 当前权限入口
+     * @param string $title 页面标题
+     * @param array $filters 列表筛选条件
+     * @param string $description 页面说明
      * @return mixed
      */
-    private function handleMessagePage(string $template)
+    private function handleMessagePage(string $entry, string $title, array $filters = [], string $description = '')
     {
         $_action = input('_action', '', 'trim');
         if ($_action == 'getAdminMsgList') {
@@ -40,7 +43,12 @@ class AdminMessage extends AdminController
             // 阅读所有消息
             return $this->readMsgAll();
         }
-        return View::fetch($template);
+        return View::fetch('index', [
+            'messageTitle' => $title,
+            'messageDescription' => $description,
+            'messageUrl' => api_url('/admin/AdminMessage/' . $entry),
+            'messageQuery' => array_merge(['page' => 1, 'limit' => 20], $filters),
+        ]);
     }
 
     /**
@@ -48,7 +56,7 @@ class AdminMessage extends AdminController
      */
     public function index()
     {
-        return $this->handleMessagePage('index');
+        return $this->handleMessagePage(__FUNCTION__, '所有通知');
     }
 
     /**
@@ -56,7 +64,7 @@ class AdminMessage extends AdminController
      */
     public function noRead()
     {
-        return $this->handleMessagePage('noRead');
+        return $this->handleMessagePage(__FUNCTION__, '未读通知', ['read_status' => 0]);
     }
 
     /**
@@ -64,7 +72,7 @@ class AdminMessage extends AdminController
      */
     public function system()
     {
-        return $this->handleMessagePage('system');
+        return $this->handleMessagePage(__FUNCTION__, '系统通知', ['type' => 'system'], "* 系统通知类型 type 为 'system'");
     }
 
 
