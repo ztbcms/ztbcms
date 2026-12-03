@@ -111,7 +111,25 @@ try {
         }
     }
 
-    // 校验 week/day/hour/now 在 getLoopData 中拒绝非法字符与尾随换行，保留合法字符串
+    // 校验夏令时回拨时区（Pacific/Chatham 与 America/Santiago）下 hour 与 now 严格 > $now 且不倒退
+    date_default_timezone_set('Pacific/Chatham');
+    $chathamBase = strtotime('2026-04-05 02:45:01 +12:45');
+    $chathamNext = CronModel::getNextTime('hour', 0, 0, 15, $chathamBase);
+    assertCronDueBoundary(
+        $chathamNext > $chathamBase && (int) date('i', $chathamNext) === 15,
+        'Pacific/Chatham 夏令时回拨下 hour 返回值必须严格大于基准时间且命中 15 分，实际 diff=' . ($chathamNext - $chathamBase)
+    );
+
+    date_default_timezone_set('America/Santiago');
+    $santiagoBase = strtotime('2026-04-04 23:59:30 -03:00');
+    $santiagoNext = CronModel::getNextTime('now', 0, 0, 1, $santiagoBase);
+    assertCronDueBoundary(
+        $santiagoNext === ($santiagoBase + 30) && $santiagoNext > $santiagoBase,
+        'America/Santiago 夏令时回拨下 now 1 分钟间隔必须严格递增，实际 diff=' . ($santiagoNext - $santiagoBase)
+    );
+    date_default_timezone_set('Asia/Shanghai');
+
+    // 校验 week/day/hour/now 在 getLoopData 中拒绝非法字符、尾随换行与 INT UNSIGNED 溢出，保留合法最大值与字符串
     assertCronDueBoundary(CronModel::getLoopData('hour', ['hour_minute' => '15']) !== false, '合法 hour 字符串应通过');
     assertCronDueBoundary(CronModel::getLoopData('hour', ['hour_minute' => 'fifteen']) === false, '非法 hour 字符串应被拒绝');
     assertCronDueBoundary(CronModel::getLoopData('hour', ['hour_minute' => "15\n"]) === false, '带尾随换行符 hour 应被拒绝');
@@ -120,6 +138,26 @@ try {
     assertCronDueBoundary(CronModel::getLoopData('week', ['week_day' => 7, 'week_hour' => 9]) === false, '越界 week_day=7 应被拒绝');
     assertCronDueBoundary(CronModel::getLoopData('now', ['now_time' => 0, 'now_type' => 'minute']) === false, 'now_time=0 应被拒绝');
     assertCronDueBoundary(CronModel::getLoopData('now', ['now_time' => 5, 'now_type' => 'second']) === false, '非法 now_type 应被拒绝');
+
+    $nowFloorMinute = time() - ((int) date('s'));
+    $maxValidDays = intdiv(CronModel::MAX_NEXT_TIME - $nowFloorMinute, 86400);
+    $maxDaysRes = CronModel::getLoopData('now', ['now_time' => (string) $maxValidDays, 'now_type' => 'day']);
+    assertCronDueBoundary(
+        is_array($maxDaysRes) && $maxDaysRes[0] <= CronModel::MAX_NEXT_TIME && $maxDaysRes[1] === $maxValidDays . '-0-0',
+        '最大合法 INT UNSIGNED 天数间隔应通过并保证 next_time 不越界'
+    );
+    assertCronDueBoundary(
+        CronModel::getLoopData('now', ['now_time' => $maxValidDays + 1, 'now_type' => 'day']) === false,
+        '超出最大合法天数 1 天应被拒绝'
+    );
+    assertCronDueBoundary(
+        CronModel::getLoopData('now', ['now_time' => 48000, 'now_type' => 'day']) === false,
+        '48000 天导致 INT UNSIGNED 溢出应被拒绝'
+    );
+    assertCronDueBoundary(
+        CronModel::getLoopData('now', ['now_time' => '99999999999999999999', 'now_type' => 'minute']) === false,
+        '超长数字字符串应被拒绝'
+    );
 
     // 2. 初始化隔离临时运行环境与内存 SQLite，验证调度器整点匹配与不重跑
     if (!mkdir($tempRuntimeDir, 0777, true) && !is_dir($tempRuntimeDir)) {
@@ -243,12 +281,37 @@ try {
         '11:15:00 执行后 next_time 应推进至 2026-01-31 12:15:00，实际: ' . date('Y-m-d H:i:s', $nextAfterSecond)
     );
 
+    // 2.2 独立场景：保留初始 next_time=10:15:00，首次在 10:15:01 调度，断言执行 1 次并推进至 11:15:00，同小时内不再重跑
+    Db::name('cron')->where('cron_id', 1)->update([
+        'next_time' => strtotime('2026-01-31 10:15:00'),
+        'modified_time' => 0,
+    ]);
+    CronDueBoundaryTestTask::$executedCount = 0;
+    $resDelayedFirst = CronService::runScheduler(['now' => strtotime('2026-01-31 10:15:01')]);
+    assertCronDueBoundary(
+        ($resDelayedFirst['data']['total_amount'] ?? -1) === 1 && CronDueBoundaryTestTask::$executedCount === 1,
+        '初始 next_time=10:15:00 于 10:15:01 首次调度应执行 1 次'
+    );
+    $nextAfterDelayed = (int) Db::name('cron')->where('cron_id', 1)->value('next_time');
+    assertCronDueBoundary(
+        $nextAfterDelayed === strtotime('2026-01-31 11:15:00'),
+        '10:15:01 首次调度后 next_time 应推进至 2026-01-31 11:15:00，实际: ' . date('Y-m-d H:i:s', $nextAfterDelayed)
+    );
+    foreach (['2026-01-31 10:16:00', '2026-01-31 10:59:59'] as $sameHourLater) {
+        $resLater = CronService::runScheduler(['now' => strtotime($sameHourLater)]);
+        assertCronDueBoundary(
+            ($resLater['data']['total_amount'] ?? -1) === 0 && CronDueBoundaryTestTask::$executedCount === 1,
+            $sameHourLater . ' 同小时再次调度不得重跑，累计执行次数应保持为 1'
+        );
+    }
+
     // 3. 验证不传入 now（默认实时 time()）时也能正常调度并把 next_time 推至未来
+    CronDueBoundaryTestTask::$executedCount = 0;
     $realNow = time();
     Db::name('cron')->where('cron_id', 1)->update(['next_time' => $realNow]);
     $resRealtime = CronService::runScheduler([]);
     assertCronDueBoundary(
-        ($resRealtime['data']['total_amount'] ?? -1) === 1 && CronDueBoundaryTestTask::$executedCount === 3,
+        ($resRealtime['data']['total_amount'] ?? -1) === 1 && CronDueBoundaryTestTask::$executedCount === 1,
         '不传 now 参数时到点任务应正常执行'
     );
     $nextRealtime = (int) Db::name('cron')->where('cron_id', 1)->value('next_time');

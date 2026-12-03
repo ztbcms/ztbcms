@@ -17,6 +17,7 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+    const MAX_NEXT_TIME = 4294967295;
 
     /**
      * 执行任务
@@ -149,22 +150,28 @@ class CronModel extends Model
                 $nexttime = $candidate;
                 break;
             case 'hour':
-                $hourMinute = (int) $minute;
-                $candidate = mktime($_hour, $hourMinute, 0, $_month, $_day, $_year);
-                if ($candidate <= $time) {
-                    $candidate = mktime($_hour + 1, $hourMinute, 0, $_month, $_day, $_year);
+                $hourMinute = max(0, min(59, (int) $minute));
+                $minuteStart = $time - ((int) date('s', $time));
+                // 按实际时间戳顺序查找严格晚于 $time 的下一个匹配分钟，避免 DST 回拨导致时间倒退
+                $probe = $minuteStart + 60;
+                for ($step = 0; $step < 120; $step++) {
+                    if ((int) date('i', $probe) === $hourMinute) {
+                        break;
+                    }
+                    $probe += 60;
                 }
-                $nexttime = $candidate;
+                $nexttime = $probe;
                 break;
             case 'now':
                 $nowDays = (int) $day;
                 $nowHours = (int) $hour;
                 $nowMinutes = (int) $minute;
                 $intervalSeconds = ($nowDays * 86400) + ($nowHours * 3600) + ($nowMinutes * 60);
-                $nexttime = mktime($_hour, $_minute, 0, $_month, $_day, $_year) + $intervalSeconds;
+                $minuteStart = $time - ((int) date('s', $time));
+                $nexttime = $minuteStart + $intervalSeconds;
                 if ($nexttime <= $time) {
-                    // 若配置间隔异常或未超过当前秒，至少推进至下一分钟整点，保证严格晚于当前时间
-                    $nexttime = mktime($_hour, $_minute + 1, 0, $_month, $_day, $_year);
+                    // 若配置间隔异常或未超过当前秒，在真实时间轴上推进至下一分钟起点，保证严格晚于当前时间
+                    $nexttime = $minuteStart + 60;
                 }
                 break;
         }
@@ -212,6 +219,9 @@ class CronModel extends Model
         if (is_int($value)) {
             $intVal = $value;
         } elseif (is_string($value) && preg_match('/\A[0-9]+\z/', $value) === 1) {
+            if ((float) $value < (float) $min || (float) $value > (float) $max) {
+                return null;
+            }
             $intVal = (int) $value;
         } else {
             return null;
@@ -277,15 +287,30 @@ class CronModel extends Model
                 $loopDaytime = '0-0-' . $minute;
                 break;
             case 'now':
-                $time = self::_parseStrictInt($loopData['now_time'] ?? null, 1, PHP_INT_MAX);
                 $type = $loopData['now_type'] ?? null;
-                if ($time === null || !is_string($type) || !in_array($type, ['minute', 'hour', 'day'], true)) {
+                $unitSecondsMap = [
+                    'minute' => 60,
+                    'hour' => 3600,
+                    'day' => 86400,
+                ];
+                if (!is_string($type) || !isset($unitSecondsMap[$type])) {
+                    return false;
+                }
+                $unitSeconds = $unitSecondsMap[$type];
+                $nowTs = time();
+                $minuteStart = $nowTs - ((int) date('s', $nowTs));
+                $maxIntervalCount = intdiv(max(0, self::MAX_NEXT_TIME - $minuteStart), $unitSeconds);
+                if ($maxIntervalCount < 1) {
+                    return false;
+                }
+                $time = self::_parseStrictInt($loopData['now_time'] ?? null, 1, $maxIntervalCount);
+                if ($time === null) {
                     return false;
                 }
                 $minute = $type === 'minute' ? $time : 0;
                 $hour = $type === 'hour' ? $time : 0;
                 $day = $type === 'day' ? $time : 0;
-                $nexttime = self::getNextTime('now', $day, $hour, $minute);
+                $nexttime = self::getNextTime('now', $day, $hour, $minute, $nowTs);
                 $nextTime = $nexttime;
                 $loopDaytime = $day . '-' . $hour . '-' . $minute;
                 break;
