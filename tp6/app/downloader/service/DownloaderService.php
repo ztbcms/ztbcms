@@ -12,6 +12,7 @@ use app\downloader\model\DownloaderModel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\BaseService;
 use think\Exception;
+use think\facade\Log;
 use think\facade\Queue;
 
 /**
@@ -21,6 +22,23 @@ use think\facade\Queue;
  */
 class DownloaderService extends BaseService
 {
+    /**
+     * 可选文件下载处理器（主要用于测试注入，null 时走 DownloaderTool::downloaderFile）
+     *
+     * @var callable|null
+     */
+    protected static $fileDownloader = null;
+
+    /**
+     * 设置自定义文件下载处理器
+     *
+     * @param callable|null $handler 下载回调
+     * @return void
+     */
+    public static function setFileDownloader(?callable $handler = null): void
+    {
+        self::$fileDownloader = $handler;
+    }
 
     /**
      * 创建下载任务
@@ -39,51 +57,78 @@ class DownloaderService extends BaseService
         $downloader_record = $DownloaderModel->where('downloader_url_hash', '=', $url_hash)->find();
         if (empty($downloader_record)) {
             // 未下载
-            $downloader_id = $DownloaderModel->insertGetId([
+            $now = time();
+            $downloader_id = intval($DownloaderModel->insertGetId([
                 'downloader_url' => $url,
                 'downloader_url_hash' => $url_hash,
                 'downloader_state' => DownloaderModel::STATE_WAIT,
-                'create_time' => time(),
-                'update_time' => time()
-            ]);
-            Queue::push(ImplementDownloaderTaskJob::class, [
-                'downloader_id' => $downloader_id
-            ], 'downloader');
+                'create_time' => $now,
+                'update_time' => $now,
+            ]));
+            if ($downloader_id <= 0) {
+                return self::createReturn(false, '', '创建下载任务失败');
+            }
+            $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+            if (empty($enqueueRes['status'])) {
+                $errorMsg = '任务入队失败：' . $enqueueRes['msg'];
+                self::rollbackWaitingState($downloader_id, [
+                    'downloader_state' => DownloaderModel::STATE_FAIL,
+                    'downloader_result' => self::formatResultMessage($errorMsg),
+                    'update_time' => time(),
+                ]);
+                return self::createReturn(false, [
+                    'downloader_id' => $downloader_id
+                ], $errorMsg);
+            }
             return self::createReturn(true, [
                 'downloader_id' => $downloader_id
             ], '下载任务创建成功');
         } else {
             // 已有下载记录
-            $downloader_id = $downloader_record->downloader_id;
-            $downloader_state = $downloader_record->downloader_state;
-            if ($downloader_state == DownloaderModel::STATE_SUCCESS) {
-                return self::createReturn(true, [
-                    'downloader_id' => $downloader_id
-                ], '已下载');
-            }
+            $downloader_id = intval($downloader_record->downloader_id);
+            $downloader_state = intval($downloader_record->downloader_state);
             // 下载失败,失败重试
             if ($downloader_state == DownloaderModel::STATE_FAIL) {
-                $downloader_record->save([
+                $prevStartTime = intval($downloader_record->process_start_time);
+                $prevEndTime = intval($downloader_record->process_end_time);
+                $affected = $DownloaderModel->where([
+                    ['downloader_id', '=', $downloader_id],
+                    ['downloader_state', '=', DownloaderModel::STATE_FAIL],
+                ])->update([
                     'downloader_state' => DownloaderModel::STATE_WAIT,
+                    'downloader_result' => '',
                     'process_start_time' => 0,
                     'process_end_time' => 0,
+                    'update_time' => time(),
                 ]);
-                Queue::push(ImplementDownloaderTaskJob::class, [
-                    'downloader_id' => $downloader_id
-                ], 'downloader');
+                if (!$affected) {
+                    $latestRecord = (new DownloaderModel())->where('downloader_id', '=', $downloader_id)->find();
+                    if ($latestRecord) {
+                        return self::resolveNonFailExistingState($latestRecord);
+                    }
+                    return self::createReturn(false, [
+                        'downloader_id' => $downloader_id
+                    ], '状态异常，请开发人员检查');
+                }
+                $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+                if (empty($enqueueRes['status'])) {
+                    $errorMsg = '任务入队失败：' . $enqueueRes['msg'];
+                    self::rollbackWaitingState($downloader_id, [
+                        'downloader_state' => DownloaderModel::STATE_FAIL,
+                        'process_start_time' => $prevStartTime,
+                        'process_end_time' => $prevEndTime,
+                        'downloader_result' => self::formatResultMessage($errorMsg),
+                        'update_time' => time(),
+                    ]);
+                    return self::createReturn(false, [
+                        'downloader_id' => $downloader_id
+                    ], $errorMsg);
+                }
                 return self::createReturn(true, [
                     'downloader_id' => $downloader_id
                 ], '下载任务创建成功');
             }
-            // 下载中、待下载
-            if ($downloader_state == DownloaderModel::STATE_PROCESSING || $downloader_state == DownloaderModel::STATE_WAIT) {
-                return self::createReturn(true, [
-                    'downloader_id' => $downloader_id
-                ], '下载中,请稍候');
-            }
-            return self::createReturn(false, [
-                'downloader_id' => $downloader_id
-            ], '状态异常，请开发人员检查');
+            return self::resolveNonFailExistingState($downloader_record);
         }
     }
 
@@ -120,7 +165,9 @@ class DownloaderService extends BaseService
         }
         $downloader_url = $downloader->downloader_url;
         try {
-            $downloaderRes = DownloaderTool::downloaderFile($downloader_url, $downloader->file_name);
+            $downloaderRes = self::$fileDownloader !== null
+                ? (self::$fileDownloader)($downloader_url, $downloader->file_name)
+                : DownloaderTool::downloaderFile($downloader_url, $downloader->file_name);
             $downloaderData = $downloaderRes['data'];
             if ($downloaderRes['status']) {
                 $updateData['downloader_state'] = DownloaderModel::STATE_SUCCESS;
@@ -186,18 +233,125 @@ class DownloaderService extends BaseService
         if ($downloader->isEmpty()) {
             return self::createReturn(false, '', '该任务不需要重启');
         }
-        $downloader->downloader_state = DownloaderModel::STATE_WAIT;
-        $downloader->downloader_implement_num += 1;
-        $downloader->downloader_next_implement_time = time();
-        $downloader->downloader_result = '';
-        $downloader->downloader_duration = 0;
-        $downloader->process_start_time = 0;
-        $downloader->process_end_time = 0;
-        $downloader->save();
-        Queue::push(ImplementDownloaderTaskJob::class, [
-            'downloader_id' => $downloader_id
-        ], 'downloader');
+        $prevImplementNum = intval($downloader->downloader_implement_num);
+        $prevNextImplementTime = intval($downloader->downloader_next_implement_time);
+        $prevDuration = intval($downloader->downloader_duration);
+        $prevStartTime = intval($downloader->process_start_time);
+        $prevEndTime = intval($downloader->process_end_time);
+
+        $now = time();
+        $affected = (new DownloaderModel())
+            ->where('downloader_id', '=', $downloader_id)
+            ->where('downloader_state', '=', DownloaderModel::STATE_FAIL)
+            ->update([
+                'downloader_state' => DownloaderModel::STATE_WAIT,
+                'downloader_implement_num' => $prevImplementNum + 1,
+                'downloader_next_implement_time' => $now,
+                'downloader_result' => '',
+                'downloader_duration' => 0,
+                'process_start_time' => 0,
+                'process_end_time' => 0,
+                'update_time' => $now,
+            ]);
+        if (!$affected) {
+            return self::createReturn(false, '', '该任务不需要重启');
+        }
+
+        $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+        if (empty($enqueueRes['status'])) {
+            $errorMsg = '任务入队失败：' . $enqueueRes['msg'];
+            self::rollbackWaitingState($downloader_id, [
+                'downloader_state' => DownloaderModel::STATE_FAIL,
+                'downloader_implement_num' => $prevImplementNum,
+                'downloader_next_implement_time' => $prevNextImplementTime,
+                'downloader_result' => self::formatResultMessage($errorMsg),
+                'downloader_duration' => $prevDuration,
+                'process_start_time' => $prevStartTime,
+                'process_end_time' => $prevEndTime,
+                'update_time' => time(),
+            ]);
+            return self::createReturn(false, ['downloader_id' => $downloader_id], $errorMsg);
+        }
         return self::createReturn(true, [], '下载任务已重启');
+    }
+
+    /**
+     * 处理已有非失败状态下载记录的返回响应
+     *
+     * @param DownloaderModel $downloaderRecord 下载记录
+     * @return array
+     */
+    private static function resolveNonFailExistingState(DownloaderModel $downloaderRecord): array
+    {
+        $downloaderId = intval($downloaderRecord->downloader_id);
+        $downloaderState = intval($downloaderRecord->downloader_state);
+        if ($downloaderState == DownloaderModel::STATE_SUCCESS) {
+            return self::createReturn(true, [
+                'downloader_id' => $downloaderId
+            ], '已下载');
+        }
+        if ($downloaderState == DownloaderModel::STATE_PROCESSING || $downloaderState == DownloaderModel::STATE_WAIT) {
+            return self::createReturn(true, [
+                'downloader_id' => $downloaderId
+            ], '下载中,请稍候');
+        }
+        return self::createReturn(false, [
+            'downloader_id' => $downloaderId
+        ], '状态异常，请开发人员检查');
+    }
+
+    /**
+     * 将下载任务投递至消息队列
+     *
+     * @param int $downloaderId 下载任务ID
+     * @return array
+     */
+    private static function enqueueDownloaderTask(int $downloaderId): array
+    {
+        try {
+            $pushRes = Queue::push(ImplementDownloaderTaskJob::class, [
+                'downloader_id' => $downloaderId
+            ], 'downloader');
+        } catch (\Throwable $e) {
+            return self::createReturn(false, null, $e->getMessage() ?: get_class($e));
+        }
+
+        if ($pushRes === false || $pushRes === null) {
+            return self::createReturn(false, null, '队列投递失败');
+        }
+
+        return self::createReturn(true, ['job_id' => $pushRes], 'ok');
+    }
+
+    /**
+     * 入队失败时按 STATE_WAIT 条件回滚下载任务状态，避免覆盖已开始执行的记录
+     *
+     * @param int $downloaderId 下载任务ID
+     * @param array $restoreData 回滚字段
+     * @return void
+     */
+    private static function rollbackWaitingState(int $downloaderId, array $restoreData): void
+    {
+        try {
+            (new DownloaderModel())
+                ->where('downloader_id', '=', $downloaderId)
+                ->where('downloader_state', '=', DownloaderModel::STATE_WAIT)
+                ->update($restoreData);
+        } catch (\Throwable $e) {
+            Log::error('[downloader] 回滚入队失败状态异常(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 截断并格式化结果消息以适配字段长度限制
+     *
+     * @param string $message 原始消息
+     * @param int $maxChars 最大字符数
+     * @return string
+     */
+    private static function formatResultMessage(string $message, int $maxChars = 255): string
+    {
+        return mb_substr(trim($message), 0, $maxChars, 'UTF-8');
     }
 
     /**
