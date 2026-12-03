@@ -51,7 +51,7 @@
 在 `tp6` 目录执行：
 
 ```bash
-php think queue:work --queue downloader
+php think queue:work --queue downloader --tries=3 --delay=5
 ```
 
 ### 3. 配置计划任务
@@ -187,7 +187,7 @@ $res = DownloaderService::retryDownloaderTask($downloaderId);
 
 ### 1. 任务一直不执行
 
-- 检查是否已启动 Worker：`php think queue:work --queue downloader`
+- 检查是否已启动 Worker：`php think queue:work --queue downloader --tries=3 --delay=5`
 - 检查队列表是否有积压任务（见队列组件文档）
 
 ### 2. 提示“文件类型暂不支持”
