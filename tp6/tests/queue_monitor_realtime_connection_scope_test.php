@@ -235,6 +235,13 @@ try {
                 'connection' => 'realtime_scope_test',
                 'retry_after' => 180,
             ],
+            'DB_ALPHA' => [
+                'type' => MonitorDatabase::class,
+                'queue' => 'default',
+                'table' => 'queue_jobs_upper_alpha',
+                'connection' => 'realtime_scope_test',
+                'retry_after' => 180,
+            ],
         ],
         'failed' => [
             'type' => 'database',
@@ -262,7 +269,7 @@ try {
         );
     });
 
-    foreach (['queue_jobs', 'queue_jobs_alpha', 'queue_jobs_beta'] as $jobTable) {
+    foreach (['queue_jobs', 'queue_jobs_alpha', 'queue_jobs_beta', 'queue_jobs_upper_alpha'] as $jobTable) {
         Db::execute("CREATE TABLE {$jobTable} (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             queue VARCHAR(255) NOT NULL,
@@ -276,7 +283,7 @@ try {
 
     Db::execute('CREATE TABLE queue_failed_jobs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        connection TEXT NOT NULL,
+        connection TEXT COLLATE NOCASE NOT NULL,
         queue TEXT NOT NULL,
         payload TEXT NOT NULL,
         exception TEXT NOT NULL,
@@ -287,7 +294,7 @@ try {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         monitor_uuid VARCHAR(36) NOT NULL DEFAULT "",
         queue_job_id INTEGER NOT NULL DEFAULT 0,
-        connection VARCHAR(64) NOT NULL DEFAULT "",
+        connection TEXT COLLATE NOCASE NOT NULL DEFAULT "",
         queue VARCHAR(128) NOT NULL DEFAULT "",
         job_name VARCHAR(255) NOT NULL DEFAULT "",
         attempt INTEGER NOT NULL DEFAULT 0,
@@ -450,6 +457,57 @@ try {
     assertRealtimeScope(($betaQueues['shared']['failed'] ?? -1) === 5, 'db_beta shared failed 应为 5');
     assertRealtimeScope(($betaQueues['beta_failed']['failed'] ?? -1) === 1, 'db_beta beta_failed 应为 1');
     assertRealtimeScope(($betaQueues['beta_pending']['pending'] ?? -1) === 1, 'db_beta beta_pending 应为 1');
+
+    // 场景 3（Round 1 P1）：仅大小写不同的连接名（db_alpha vs DB_ALPHA）在 COLLATE NOCASE 下仍严格隔离
+    Queue::connection('DB_ALPHA')->push(SucceedingRealtimeTestJob::class, [], 'upper_alpha_recent');
+    $upperJob = Queue::connection('DB_ALPHA')->pop('upper_alpha_recent');
+    assertRealtimeScope($upperJob !== null, '应弹出 DB_ALPHA/upper_alpha_recent 任务');
+    $worker->process('DB_ALPHA', $upperJob, 3, 0);
+
+    for ($i = 0; $i < 4; $i++) {
+        Db::name('queue_failed_jobs')->insert([
+            'connection' => 'DB_ALPHA',
+            'queue' => 'shared',
+            'payload' => '{}',
+            'exception' => 'upper alpha err',
+            'fail_time' => date('Y-m-d H:i:s'),
+        ]);
+    }
+    Db::name('queue_failed_jobs')->insert([
+        'connection' => 'DB_ALPHA',
+        'queue' => 'upper_alpha_failed',
+        'payload' => '{}',
+        'exception' => 'upper alpha only err',
+        'fail_time' => date('Y-m-d H:i:s'),
+    ]);
+
+    Config::set(['default' => 'db_alpha'], 'queue');
+    $caseAlphaRes = $statService->getRealtime();
+    $caseAlphaQueues = indexRealtimeQueues($caseAlphaRes);
+    $caseAlphaKeys = array_keys($caseAlphaQueues);
+    sort($caseAlphaKeys);
+    assertRealtimeScope(
+        $caseAlphaKeys === ['alpha_failed', 'alpha_pending', 'alpha_recent', 'shared'],
+        'COLLATE NOCASE 下 db_alpha 不得混入 DB_ALPHA 的最近执行或失败队列，实际: ' . json_encode($caseAlphaKeys)
+    );
+    assertRealtimeScope(
+        ($caseAlphaQueues['shared']['failed'] ?? -1) === 2,
+        'COLLATE NOCASE 下 db_alpha shared failed 仍应为 2，实际: ' . ($caseAlphaQueues['shared']['failed'] ?? -1)
+    );
+
+    Config::set(['default' => 'DB_ALPHA'], 'queue');
+    $caseUpperRes = $statService->getRealtime();
+    $caseUpperQueues = indexRealtimeQueues($caseUpperRes);
+    $caseUpperKeys = array_keys($caseUpperQueues);
+    sort($caseUpperKeys);
+    assertRealtimeScope(
+        $caseUpperKeys === ['shared', 'upper_alpha_failed', 'upper_alpha_recent'],
+        'COLLATE NOCASE 下 DB_ALPHA 应仅展示自身队列，实际: ' . json_encode($caseUpperKeys)
+    );
+    assertRealtimeScope(
+        ($caseUpperQueues['shared']['failed'] ?? -1) === 4,
+        'COLLATE NOCASE 下 DB_ALPHA shared failed 应为 4，实际: ' . ($caseUpperQueues['shared']['failed'] ?? -1)
+    );
 
     echo "queue_monitor_realtime_connection_scope_test passed\n";
 } catch (Throwable $e) {

@@ -133,8 +133,9 @@ class QueueMonitorStatService extends BaseService
         }
 
         // 失败任务数
-        $failedRows = Db::name(self::failedTable())
-            ->where('connection', $conn['name'])
+        $failedQuery = Db::name(self::failedTable());
+        self::applyExactConnectionFilter($failedQuery, $conn['name']);
+        $failedRows = $failedQuery
             ->fieldRaw('queue, COUNT(*) AS total')
             ->group('queue')
             ->select()
@@ -148,8 +149,9 @@ class QueueMonitorStatService extends BaseService
         }
 
         // 近 24 小时执行过的队列，空闲时也展示
-        $recentQueues = Db::name(QueueMonitorService::table())
-            ->where('connection', $conn['name'])
+        $recentQuery = Db::name(QueueMonitorService::table());
+        self::applyExactConnectionFilter($recentQuery, $conn['name']);
+        $recentQueues = $recentQuery
             ->where('started_at', '>=', ($now - 86400) * 1000)
             ->group('queue')
             ->column('queue');
@@ -556,6 +558,24 @@ class QueueMonitorStatService extends BaseService
         $rank = (int)ceil($percent / 100 * $count);
 
         return $values[max(0, min($count - 1, $rank - 1))];
+    }
+
+    /**
+     * 按连接名精确过滤（确保在不区分大小写排序规则下仍区分大小写，如 db_alpha 与 DB_ALPHA）
+     *
+     * @param \think\db\BaseQuery $query 查询构建器
+     * @param string $connectionName 连接名称
+     * @return void
+     */
+    private static function applyExactConnectionFilter($query, string $connectionName): void
+    {
+        $query->where('connection', $connectionName);
+        $driverType = strtolower((string)$query->getConnection()->getConfig('type'));
+        if ($driverType === 'sqlite') {
+            $query->whereRaw('CAST(connection AS BLOB) = CAST(? AS BLOB)', [$connectionName]);
+        } else {
+            $query->whereRaw('CAST(connection AS BINARY) = CAST(? AS BINARY)', [$connectionName]);
+        }
     }
 
     /**
