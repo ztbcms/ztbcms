@@ -14,6 +14,7 @@ use app\common\service\queue\QueueFailedJobService;
 use app\downloader\controller\Log as DownloaderLogController;
 use app\downloader\controller\Panel as DownloaderPanelController;
 use app\downloader\cronscript\DownloaderImplementScript;
+use app\downloader\cronscript\DownloaderProcessTimeoutScript;
 use app\downloader\job\ImplementDownloaderTaskJob;
 use app\downloader\libs\DownloaderTool;
 use app\downloader\model\DownloaderModel;
@@ -601,6 +602,123 @@ try {
         intval(Db::name('downloader')->where('downloader_id', $syncErrId)->value('downloader_state')) === DownloaderModel::STATE_FAIL
         && intval(Db::name('downloader')->where('downloader_id', $syncOkId)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
         '计划任务批处理完成后首条应为 STATE_FAIL、次条应为 STATE_SUCCESS'
+    );
+
+    // 5. 超时清理脚本（DownloaderProcessTimeoutScript）与超时接管竞态防护回归（P1 #2）
+    DownloaderService::setFileDownloader(function (string $url): array {
+        return buildSuccessDownloadResult($url);
+    });
+    $normalTimeoutUrl = 'https://93.184.216.34/timeout-normal.txt';
+    $normalTimeoutStart = time() - 600;
+    $normalTimeoutId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $normalTimeoutUrl,
+        'downloader_url_hash' => md5($normalTimeoutUrl),
+        'downloader_state' => DownloaderModel::STATE_PROCESSING,
+        'downloader_result' => '__processing:s:timeoutnormal01',
+        'process_start_time' => $normalTimeoutStart,
+        'create_time' => $normalTimeoutStart,
+        'update_time' => $normalTimeoutStart,
+    ]));
+
+    $timeoutScript = new DownloaderProcessTimeoutScript();
+    $normalTimeoutSummary = $timeoutScript->run(0);
+    assertDownloaderJobException(
+        intval($normalTimeoutSummary['total'] ?? 0) === 1
+        && intval($normalTimeoutSummary['success'] ?? 0) === 1
+        && intval($normalTimeoutSummary['error'] ?? 0) === 0,
+        '正常超时任务应由 DownloaderProcessTimeoutScript 成功标记失败'
+    );
+    $normalTimeoutRow = Db::name('downloader')->where('downloader_id', $normalTimeoutId)->find();
+    assertDownloaderJobException(
+        intval($normalTimeoutRow['downloader_state']) === DownloaderModel::STATE_FAIL
+        && (string)$normalTimeoutRow['downloader_result'] === '执行超时',
+        '正常超时任务应进入 STATE_FAIL 且记录执行超时原因'
+    );
+
+    // 5b. 竞态场景 A：超时脚本已选出超时任务快照，执行 faildDownloadTask 前被并发 Worker 接管并提交 STATE_SUCCESS
+    $raceTakeoverUrl = 'https://93.184.216.34/timeout-race-takeover.txt';
+    $raceOldStart = time() - 600;
+    $raceOldToken = '__processing:q:timeout-race-old:11223344';
+    $raceTakeoverId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $raceTakeoverUrl,
+        'downloader_url_hash' => md5($raceTakeoverUrl),
+        'downloader_state' => DownloaderModel::STATE_PROCESSING,
+        'downloader_result' => $raceOldToken,
+        'process_start_time' => $raceOldStart,
+        'create_time' => $raceOldStart,
+        'update_time' => $raceOldStart,
+    ]));
+
+    $raceTimeoutScript = new class extends DownloaderProcessTimeoutScript {
+        public bool $triggered = false;
+        public int $targetId = 0;
+        public ?string $takenOverToken = null;
+
+        protected function getNextTimeoutTask(int $downloader_id, int $limit_time): ?array
+        {
+            $task = parent::getNextTimeoutTask($downloader_id, $limit_time);
+            if ($task && intval($task['downloader_id']) === $this->targetId && !$this->triggered) {
+                $this->triggered = true;
+                // 在超时脚本拿到快照后、写回 FAIL 前，Worker 接管并下载完成提交 STATE_SUCCESS
+                $takeoverRes = DownloaderService::implementDownloaderTask(
+                    $this->targetId,
+                    true,
+                    true,
+                    $this->takenOverToken,
+                    'timeout-race-new'
+                );
+                assertDownloaderJobException(
+                    ($takeoverRes['status'] ?? false) === true && is_string($this->takenOverToken),
+                    '并发 Worker 应成功接管超时任务并完成下载'
+                );
+            }
+            return $task;
+        }
+    };
+    $raceTimeoutScript->targetId = $raceTakeoverId;
+
+    $raceTimeoutSummary = $raceTimeoutScript->run(0);
+    assertDownloaderJobException($raceTimeoutScript->triggered, '必须触发超时脚本扫描后的并发接管钩子');
+    assertDownloaderJobException(
+        intval($raceTimeoutSummary['total'] ?? 0) === 1
+        && intval($raceTimeoutSummary['success'] ?? 0) === 0
+        && intval($raceTimeoutSummary['error'] ?? 0) === 1,
+        '超时快照已失效时 faildDownloadTask 应拒绝覆写并计入 error'
+    );
+    $raceAfterRow = Db::name('downloader')->where('downloader_id', $raceTakeoverId)->find();
+    assertDownloaderJobException(
+        intval($raceAfterRow['downloader_state']) === DownloaderModel::STATE_SUCCESS
+        && (string)$raceAfterRow['downloader_result'] === 'ok'
+        && Db::name('attachment')->where('hash', md5($raceTakeoverUrl))->count() === 1,
+        '已被接管完成的下载记录及附件不得被超时脚本覆盖为 STATE_FAIL'
+    );
+
+    // 5c. 竞态场景 B：旧超时快照与新一轮仍在执行中的 STATE_PROCESSING 租约冲突时同样必须拒绝覆写
+    $newerStart = time();
+    $newerToken = '__processing:q:timeout-race-newer:55667788';
+    Db::name('downloader')->where('downloader_id', $raceTakeoverId)->update([
+        'downloader_state' => DownloaderModel::STATE_PROCESSING,
+        'downloader_result' => $newerToken,
+        'process_start_time' => $newerStart,
+        'process_end_time' => 0,
+        'update_time' => $newerStart,
+    ]);
+    $staleFailRes = DownloaderService::faildDownloadTask(
+        $raceTakeoverId,
+        '执行超时',
+        $raceOldStart,
+        $raceOldToken
+    );
+    assertDownloaderJobException(
+        ($staleFailRes['status'] ?? true) === false,
+        '携带旧超时快照调用 faildDownloadTask 不得覆盖新一轮 STATE_PROCESSING 任务'
+    );
+    $newerRow = Db::name('downloader')->where('downloader_id', $raceTakeoverId)->find();
+    assertDownloaderJobException(
+        intval($newerRow['downloader_state']) === DownloaderModel::STATE_PROCESSING
+        && (string)$newerRow['downloader_result'] === $newerToken
+        && intval($newerRow['process_start_time']) === $newerStart,
+        '新一轮 STATE_PROCESSING 租约状态应保持原样不被破坏'
     );
 
     echo "downloader_job_exception_and_attachment_test passed\n";

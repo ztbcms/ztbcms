@@ -6,12 +6,12 @@
 namespace app\downloader\service;
 
 use app\admin\service\AdminConfigService;
+use app\common\model\upload\AttachmentModel;
+use app\common\service\BaseService;
 use app\downloader\job\ImplementDownloaderTaskJob;
 use app\downloader\libs\DownloaderTool;
 use app\downloader\libs\SsrfGuard;
 use app\downloader\model\DownloaderModel;
-use app\common\model\upload\AttachmentModel;
-use app\common\service\BaseService;
 use think\Exception;
 use think\facade\Db;
 use think\facade\Log;
@@ -24,6 +24,11 @@ use think\facade\Queue;
  */
 class DownloaderService extends BaseService
 {
+    /**
+     * 对外展示与入库使用的固定入队失败提示（避免泄露底层连接或异常敏感信息）
+     */
+    private const ENQUEUE_FAIL_MESSAGE = '任务入队失败，请稍后重试';
+
     /**
      * 可选文件下载处理器（主要用于测试注入，null 时走 DownloaderTool::downloaderFile）
      *
@@ -59,51 +64,111 @@ class DownloaderService extends BaseService
         $downloader_record = $DownloaderModel->where('downloader_url_hash', '=', $url_hash)->find();
         if (empty($downloader_record)) {
             // 未下载
-            $downloader_id = $DownloaderModel->insertGetId([
+            $now = time();
+            $enqueueToken = self::generateEnqueueToken();
+            $downloader_id = intval($DownloaderModel->insertGetId([
                 'downloader_url' => $url,
                 'downloader_url_hash' => $url_hash,
                 'downloader_state' => DownloaderModel::STATE_WAIT,
-                'create_time' => time(),
-                'update_time' => time()
-            ]);
-            Queue::push(ImplementDownloaderTaskJob::class, [
-                'downloader_id' => $downloader_id
-            ], 'downloader');
+                'downloader_result' => $enqueueToken,
+                'create_time' => $now,
+                'update_time' => $now,
+            ]));
+            if ($downloader_id <= 0) {
+                return self::createReturn(false, '', '创建下载任务失败');
+            }
+            $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+            if (empty($enqueueRes['status'])) {
+                $errorMsg = self::ENQUEUE_FAIL_MESSAGE;
+                self::rollbackWaitingState($downloader_id, $enqueueToken, [
+                    'downloader_state' => DownloaderModel::STATE_FAIL,
+                    'downloader_result' => self::formatResultMessage($errorMsg),
+                    'update_time' => time(),
+                ]);
+                return self::createReturn(false, [
+                    'downloader_id' => $downloader_id
+                ], $errorMsg);
+            }
+            self::clearEnqueueToken($downloader_id, $enqueueToken);
             return self::createReturn(true, [
                 'downloader_id' => $downloader_id
             ], '下载任务创建成功');
         } else {
             // 已有下载记录
-            $downloader_id = $downloader_record->downloader_id;
-            $downloader_state = $downloader_record->downloader_state;
-            if ($downloader_state == DownloaderModel::STATE_SUCCESS) {
-                return self::createReturn(true, [
-                    'downloader_id' => $downloader_id
-                ], '已下载');
-            }
+            $downloader_id = intval($downloader_record->downloader_id);
+            $downloader_state = intval($downloader_record->downloader_state);
             // 下载失败,失败重试
             if ($downloader_state == DownloaderModel::STATE_FAIL) {
-                $downloader_record->save([
-                    'downloader_state' => DownloaderModel::STATE_WAIT,
-                    'process_start_time' => 0,
-                    'process_end_time' => 0,
-                ]);
-                Queue::push(ImplementDownloaderTaskJob::class, [
-                    'downloader_id' => $downloader_id
-                ], 'downloader');
+                $enqueueToken = self::generateEnqueueToken();
+                $prevStartTime = 0;
+                $prevEndTime = 0;
+                $lockedRecord = null;
+                $transitioned = false;
+
+                Db::transaction(function () use (
+                    $downloader_id,
+                    $enqueueToken,
+                    &$prevStartTime,
+                    &$prevEndTime,
+                    &$lockedRecord,
+                    &$transitioned
+                ) {
+                    $locked = (new DownloaderModel())
+                        ->where('downloader_id', '=', $downloader_id)
+                        ->lock(true)
+                        ->find();
+                    if (!$locked) {
+                        return;
+                    }
+                    $lockedRecord = $locked;
+                    if (intval($locked->downloader_state) !== DownloaderModel::STATE_FAIL) {
+                        return;
+                    }
+                    $prevStartTime = intval($locked->process_start_time);
+                    $prevEndTime = intval($locked->process_end_time);
+                    $affected = (new DownloaderModel())
+                        ->where([
+                            ['downloader_id', '=', $downloader_id],
+                            ['downloader_state', '=', DownloaderModel::STATE_FAIL],
+                        ])
+                        ->update([
+                            'downloader_state' => DownloaderModel::STATE_WAIT,
+                            'downloader_result' => $enqueueToken,
+                            'process_start_time' => 0,
+                            'process_end_time' => 0,
+                            'update_time' => time(),
+                        ]);
+                    $transitioned = $affected > 0;
+                });
+
+                if (!$transitioned) {
+                    if ($lockedRecord) {
+                        return self::resolveNonFailExistingState($lockedRecord);
+                    }
+                    return self::createReturn(false, [
+                        'downloader_id' => $downloader_id
+                    ], '状态异常，请开发人员检查');
+                }
+                $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+                if (empty($enqueueRes['status'])) {
+                    $errorMsg = self::ENQUEUE_FAIL_MESSAGE;
+                    self::rollbackWaitingState($downloader_id, $enqueueToken, [
+                        'downloader_state' => DownloaderModel::STATE_FAIL,
+                        'process_start_time' => $prevStartTime,
+                        'process_end_time' => $prevEndTime,
+                        'downloader_result' => self::formatResultMessage($errorMsg),
+                        'update_time' => time(),
+                    ]);
+                    return self::createReturn(false, [
+                        'downloader_id' => $downloader_id
+                    ], $errorMsg);
+                }
+                self::clearEnqueueToken($downloader_id, $enqueueToken);
                 return self::createReturn(true, [
                     'downloader_id' => $downloader_id
                 ], '下载任务创建成功');
             }
-            // 下载中、待下载
-            if ($downloader_state == DownloaderModel::STATE_PROCESSING || $downloader_state == DownloaderModel::STATE_WAIT) {
-                return self::createReturn(true, [
-                    'downloader_id' => $downloader_id
-                ], '下载中,请稍候');
-            }
-            return self::createReturn(false, [
-                'downloader_id' => $downloader_id
-            ], '状态异常，请开发人员检查');
+            return self::resolveNonFailExistingState($downloader_record);
         }
     }
 
@@ -417,45 +482,217 @@ class DownloaderService extends BaseService
      */
     static function retryDownloaderTask(int $downloader_id = 0): array
     {
-        $DownloaderModel = new DownloaderModel();
-        $downloader = $DownloaderModel
-            ->where('downloader_id', '=', $downloader_id)
-            ->where('downloader_state', '=', DownloaderModel::STATE_FAIL)
-            ->findOrEmpty();
-        if ($downloader->isEmpty()) {
+        $enqueueToken = self::generateEnqueueToken();
+        $snapshot = [];
+        $transitioned = false;
+
+        Db::transaction(function () use ($downloader_id, $enqueueToken, &$snapshot, &$transitioned) {
+            $downloader = (new DownloaderModel())
+                ->where('downloader_id', '=', $downloader_id)
+                ->where('downloader_state', '=', DownloaderModel::STATE_FAIL)
+                ->lock(true)
+                ->findOrEmpty();
+            if ($downloader->isEmpty()) {
+                return;
+            }
+            $prevImplementNum = intval($downloader->downloader_implement_num);
+            $snapshot = [
+                'downloader_state' => DownloaderModel::STATE_FAIL,
+                'downloader_implement_num' => $prevImplementNum,
+                'downloader_next_implement_time' => intval($downloader->downloader_next_implement_time),
+                'downloader_duration' => intval($downloader->downloader_duration),
+                'process_start_time' => intval($downloader->process_start_time),
+                'process_end_time' => intval($downloader->process_end_time),
+            ];
+            $now = time();
+            $affected = (new DownloaderModel())
+                ->where('downloader_id', '=', $downloader_id)
+                ->where('downloader_state', '=', DownloaderModel::STATE_FAIL)
+                ->update([
+                    'downloader_state' => DownloaderModel::STATE_WAIT,
+                    'downloader_implement_num' => $prevImplementNum + 1,
+                    'downloader_next_implement_time' => $now,
+                    'downloader_result' => $enqueueToken,
+                    'downloader_duration' => 0,
+                    'process_start_time' => 0,
+                    'process_end_time' => 0,
+                    'update_time' => $now,
+                ]);
+            $transitioned = $affected > 0;
+        });
+
+        if (!$transitioned) {
             return self::createReturn(false, '', '该任务不需要重启');
         }
-        $downloader->downloader_state = DownloaderModel::STATE_WAIT;
-        $downloader->downloader_implement_num += 1;
-        $downloader->downloader_next_implement_time = time();
-        $downloader->downloader_result = '';
-        $downloader->downloader_duration = 0;
-        $downloader->process_start_time = 0;
-        $downloader->process_end_time = 0;
-        $downloader->save();
-        Queue::push(ImplementDownloaderTaskJob::class, [
-            'downloader_id' => $downloader_id
-        ], 'downloader');
+
+        $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+        if (empty($enqueueRes['status'])) {
+            $errorMsg = self::ENQUEUE_FAIL_MESSAGE;
+            $snapshot['downloader_result'] = self::formatResultMessage($errorMsg);
+            $snapshot['update_time'] = time();
+            self::rollbackWaitingState($downloader_id, $enqueueToken, $snapshot);
+            return self::createReturn(false, ['downloader_id' => $downloader_id], $errorMsg);
+        }
+        self::clearEnqueueToken($downloader_id, $enqueueToken);
         return self::createReturn(true, [], '下载任务已重启');
     }
 
     /**
-     * 使下载任务失败
-     * @param $downloader_id
-     * @param string $faild_msg
+     * 处理已有非失败状态下载记录的返回响应
+     *
+     * @param DownloaderModel $downloaderRecord 下载记录
      * @return array
      */
-    static function faildDownloadTask($downloader_id, $faild_msg = '')
+    private static function resolveNonFailExistingState(DownloaderModel $downloaderRecord): array
     {
+        $downloaderId = intval($downloaderRecord->downloader_id);
+        $downloaderState = intval($downloaderRecord->downloader_state);
+        if ($downloaderState == DownloaderModel::STATE_SUCCESS) {
+            return self::createReturn(true, [
+                'downloader_id' => $downloaderId
+            ], '已下载');
+        }
+        if ($downloaderState == DownloaderModel::STATE_PROCESSING || $downloaderState == DownloaderModel::STATE_WAIT) {
+            return self::createReturn(true, [
+                'downloader_id' => $downloaderId
+            ], '下载中,请稍候');
+        }
+        return self::createReturn(false, [
+            'downloader_id' => $downloaderId
+        ], '状态异常，请开发人员检查');
+    }
+
+    /**
+     * 将下载任务投递至消息队列
+     *
+     * @param int $downloaderId 下载任务ID
+     * @return array
+     */
+    private static function enqueueDownloaderTask(int $downloaderId): array
+    {
+        try {
+            $pushRes = Queue::push(ImplementDownloaderTaskJob::class, [
+                'downloader_id' => $downloaderId
+            ], 'downloader');
+        } catch (\Throwable $e) {
+            Log::error('[downloader] 任务入队失败(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
+            return self::createReturn(false, null, self::ENQUEUE_FAIL_MESSAGE);
+        }
+
+        if ($pushRes === false || $pushRes === null) {
+            Log::warning('[downloader] 任务入队返回空值或失败(downloader_id=' . $downloaderId . ')');
+            return self::createReturn(false, null, self::ENQUEUE_FAIL_MESSAGE);
+        }
+
+        return self::createReturn(true, ['job_id' => $pushRes], 'ok');
+    }
+
+    /**
+     * 生成单次入队尝试的唯一令牌，防止并发交错下旧回滚覆盖新一轮投递状态
+     *
+     * @return string
+     */
+    private static function generateEnqueueToken(): string
+    {
+        return '__enqueue_token:' . bin2hex(random_bytes(8));
+    }
+
+    /**
+     * 入队成功后清理仍在 STATE_WAIT 的临时入队令牌
+     *
+     * @param int $downloaderId 下载任务ID
+     * @param string $enqueueToken 入队令牌
+     * @return void
+     */
+    private static function clearEnqueueToken(int $downloaderId, string $enqueueToken): void
+    {
+        try {
+            (new DownloaderModel())
+                ->where('downloader_id', '=', $downloaderId)
+                ->where('downloader_state', '=', DownloaderModel::STATE_WAIT)
+                ->where('downloader_result', '=', $enqueueToken)
+                ->update(['downloader_result' => '']);
+        } catch (\Throwable $e) {
+            Log::warning('[downloader] 清理入队令牌异常(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 入队失败时按 STATE_WAIT 与当前入队令牌精确匹配回滚状态，避免覆盖新一轮重试或已开始执行的记录
+     *
+     * @param int $downloaderId 下载任务ID
+     * @param string $enqueueToken 入队令牌
+     * @param array $restoreData 回滚字段
+     * @return void
+     */
+    private static function rollbackWaitingState(int $downloaderId, string $enqueueToken, array $restoreData): void
+    {
+        try {
+            (new DownloaderModel())
+                ->where('downloader_id', '=', $downloaderId)
+                ->where('downloader_state', '=', DownloaderModel::STATE_WAIT)
+                ->where('downloader_result', '=', $enqueueToken)
+                ->update($restoreData);
+        } catch (\Throwable $e) {
+            Log::error('[downloader] 回滚入队失败状态异常(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 使下载任务失败
+     *
+     * @param int|string $downloader_id 下载任务ID
+     * @param string $faild_msg 失败原因
+     * @param int|null $expectedProcessStartTime 期望匹配的开始时间戳（传入时按超时快照执行原子校验）
+     * @param string|null $expectedResult 期望匹配的当前结果/执行令牌（传入时防止覆盖已被接管或已完成的任务）
+     * @return array
+     */
+    static function faildDownloadTask(
+        $downloader_id,
+        $faild_msg = '',
+        ?int $expectedProcessStartTime = null,
+        ?string $expectedResult = null
+    ) {
+        $downloaderId = intval($downloader_id);
+        $formattedMsg = self::formatResultMessage((string)$faild_msg);
+        $now = time();
+
+        if ($expectedProcessStartTime !== null || $expectedResult !== null) {
+            $query = (new DownloaderModel())
+                ->where('downloader_id', '=', $downloaderId)
+                ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING);
+            if ($expectedProcessStartTime !== null) {
+                $query->where('process_start_time', '=', $expectedProcessStartTime);
+            }
+            if ($expectedResult !== null) {
+                $query->where('downloader_result', '=', $expectedResult);
+            }
+            $affected = $query->update([
+                'downloader_state' => DownloaderModel::STATE_FAIL,
+                'downloader_result' => $formattedMsg,
+                'process_end_time' => $now,
+                'downloader_duration' => $expectedProcessStartTime !== null && $expectedProcessStartTime > 0
+                    ? max(1, $now - $expectedProcessStartTime)
+                    : 0,
+                'update_time' => $now,
+            ]);
+            if ($affected === 0) {
+                return self::createReturn(false, '', '任务状态已变更，跳过超时失败标记');
+            }
+            return self::createReturn(true, [], '下载任务已失败');
+        }
+
         $DownloaderModel = new DownloaderModel();
         $downloader = $DownloaderModel
-            ->where('downloader_id', '=', $downloader_id)
+            ->where('downloader_id', '=', $downloaderId)
             ->findOrEmpty();
         if ($downloader->isEmpty()) {
             return self::createReturn(false, '', '找不到任务');
         }
         $downloader->downloader_state = DownloaderModel::STATE_FAIL;
-        $downloader->downloader_result = $faild_msg;
+        $downloader->downloader_result = $formattedMsg;
+        $downloader->process_end_time = $now;
+        $downloader->update_time = $now;
         $downloader->save();
         return self::createReturn(true, [], '下载任务已失败');
     }
