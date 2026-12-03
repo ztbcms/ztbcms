@@ -12,6 +12,8 @@ use app\downloader\model\DownloaderModel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\BaseService;
 use think\Exception;
+use think\facade\Db;
+use think\facade\Log;
 use think\facade\Queue;
 
 /**
@@ -21,6 +23,23 @@ use think\facade\Queue;
  */
 class DownloaderService extends BaseService
 {
+    /**
+     * 可选文件下载处理器（主要用于测试注入，null 时走 DownloaderTool::downloaderFile）
+     *
+     * @var callable|null
+     */
+    protected static $fileDownloader = null;
+
+    /**
+     * 设置自定义文件下载处理器
+     *
+     * @param callable|null $handler 下载回调
+     * @return void
+     */
+    public static function setFileDownloader(?callable $handler = null): void
+    {
+        self::$fileDownloader = $handler;
+    }
 
     /**
      * 创建下载任务
@@ -89,10 +108,12 @@ class DownloaderService extends BaseService
 
     /**
      * 执行下载任务
-     * @param int $downloader_id
+     *
+     * @param int $downloader_id 下载任务ID
+     * @param bool $allowRetryFromFail 是否允许从 STATE_FAIL 状态重新执行（队列重试与人工重投时使用）
      * @return array
      */
-    static function implementDownloaderTask(int $downloader_id = 0)
+    static function implementDownloaderTask(int $downloader_id = 0, bool $allowRetryFromFail = false)
     {
         $start_time = time();
         $DownloaderModel = new DownloaderModel();
@@ -103,72 +124,162 @@ class DownloaderService extends BaseService
         if ($downloader->isEmpty()) {
             return self::createReturn(false, null, '找不到下载任务');
         }
-        if ($downloader->downloader_state !== DownloaderModel::STATE_WAIT) {
+        $currentState = intval($downloader->downloader_state);
+        $allowedStates = $allowRetryFromFail
+            ? [DownloaderModel::STATE_WAIT, DownloaderModel::STATE_FAIL]
+            : [DownloaderModel::STATE_WAIT];
+        if (!in_array($currentState, $allowedStates, true)) {
             return self::createReturn(false, $downloader, '下载状态异常，无法执行');
         }
         $res = $DownloaderModel->where([
             ['downloader_id', '=', $downloader_id],
-            ['downloader_state', '=', DownloaderModel::STATE_WAIT],
+            ['downloader_state', '=', $currentState],
         ])->update([
             'downloader_state' => DownloaderModel::STATE_PROCESSING,
             'process_start_time' => $start_time,
             'process_end_time' => 0,
+            'update_time' => $start_time,
         ]);
         // 避免重复操作
-        if(!$res){
+        if (!$res) {
             return self::createReturn(false, $downloader, '下载状态异常，请稍候再试');
         }
-        $downloader_url = $downloader->downloader_url;
-        try {
-            $downloaderRes = DownloaderTool::downloaderFile($downloader_url, $downloader->file_name);
-            $downloaderData = $downloaderRes['data'];
-            if ($downloaderRes['status']) {
-                $updateData['downloader_state'] = DownloaderModel::STATE_SUCCESS;
-                $updateData['file_name'] = $downloaderData['file_name'] ?? '';
-                $updateData['file_path'] = $downloaderData['file_path'] ?? '';
-                $updateData['file_url'] = $downloaderData['file_url'] ?? '';
-                $updateData['file_thumb'] = $downloaderData['file_thumb'] ?? '';
-                $updateData['file_hash'] = $downloaderData['file_hash'] ?? '';
-                $updateData['file_size'] = $downloaderData['file_size'] ?? '';
-                $updateData['file_ext'] = $downloaderData['file_ext'] ?? '';
-            } else {
-                $updateData['downloader_state'] = DownloaderModel::STATE_FAIL;
-                $updateData['downloader_result'] = $downloaderRes['msg'];
-            }
-            $updateData['downloader_result'] = $downloaderRes['msg'];
-        } catch (\Exception | \Error $exception) {
-            $updateData['downloader_state'] = DownloaderModel::STATE_FAIL;
-            $updateData['downloader_result'] = $exception->getMessage();
-        }
-        $updateData['process_end_time'] = time();
-        $updateData['downloader_duration'] = $updateData['process_end_time'] - $start_time;
-        if ($updateData['downloader_duration'] <= 0) {
-            $updateData['downloader_duration'] = 1;
-        }
-        $DownloaderModel->where('downloader_id', '=', $downloader_id)
-            ->update($updateData);
 
-        if ($updateData['downloader_state'] == DownloaderModel::STATE_SUCCESS) {
-            //文件下载成功的情况 ，将文件同步进入附件表, 默认为本地上传
-            $attachment = AttachmentModel::where('hash', $downloaderData['file_hash'])->find();
-            if (!$attachment) {
-                $attachment = new AttachmentModel();
-                $attachment->driver = 'Local';
-                $attachment->module = $downloaderData['module'] ?? '';
-                $attachment->filename = $downloaderData['file_name'] ?? '';
-                $attachment->filepath = $downloaderData['file_path'] ?? '';
-                $attachment->fileurl = $downloaderData['file_url'] ?? '';
-                $attachment->filethumb = $downloaderData['file_thumb'] ?? '';
-                $attachment->filesize = $downloaderData['file_size'] ?? 0;
-                $attachment->fileext = $downloaderData['file_ext'] ?? '';
-                $attachment->upload_ip = request()->ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '');
-                $attachment->user_type = 'admin';
-                $attachment->user_id = 0;
-                $attachment->hash = $downloaderData['file_hash'] ?? '';
-                $attachment->save();
+        $downloader_url = (string)$downloader->downloader_url;
+        try {
+            $downloaderRes = self::$fileDownloader !== null
+                ? (self::$fileDownloader)($downloader_url, (string)$downloader->file_name)
+                : DownloaderTool::downloaderFile($downloader_url, (string)$downloader->file_name);
+        } catch (\Throwable $exception) {
+            self::markProcessingTaskFailed(
+                $downloader_id,
+                $start_time,
+                $exception->getMessage() ?: get_class($exception)
+            );
+            throw $exception;
+        }
+
+        if (!is_array($downloaderRes) || empty($downloaderRes['status'])) {
+            $failMsg = self::formatResultMessage((string)($downloaderRes['msg'] ?? '下载失败'));
+            self::markProcessingTaskFailed($downloader_id, $start_time, $failMsg !== '' ? $failMsg : '下载失败');
+            return self::createReturn(false, [], $failMsg !== '' ? $failMsg : '下载失败');
+        }
+
+        $downloaderData = is_array($downloaderRes['data'] ?? null) ? $downloaderRes['data'] : [];
+        $endTime = time();
+        $duration = max(1, $endTime - $start_time);
+        $updateData = [
+            'downloader_state' => DownloaderModel::STATE_SUCCESS,
+            'file_name' => (string)($downloaderData['file_name'] ?? ''),
+            'file_path' => (string)($downloaderData['file_path'] ?? ''),
+            'file_url' => (string)($downloaderData['file_url'] ?? ''),
+            'file_thumb' => (string)($downloaderData['file_thumb'] ?? ''),
+            'file_hash' => (string)($downloaderData['file_hash'] ?? ''),
+            'file_size' => intval($downloaderData['file_size'] ?? 0),
+            'file_ext' => (string)($downloaderData['file_ext'] ?? ''),
+            'downloader_result' => self::formatResultMessage((string)($downloaderRes['msg'] ?? 'ok')),
+            'process_end_time' => $endTime,
+            'downloader_duration' => $duration,
+            'update_time' => $endTime,
+        ];
+
+        try {
+            Db::transaction(function () use ($downloader_id, $updateData, $downloaderData) {
+                self::syncDownloadedAttachment($downloaderData);
+                $affected = (new DownloaderModel())
+                    ->where('downloader_id', '=', $downloader_id)
+                    ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING)
+                    ->update($updateData);
+                if ($affected === 0) {
+                    throw new \RuntimeException('更新下载任务成功状态失败');
+                }
+            });
+        } catch (\Throwable $e) {
+            self::markProcessingTaskFailed(
+                $downloader_id,
+                $start_time,
+                '同步附件失败：' . ($e->getMessage() ?: get_class($e))
+            );
+            throw $e;
+        }
+
+        return self::createReturn(true, [], '执行完成');
+    }
+
+    /**
+     * 将下载成功的文件幂等同步写入附件表
+     *
+     * @param array $downloaderData 下载文件元数据
+     * @return void
+     */
+    private static function syncDownloadedAttachment(array $downloaderData): void
+    {
+        $fileHash = (string)($downloaderData['file_hash'] ?? '');
+        if ($fileHash !== '') {
+            $existing = AttachmentModel::where('hash', $fileHash)->find();
+            if ($existing) {
+                return;
             }
         }
-        return self::createReturn(true, [], '执行完成');
+
+        $attachment = new AttachmentModel();
+        $attachment->driver = AttachmentModel::DRIVER_LOCAL;
+        $attachment->module = (string)($downloaderData['module'] ?? '');
+        $attachment->filename = (string)($downloaderData['file_name'] ?? '');
+        $attachment->filepath = (string)($downloaderData['file_path'] ?? '');
+        $attachment->fileurl = (string)($downloaderData['file_url'] ?? '');
+        $attachment->filethumb = (string)($downloaderData['file_thumb'] ?? '');
+        $attachment->filesize = intval($downloaderData['file_size'] ?? 0);
+        $attachment->fileext = (string)($downloaderData['file_ext'] ?? '');
+        $attachment->upload_ip = substr((string)(request()->ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '')), 0, 16);
+        $attachment->user_type = AttachmentModel::USER_TYPE_ADMIN;
+        $attachment->user_id = 0;
+        $attachment->hash = $fileHash;
+        if ($attachment->save() === false) {
+            throw new \RuntimeException('保存附件记录失败');
+        }
+    }
+
+    /**
+     * 将处于 STATE_PROCESSING 的任务安全更新为 STATE_FAIL
+     *
+     * @param int $downloaderId 下载任务ID
+     * @param int $startTime 开始时间戳
+     * @param string $reason 失败原因
+     * @return void
+     */
+    private static function markProcessingTaskFailed(int $downloaderId, int $startTime, string $reason): void
+    {
+        $endTime = time();
+        try {
+            (new DownloaderModel())
+                ->where('downloader_id', '=', $downloaderId)
+                ->where('downloader_state', '=', DownloaderModel::STATE_PROCESSING)
+                ->update([
+                    'downloader_state' => DownloaderModel::STATE_FAIL,
+                    'downloader_result' => self::formatResultMessage($reason),
+                    'process_end_time' => $endTime,
+                    'downloader_duration' => max(1, $endTime - $startTime),
+                    'update_time' => $endTime,
+                ]);
+        } catch (\Throwable $e) {
+            try {
+                Log::error('[downloader] 标记处理中任务失败异常(downloader_id=' . $downloaderId . '): ' . $e->getMessage());
+            } catch (\Throwable $ignored) {
+            }
+        }
+    }
+
+    /**
+     * 截断并格式化结果消息以适配字段长度限制
+     *
+     * @param string $message 原始消息
+     * @param int $maxChars 最大字符数
+     * @return string
+     */
+    private static function formatResultMessage(string $message, int $maxChars = 255): string
+    {
+        return mb_substr(trim($message), 0, $maxChars, 'UTF-8');
     }
 
     /**
