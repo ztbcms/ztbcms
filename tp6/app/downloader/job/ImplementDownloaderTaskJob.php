@@ -18,7 +18,7 @@ class ImplementDownloaderTaskJob extends BaseQueueJob
     {
         $downloader_id = intval($data['downloader_id'] ?? 0);
         if ($downloader_id > 0) {
-            DownloaderService::implementDownloaderTask($downloader_id, true);
+            DownloaderService::implementDownloaderTask($downloader_id, true, true);
         }
         $job->delete();
 

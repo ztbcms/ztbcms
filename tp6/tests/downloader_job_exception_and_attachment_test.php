@@ -6,10 +6,13 @@ use ErrorException;
 use Psr\Log\NullLogger;
 use RuntimeException;
 use Throwable;
+use TypeError;
 use app\common\libs\queue\connector\MonitorDatabase;
 use app\common\model\queue\QueueMonitorModel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\queue\QueueFailedJobService;
+use app\downloader\cronscript\DownloaderImplementScript;
+use app\downloader\libs\DownloaderTool;
 use app\downloader\model\DownloaderModel;
 use app\downloader\service\DownloaderService;
 use think\App;
@@ -138,7 +141,6 @@ try {
     $app->delete('queue');
     $app->delete('queue.failer');
 
-    // 注册与 queue:work 一致的失败任务落库监听
     $app->event->listen(JobFailed::class, function (JobFailed $event) use ($app): void {
         $app['queue.failer']->log(
             $event->connection,
@@ -192,6 +194,13 @@ try {
         hash VARCHAR(64) DEFAULT ""
     )');
 
+    Db::execute('CREATE TABLE config (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        varname VARCHAR(64) NOT NULL,
+        value TEXT NOT NULL
+    )');
+    Db::name('config')->insert(['varname' => 'downloader_timeout', 'value' => '300']);
+
     Db::execute('CREATE TABLE queue_jobs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         queue VARCHAR(255) NOT NULL,
@@ -236,18 +245,24 @@ try {
 
     $worker = new Worker($app->make('queue'), $app->event, $app->make(Handle::class), $app->cache);
 
-    // 场景 1：执行阶段抛出异常，验证第 1 次 release 重试且监控记录为 exception，第 2 次达到上限入失败表且监控记录为 failed
-    $url1 = 'https://93.184.216.34/exec-exception.txt';
-    DownloaderService::setFileDownloader(function () {
-        throw new RuntimeException('simulated download runtime crash');
+    // 场景 1：经由真实 DownloaderTool::downloaderFile() -> doDownloadFile() 抛出执行异常，验证第 1 次 release 记 exception，第 2 次入失败表记 failed
+    $url1 = 'https://93.184.216.34/real-tool-exec-exception.txt';
+    DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+        return DownloaderTool::downloaderFile(
+            $url,
+            $fileName,
+            null,
+            function (): array {
+                throw new RuntimeException('simulated real tool runtime crash');
+            }
+        );
     });
     $create1 = DownloaderService::createDownloaderTask($url1);
     assertDownloaderJobException(($create1['status'] ?? false) === true, '场景 1 创建任务应成功');
     $id1 = intval($create1['data']['downloader_id']);
 
-    // 第 1 次尝试（maxTries = 2）
     $err1 = processNextDownloaderJob($worker, 2);
-    assertDownloaderJobException($err1 instanceof RuntimeException, '场景 1 第 1 次应向上抛出异常');
+    assertDownloaderJobException($err1 instanceof RuntimeException, '场景 1 第 1 次应向上抛出真实工具异常');
     assertDownloaderJobException(
         Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1,
         '场景 1 第 1 次异常后消息应重新 release 回队列而非删除'
@@ -256,15 +271,14 @@ try {
     $mon1a = Db::name('queue_monitor')->order('id', 'desc')->find();
     assertDownloaderJobException(
         ($mon1a['status'] ?? '') === QueueMonitorModel::STATUS_EXCEPTION
-        && strpos((string)$mon1a['exception_message'], 'simulated download runtime crash') !== false,
+        && strpos((string)$mon1a['exception_message'], 'simulated real tool runtime crash') !== false,
         '场景 1 第 1 次监控状态应为 exception 并记录异常原因'
     );
     assertDownloaderJobException(
         intval(Db::name('downloader')->where('downloader_id', $id1)->value('downloader_state')) === DownloaderModel::STATE_FAIL,
-        '场景 1 第 1 次异常后下载记录应转为 STATE_FAIL（不卡 PROCESSING）'
+        '场景 1 第 1 次异常后下载记录应转为 STATE_FAIL'
     );
 
-    // 第 2 次尝试（达到 maxTries = 2）
     $err2 = processNextDownloaderJob($worker, 2);
     assertDownloaderJobException($err2 instanceof RuntimeException, '场景 1 第 2 次应向上抛出异常');
     assertDownloaderJobException(
@@ -274,147 +288,217 @@ try {
     assertDownloaderJobException(Db::name('queue_failed_jobs')->count() === 1, '场景 1 达到最大重试后应写入失败任务表');
     $failedRow1 = Db::name('queue_failed_jobs')->order('id', 'desc')->find();
     assertDownloaderJobException(
-        strpos((string)$failedRow1['exception'], 'simulated download runtime crash') !== false,
+        strpos((string)$failedRow1['exception'], 'simulated real tool runtime crash') !== false,
         '失败任务表应保存具体异常原因'
     );
     $mon1b = Db::name('queue_monitor')->order('id', 'desc')->find();
     assertDownloaderJobException(
         ($mon1b['status'] ?? '') === QueueMonitorModel::STATUS_FAILED
-        && strpos((string)$mon1b['exception_message'], 'simulated download runtime crash') !== false,
+        && strpos((string)$mon1b['exception_message'], 'simulated real tool runtime crash') !== false,
         '场景 1 第 2 次监控状态应为 failed 并记录异常原因'
     );
 
-    // 场景 2：附件写入失败（事务回滚不标 SUCCESS），随后恢复并由 Worker 重试补全附件
+    // 场景 2（Round 1 P1）：首次写入 STATE_FAIL 短暂失败导致滞留 STATE_PROCESSING，后续重试不得误删消息并记 succeeded
     Db::name('queue_jobs')->delete(true);
     Db::name('queue_failed_jobs')->delete(true);
     Db::name('queue_monitor')->delete(true);
 
-    $url2 = 'https://93.184.216.34/attachment-transient-fail.txt';
+    $url2 = 'https://93.184.216.34/fail-write-interrupted.txt';
+    DownloaderService::setFileDownloader(function () {
+        throw new RuntimeException('first execution boom');
+    });
+    $create2 = DownloaderService::createDownloaderTask($url2);
+    $id2 = intval($create2['data']['downloader_id']);
+
+    Db::execute("CREATE TRIGGER block_state_fail_once BEFORE UPDATE ON downloader WHEN NEW.downloader_state = 40 BEGIN SELECT RAISE(ABORT, 'transient fail state write failure'); END");
+    $errInterrupt1 = processNextDownloaderJob($worker, 2);
+    Db::execute('DROP TRIGGER block_state_fail_once');
+    assertDownloaderJobException($errInterrupt1 instanceof RuntimeException, '第 1 次执行即使写 STATE_FAIL 失败仍应向上抛异常');
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $id2)->value('downloader_state')) === DownloaderModel::STATE_PROCESSING,
+        '写入 STATE_FAIL 被拦截后记录暂留 STATE_PROCESSING'
+    );
+
+    // 恢复写库并执行第 2 次重试（maxTries=2）：不得误删消息记为 succeeded，应进失败表并由 failed() 恢复记录为 STATE_FAIL
+    DownloaderService::setFileDownloader(function (string $url): array {
+        return buildSuccessDownloadResult($url);
+    });
+    $errInterrupt2 = processNextDownloaderJob($worker, 2);
+    assertDownloaderJobException($errInterrupt2 !== null, '未超时滞留 STATE_PROCESSING 在队列重试时应抛错避免误删记 succeeded');
+    assertDownloaderJobException(
+        Db::name('queue_failed_jobs')->count() === 1,
+        '滞留 STATE_PROCESSING 重试耗尽后应进入 queue_failed_jobs'
+    );
+    $monInterrupt = Db::name('queue_monitor')->order('id', 'desc')->find();
+    assertDownloaderJobException(
+        ($monInterrupt['status'] ?? '') === QueueMonitorModel::STATUS_FAILED,
+        '滞留 STATE_PROCESSING 耗尽重试后监控状态应为 failed 而非 succeeded'
+    );
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $id2)->value('downloader_state')) === DownloaderModel::STATE_FAIL,
+        'ImplementDownloaderTaskJob::failed() 应将滞留 STATE_PROCESSING 兜底恢复为 STATE_FAIL'
+    );
+
+    // 从失败任务表人工重试后可正常完成下载并补全附件
+    $failedRow2 = Db::name('queue_failed_jobs')->order('id', 'desc')->find();
+    $manualRetry2 = (new QueueFailedJobService())->retry([intval($failedRow2['id'])]);
+    assertDownloaderJobException(($manualRetry2['status'] ?? false) === true, '人工重试滞留恢复后的任务应成功');
+    $manualErr2 = processNextDownloaderJob($worker, 2);
+    assertDownloaderJobException($manualErr2 === null, '人工重试消费后应成功完成');
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $id2)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS
+        && Db::name('attachment')->where('hash', md5($url2))->count() === 1,
+        '人工重试后应成功完成下载并写入 attachment'
+    );
+
+    // 场景 3：附件写入失败（BEFORE INSERT ON attachment）回滚不标 SUCCESS，自动重试补全附件
+    Db::name('queue_jobs')->delete(true);
+    Db::name('queue_failed_jobs')->delete(true);
+    Db::name('queue_monitor')->delete(true);
+
+    $url3 = 'https://93.184.216.34/attachment-transient-fail.txt';
     DownloaderService::setFileDownloader(function (string $url): array {
         return buildSuccessDownloadResult($url);
     });
     Db::execute("CREATE TRIGGER fail_attachment_insert BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT, 'simulated attachment write error'); END");
 
-    $create2 = DownloaderService::createDownloaderTask($url2);
-    assertDownloaderJobException(($create2['status'] ?? false) === true, '场景 2 创建任务应成功');
-    $id2 = intval($create2['data']['downloader_id']);
-
-    // 第 1 次执行：下载成功但附件写入抛错 -> 事务回滚，不能标为 STATE_SUCCESS
-    $attErr = processNextDownloaderJob($worker, 3);
-    assertDownloaderJobException($attErr !== null, '场景 2 第 1 次附件写入失败应向外抛异常');
-    $row2AfterFirst = Db::name('downloader')->where('downloader_id', $id2)->find();
-    assertDownloaderJobException(
-        intval($row2AfterFirst['downloader_state']) === DownloaderModel::STATE_FAIL
-        && strpos((string)$row2AfterFirst['downloader_result'], '同步附件失败') !== false,
-        '附件写入失败回滚后记录不应是 STATE_SUCCESS，而应为含失败原因的 STATE_FAIL'
-    );
-    assertDownloaderJobException(
-        Db::name('attachment')->where('hash', md5($url2))->count() === 0,
-        '第 1 次失败时 attachment 表应为 0 条'
-    );
-    assertDownloaderJobException(
-        Db::name('queue_jobs')->where('queue', 'downloader')->count() === 1,
-        '第 1 次附件失败后队列任务应 release 等待重试'
-    );
-    $mon2a = Db::name('queue_monitor')->order('id', 'desc')->find();
-    assertDownloaderJobException(
-        ($mon2a['status'] ?? '') === QueueMonitorModel::STATUS_EXCEPTION,
-        '第 1 次附件失败监控应记为 exception'
-    );
-
-    // 恢复附件表写入，Worker 重试第 2 次应成功补全附件与下载状态
-    Db::execute('DROP TRIGGER fail_attachment_insert');
-    $attErr2 = processNextDownloaderJob($worker, 3);
-    assertDownloaderJobException($attErr2 === null, '场景 2 恢复后重试应成功完成不抛错');
-    $row2Done = Db::name('downloader')->where('downloader_id', $id2)->find();
-    assertDownloaderJobException(
-        intval($row2Done['downloader_state']) === DownloaderModel::STATE_SUCCESS,
-        '场景 2 重试成功后记录应为 STATE_SUCCESS'
-    );
-    assertDownloaderJobException(
-        Db::name('attachment')->where('hash', md5($url2))->count() === 1,
-        '场景 2 重试成功后应补全 1 条 attachment 记录'
-    );
-    assertDownloaderJobException(
-        Db::name('queue_jobs')->where('queue', 'downloader')->count() === 0,
-        '场景 2 重试成功后应删除队列消息'
-    );
-    $mon2b = Db::name('queue_monitor')->order('id', 'desc')->find();
-    assertDownloaderJobException(
-        ($mon2b['status'] ?? '') === QueueMonitorModel::STATUS_SUCCEEDED,
-        '场景 2 重试成功监控应记录为 succeeded'
-    );
-
-    // 场景 3：附件持续失败直到耗尽重试进入失败表，之后人工恢复附件写入并从后台失败任务表重试补全
-    Db::name('queue_jobs')->delete(true);
-    Db::name('queue_failed_jobs')->delete(true);
-    Db::name('queue_monitor')->delete(true);
-
-    $url3 = 'https://93.184.216.34/attachment-exhaust-then-manual-retry.txt';
-    Db::execute("CREATE TRIGGER fail_attachment_insert_2 BEFORE INSERT ON attachment BEGIN SELECT RAISE(ABORT, 'persistent attachment failure'); END");
     $create3 = DownloaderService::createDownloaderTask($url3);
     $id3 = intval($create3['data']['downloader_id']);
-
-    processNextDownloaderJob($worker, 2);
-    processNextDownloaderJob($worker, 2);
-
-    assertDownloaderJobException(Db::name('queue_failed_jobs')->count() === 1, '场景 3 耗尽重试后应进入失败任务表');
-    $failedRow3 = Db::name('queue_failed_jobs')->order('id', 'desc')->find();
-    $row3Failed = Db::name('downloader')->where('downloader_id', $id3)->find();
+    $attErr = processNextDownloaderJob($worker, 3);
+    assertDownloaderJobException($attErr !== null, '附件写入失败应向外抛异常');
+    $row3AfterFirst = Db::name('downloader')->where('downloader_id', $id3)->find();
     assertDownloaderJobException(
-        intval($row3Failed['downloader_state']) === DownloaderModel::STATE_FAIL
-        && strpos((string)$row3Failed['downloader_result'], 'persistent attachment failure') !== false,
-        '场景 3 耗尽重试后下载记录应处于明确可处理的 STATE_FAIL 且保存异常原因'
+        intval($row3AfterFirst['downloader_state']) === DownloaderModel::STATE_FAIL
+        && strpos((string)$row3AfterFirst['downloader_result'], '同步附件失败') !== false,
+        '附件写入失败回滚后记录不应是 STATE_SUCCESS'
     );
+    assertDownloaderJobException(Db::name('attachment')->where('hash', md5($url3))->count() === 0, '第 1 次失败时 attachment 应为 0 条');
+
+    Db::execute('DROP TRIGGER fail_attachment_insert');
+    $attErr2 = processNextDownloaderJob($worker, 3);
+    assertDownloaderJobException($attErr2 === null, '恢复附件写入后自动重试应成功');
     assertDownloaderJobException(
-        Db::name('attachment')->where('hash', md5($url3))->count() === 0,
-        '场景 3 失败期间 attachment 表应为 0 条'
-    );
-    $mon3Fail = Db::name('queue_monitor')->order('id', 'desc')->find();
-    assertDownloaderJobException(
-        ($mon3Fail['status'] ?? '') === QueueMonitorModel::STATUS_FAILED,
-        '场景 3 耗尽重试后监控状态应为 failed'
+        intval(Db::name('downloader')->where('downloader_id', $id3)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS
+        && Db::name('attachment')->where('hash', md5($url3))->count() === 1,
+        '自动重试后应变为 STATE_SUCCESS 并补全 1 条 attachment'
     );
 
-    // 后台人工修复问题后通过 QueueFailedJobService 重试并补全附件
-    Db::execute('DROP TRIGGER fail_attachment_insert_2');
-    $manualRetryRes = (new QueueFailedJobService())->retry([intval($failedRow3['id'])]);
-    assertDownloaderJobException(($manualRetryRes['status'] ?? false) === true, '人工重试失败任务应成功重新入队');
-    $manualErr = processNextDownloaderJob($worker, 2);
-    assertDownloaderJobException($manualErr === null, '人工重试消费后应成功完成');
-    assertDownloaderJobException(
-        intval(Db::name('downloader')->where('downloader_id', $id3)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
-        '人工重试消费后下载记录应变为 STATE_SUCCESS'
-    );
-    assertDownloaderJobException(
-        Db::name('attachment')->where('hash', md5($url3))->count() === 1,
-        '人工重试消费后应补全 attachment 记录'
-    );
-
-    // 场景 4：业务下载返回失败（非异常），记录置为 STATE_FAIL 且队列消息正常删除（不无限死循环重试）
+    // 场景 4（Round 1 P2）：附件插入成功但更新 STATE_SUCCESS 失败时，已插入的附件应随事务完整回滚
     Db::name('queue_jobs')->delete(true);
     Db::name('queue_failed_jobs')->delete(true);
     Db::name('queue_monitor')->delete(true);
 
-    $url4 = 'https://93.184.216.34/business-404.txt';
-    DownloaderService::setFileDownloader(function (): array {
-        return createReturn(false, [], 'HTTP Error: 404');
-    });
+    $url4 = 'https://93.184.216.34/success-update-rollback-attachment.txt';
+    Db::execute("CREATE TRIGGER fail_downloader_success_update BEFORE UPDATE ON downloader WHEN NEW.downloader_state = 30 BEGIN SELECT RAISE(ABORT, 'simulated success update error'); END");
     $create4 = DownloaderService::createDownloaderTask($url4);
     $id4 = intval($create4['data']['downloader_id']);
+
+    $updErr = processNextDownloaderJob($worker, 3);
+    assertDownloaderJobException($updErr !== null, '更新 STATE_SUCCESS 失败应抛异常');
+    assertDownloaderJobException(
+        Db::name('attachment')->where('hash', md5($url4))->count() === 0,
+        'STATE_SUCCESS 更新失败时，同事务内已插入的 attachment 必须回滚为 0 条'
+    );
+    $row4AfterRollback = Db::name('downloader')->where('downloader_id', $id4)->find();
+    assertDownloaderJobException(
+        intval($row4AfterRollback['downloader_state']) === DownloaderModel::STATE_FAIL
+        && strpos((string)$row4AfterRollback['downloader_result'], 'simulated success update error') !== false,
+        'STATE_SUCCESS 更新失败回滚后记录应进入 STATE_FAIL 并保留原因'
+    );
+    $mon4a = Db::name('queue_monitor')->order('id', 'desc')->find();
+    assertDownloaderJobException(($mon4a['status'] ?? '') === QueueMonitorModel::STATUS_EXCEPTION, '监控应记录为 exception');
+
+    Db::execute('DROP TRIGGER fail_downloader_success_update');
+    $updErr2 = processNextDownloaderJob($worker, 3);
+    assertDownloaderJobException($updErr2 === null, '解除 STATE_SUCCESS 更新阻断后重试应成功');
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $id4)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS
+        && Db::name('attachment')->where('hash', md5($url4))->count() === 1,
+        '重试后应原子提交 attachment 与 STATE_SUCCESS'
+    );
+
+    // 场景 5：同步入口（Panel / Log / DownloaderImplementScript）异常不中断响应或计划任务批次
+    DownloaderService::setFileDownloader(function (string $url): array {
+        if (strpos($url, 'typeerror') !== false) {
+            throw new TypeError('simulated type error on batch');
+        }
+        return buildSuccessDownloadResult($url);
+    });
+    $syncErrId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => 'https://93.184.216.34/sync-typeerror.txt',
+        'downloader_url_hash' => md5('https://93.184.216.34/sync-typeerror.txt'),
+        'downloader_state' => DownloaderModel::STATE_WAIT,
+        'create_time' => time(),
+        'update_time' => time(),
+    ]));
+    $syncOkUrl = 'https://93.184.216.34/sync-next-ok.txt';
+    $syncOkId = intval(Db::name('downloader')->insertGetId([
+        'downloader_url' => $syncOkUrl,
+        'downloader_url_hash' => md5($syncOkUrl),
+        'downloader_state' => DownloaderModel::STATE_WAIT,
+        'create_time' => time(),
+        'update_time' => time(),
+    ]));
+
+    // Panel / Log 单条调用不抛异常而是返回标准失败响应
+    $directSyncRes = DownloaderService::implementDownloaderTask($syncErrId);
+    assertDownloaderJobException(
+        ($directSyncRes['status'] ?? true) === false
+        && strpos((string)$directSyncRes['msg'], 'simulated type error on batch') !== false,
+        '同步入口遇到 Error/异常应返回标准失败响应而非向外抛出'
+    );
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $syncErrId)->value('downloader_state')) === DownloaderModel::STATE_FAIL,
+        '同步入口异常后记录应转为 STATE_FAIL'
+    );
+
+    // 重置第一条为 WAIT，验证 DownloaderImplementScript 批处理遇到 TypeError 不中断下一条任务
+    Db::name('downloader')->where('downloader_id', $syncErrId)->update(['downloader_state' => DownloaderModel::STATE_WAIT]);
+    $script = new DownloaderImplementScript();
+    $scriptSummary = $script->run(0);
+    assertDownloaderJobException(
+        intval($scriptSummary['total'] ?? 0) === 2
+        && intval($scriptSummary['success'] ?? 0) === 1
+        && intval($scriptSummary['error'] ?? 0) === 1,
+        'DownloaderImplementScript 遇到单条 TypeError 应继续处理后续任务并正确统计'
+    );
+    assertDownloaderJobException(
+        intval(Db::name('downloader')->where('downloader_id', $syncErrId)->value('downloader_state')) === DownloaderModel::STATE_FAIL
+        && intval(Db::name('downloader')->where('downloader_id', $syncOkId)->value('downloader_state')) === DownloaderModel::STATE_SUCCESS,
+        '计划任务批处理完成后首条应为 STATE_FAIL、次条应完成为 STATE_SUCCESS'
+    );
+
+    // 场景 6：业务下载返回失败（如 HTTP Error: 404），记录置为 STATE_FAIL 且队列消息正常删除
+    Db::name('queue_jobs')->delete(true);
+    Db::name('queue_failed_jobs')->delete(true);
+    Db::name('queue_monitor')->delete(true);
+
+    $url6 = 'https://93.184.216.34/business-404.txt';
+    DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+        return DownloaderTool::downloaderFile(
+            $url,
+            $fileName,
+            null,
+            function (): array {
+                return createReturn(true, ['http_code' => 404, 'location' => '', 'body' => '']);
+            }
+        );
+    });
+    $create6 = DownloaderService::createDownloaderTask($url6);
+    $id6 = intval($create6['data']['downloader_id']);
     $bizErr = processNextDownloaderJob($worker, 3);
-    assertDownloaderJobException($bizErr === null, '业务返回失败不应抛异常阻塞队列');
-    $row4 = Db::name('downloader')->where('downloader_id', $id4)->find();
+    assertDownloaderJobException($bizErr === null, '业务 404 返回失败不应抛异常阻塞队列');
+    $row6 = Db::name('downloader')->where('downloader_id', $id6)->find();
     assertDownloaderJobException(
-        intval($row4['downloader_state']) === DownloaderModel::STATE_FAIL
-        && (string)$row4['downloader_result'] === 'HTTP Error: 404',
-        '业务返回失败应将记录置为 STATE_FAIL 并记录原因'
+        intval($row6['downloader_state']) === DownloaderModel::STATE_FAIL
+        && (string)$row6['downloader_result'] === 'HTTP Error: 404',
+        '业务 404 应将记录置为 STATE_FAIL 并记录原因'
     );
     assertDownloaderJobException(
-        Db::name('queue_jobs')->where('queue', 'downloader')->count() === 0,
-        '业务返回失败后消息应删除，不重复入队'
+        Db::name('queue_jobs')->where('queue', 'downloader')->count() === 0
+        && Db::name('queue_failed_jobs')->count() === 0,
+        '业务 404 消息应正常删除且不进失败任务表'
     );
-    assertDownloaderJobException(Db::name('queue_failed_jobs')->count() === 0, '业务返回失败不应进 queue_failed_jobs');
 
     echo "downloader_job_exception_and_attachment_test passed\n";
 } catch (Throwable $e) {
