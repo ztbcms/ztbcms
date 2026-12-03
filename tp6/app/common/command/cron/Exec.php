@@ -22,8 +22,8 @@ class Exec extends Command
     protected function configure()
     {
         $this->setName('cron:exec')
-            ->addOption('id', null, Option::VALUE_REQUIRED, '计划任务ID')
-            ->addOption('class', null, Option::VALUE_REQUIRED, '计划任务类名')
+            ->addOption('id', null, Option::VALUE_REQUIRED | Option::VALUE_IS_ARRAY, '计划任务ID')
+            ->addOption('class', null, Option::VALUE_REQUIRED | Option::VALUE_IS_ARRAY, '计划任务类名')
             ->setDescription('执行指定计划任务');
     }
 
@@ -70,6 +70,27 @@ class Exec extends Command
     }
 
     /**
+     * 对默认 CLI 失败摘要中的文件系统路径进行脱敏
+     *
+     * @param string $text 原始文本
+     * @return string
+     */
+    private static function redactPaths(string $text): string
+    {
+        $patterns = [
+            '#file://[^\s"\'<>]+#i',
+            '#(?<![A-Za-z0-9_])[A-Za-z]:[\\\\/][^\s"\'<>|:*?]+#',
+            '#\\\\\\\\[^\s"\'<>\\\\/]+\\\\[^\s"\'<>]+#',
+            '#(?<![A-Za-z0-9_.:/])\.{1,2}[\\\\/][A-Za-z0-9._~@+\-\\\\/]+#',
+            '#(?<![A-Za-z0-9_.:/])/(?:[A-Za-z0-9._~@+-]+/)+[A-Za-z0-9._~@+-]*#',
+            '#(?<![A-Za-z0-9_.:/])/[A-Za-z0-9._~@+-]+\.[A-Za-z0-9._~@+-]+#',
+        ];
+
+        $redacted = preg_replace($patterns, '[path]', $text);
+        return is_string($redacted) ? $redacted : $text;
+    }
+
+    /**
      * 提取不泄露文件路径与调用栈的简短失败原因
      *
      * @param string $rawMsg 原始错误/日志文本
@@ -97,6 +118,8 @@ class Exec extends Command
             return '详见计划任务执行日志';
         }
 
+        $firstLine = self::redactPaths($firstLine);
+
         if (function_exists('mb_strlen') && function_exists('mb_substr')) {
             if (mb_strlen($firstLine, 'UTF-8') > 200) {
                 return mb_substr($firstLine, 0, 200, 'UTF-8') . '...';
@@ -113,8 +136,13 @@ class Exec extends Command
 
     protected function execute(Input $input, Output $output)
     {
-        $hasId = $input->hasOption('id');
-        $hasClass = $input->hasOption('class');
+        $idOption = $input->getOption('id');
+        $idValues = is_array($idOption) ? $idOption : ($input->hasOption('id') ? [$idOption] : []);
+        $classOption = $input->getOption('class');
+        $classValues = is_array($classOption) ? $classOption : ($input->hasOption('class') ? [$classOption] : []);
+
+        $hasId = count($idValues) > 0;
+        $hasClass = count($classValues) > 0;
 
         if (!$hasId && !$hasClass) {
             $output->error('参数异常: 请指定 id 或 class');
@@ -124,9 +152,17 @@ class Exec extends Command
             $output->error('参数异常: id 与 class 不能同时指定');
             return 1;
         }
+        if (count($idValues) > 1) {
+            $output->error('参数异常: id 不能重复指定');
+            return 1;
+        }
+        if (count($classValues) > 1) {
+            $output->error('参数异常: class 不能重复指定');
+            return 1;
+        }
 
         if ($hasId) {
-            $rawId = $input->getOption('id');
+            $rawId = $idValues[0];
             if (!is_string($rawId) || $rawId === '') {
                 $output->error('参数异常: id 不能为空');
                 return 1;
@@ -156,7 +192,7 @@ class Exec extends Command
             return 0;
         }
 
-        $rawClass = $input->getOption('class');
+        $rawClass = $classValues[0];
         if (!is_string($rawClass) || trim($rawClass) === '') {
             $output->error('参数异常: class 不能为空');
             return 1;
@@ -178,17 +214,21 @@ class Exec extends Command
         } catch (\Throwable $e) {
             $output->error('执行异常(' . $class . '): ' . self::formatBriefFailureReason($e->getMessage()));
             if ($output->isVerbose()) {
-                $output->writeln($e->getFile() . ' 第 ' . $e->getLine() . " 行.\n" . $e->getTraceAsString());
+                $output->writeln($e->getMessage() . "\n" . $e->getFile() . ' 第 ' . $e->getLine() . " 行.\n" . $e->getTraceAsString());
             }
             return 1;
         }
 
         if (CronModel::isFailureResult($rawResult)) {
-            $rawDetail = $rawResult === false
-                ? '任务返回失败'
-                : (is_array($rawResult) ? (string) json_encode($rawResult, JSON_INVALID_UTF8_SUBSTITUTE) : '');
+            $payload = $rawResult === false
+                ? ['status' => false, 'msg' => '任务返回失败']
+                : $rawResult;
+            $rawDetail = CronModel::encodeResultMessage($payload, true);
             $briefReason = self::formatBriefFailureReason($rawDetail);
             $output->error('执行失败(' . $class . '): ' . $briefReason);
+            if ($output->isVerbose() && $rawDetail !== '') {
+                $output->writeln($rawDetail);
+            }
             return 1;
         }
 

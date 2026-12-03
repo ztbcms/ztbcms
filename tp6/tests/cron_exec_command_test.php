@@ -349,6 +349,76 @@ class CronExecExplicitFailTask extends CronScript
     }
 }
 
+class CronExecOversizedFailTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        CronExecRecordHelper::record('oversized_fail', $cronId);
+        return self::createReturn(
+            false,
+            ['received_cron_id' => $cronId],
+            'oversized_fail_prefix_' . str_repeat('a', 70000)
+        );
+    }
+}
+
+class CronExecOversizedCodeFailTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        CronExecRecordHelper::record('oversized_code', $cronId);
+        return [
+            'status' => false,
+            'code' => str_repeat('C', 70000),
+            'msg' => 'code_overflow_msg',
+        ];
+    }
+}
+
+class CronExecDeepNestedFailTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        CronExecRecordHelper::record('deep_nested', $cronId);
+        $nested = ['leaf' => 'ok'];
+        for ($i = 0; $i < 520; $i++) {
+            $nested = ['next' => $nested];
+        }
+        return [
+            'status' => false,
+            'msg' => 'deep_nested_fail',
+            'data' => $nested,
+        ];
+    }
+}
+
+class CronExecOversizedThrowTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('oversized_throw', $cronId);
+        throw new RuntimeException('oversized_throw_' . str_repeat('e', 70000));
+    }
+}
+
+class CronExecPathThrowTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('path_throw', $cronId);
+        throw new RuntimeException('读取 /srv/private/probe.json 失败');
+    }
+}
+
+class CronExecPathFailTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        CronExecRecordHelper::record('path_fail', $cronId);
+        return self::createReturn(false, ['secret_file' => '/srv/private/probe.json'], '读取 /srv/private/probe.json 失败');
+    }
+}
+
 class CronExecIllegalTarget
 {
     public function __construct()
@@ -393,15 +463,15 @@ PHP,
         next_time INTEGER NOT NULL DEFAULT 0,
         data TEXT
     )');
-    // 以 CHECK (cron_id BETWEEN 0 AND 4294967295) 模拟 MySQL INT(10) UNSIGNED 严格边界约束
+    // 严格模拟 MySQL INT(10) UNSIGNED 与 TEXT (65,535 字节) 约束
     $pdo->exec('CREATE TABLE cron_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        cron_id INTEGER NOT NULL DEFAULT 0 CHECK (cron_id >= 0 AND cron_id <= 4294967295),
+        cron_id INTEGER NOT NULL DEFAULT 0 CHECK (typeof(cron_id) = \'integer\' AND cron_id >= 0 AND cron_id <= 4294967295),
         start_time INTEGER NOT NULL DEFAULT 0,
         end_time INTEGER NOT NULL DEFAULT 0,
         result INTEGER NOT NULL DEFAULT 0,
         use_time INTEGER NOT NULL DEFAULT 0,
-        result_msg TEXT
+        result_msg TEXT CHECK (result_msg IS NULL OR length(CAST(result_msg AS BLOB)) <= 65535)
     )');
 
     $now = time();
@@ -414,6 +484,12 @@ PHP,
     $insertCron->execute([47, 'null返回ID任务', 'hour', '0-0-10', 'CronExecReturnNullTask', $now, $now + 3600, '']);
     $insertCron->execute([48, '统计数组ID任务', 'hour', '0-0-10', 'CronExecStatsArrayTask', $now, $now + 3600, '']);
     $insertCron->execute([49, '空异常消息ID任务', 'hour', '0-0-10', 'CronExecEmptyExceptionTask', $now, $now + 3600, '']);
+    $insertCron->execute([50, '超长失败日志任务', 'hour', '0-0-10', 'CronExecOversizedFailTask', $now, $now + 3600, '']);
+    $insertCron->execute([51, '超长code失败任务', 'hour', '0-0-10', 'CronExecOversizedCodeFailTask', $now, $now + 3600, '']);
+    $insertCron->execute([52, '超深嵌套失败任务', 'hour', '0-0-10', 'CronExecDeepNestedFailTask', $now, $now + 3600, '']);
+    $insertCron->execute([53, '超长异常堆栈任务', 'hour', '0-0-10', 'CronExecOversizedThrowTask', $now, $now + 3600, '']);
+    $insertCron->execute([54, '含路径异常任务', 'hour', '0-0-10', 'CronExecPathThrowTask', $now, $now + 3600, '']);
+    $insertCron->execute([55, '含路径失败任务', 'hour', '0-0-10', 'CronExecPathFailTask', $now, $now + 3600, '']);
     $insertCron->execute([2147483648, '超越有符号INT32任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
     $insertCron->execute([4294967295, '最大UNSIGNED INT任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
     $insertCron->execute([9223372036854775807, '浮点溢出饱和陷阱任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
@@ -486,7 +562,68 @@ PHP,
         '按 ID=46 返回裸 false 应写入 RESULT_FAIL 日志'
     );
 
-    // 5. 向后兼容：--id=47 (null) 与 --id=48 (无 status 统计数组) 仍退出 0 并记成功
+    // 5. 超长结果、超长 code、超深嵌套、超长异常堆栈在 TEXT(65535) 约束下仍准确写日志并返回退出码 1
+    @unlink($recordFile);
+    $resId50 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '50']);
+    assertCronExecCmd($resId50['exit_code'] === 1, 'cron:exec --id 50 超长失败日志不得返回 255，应返回 1');
+    $logs50 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 50')->fetchAll(PDO::FETCH_ASSOC);
+    $msg50 = (string) ($logs50[0]['result_msg'] ?? '');
+    $dec50 = json_decode($msg50, true);
+    assertCronExecCmd(
+        count($logs50) === 1
+        && (int) $logs50[0]['result'] === CronLogModel::RESULT_FAIL
+        && strlen($msg50) <= 65535
+        && is_array($dec50)
+        && ($dec50['status'] ?? true) === false
+        && ($dec50['truncated'] ?? false) === true
+        && strpos((string) ($dec50['msg'] ?? ''), 'oversized_fail_prefix_') === 0,
+        'cron_id=50 超长失败结构应写入 <=65535 字节的有效失败 JSON 且保留前缀原因'
+    );
+
+    @unlink($recordFile);
+    $resId51 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '51']);
+    assertCronExecCmd($resId51['exit_code'] === 1, 'cron:exec --id 51 超长 code 应返回退出码 1');
+    $logs51 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 51')->fetchAll(PDO::FETCH_ASSOC);
+    $msg51 = (string) ($logs51[0]['result_msg'] ?? '');
+    $dec51 = json_decode($msg51, true);
+    assertCronExecCmd(
+        count($logs51) === 1
+        && (int) $logs51[0]['result'] === CronLogModel::RESULT_FAIL
+        && strlen($msg51) <= 65535
+        && is_array($dec51)
+        && ($dec51['status'] ?? true) === false
+        && ($dec51['msg'] ?? '') === 'code_overflow_msg',
+        'cron_id=51 超长 code 应保留完整失败原因且不超过 TEXT 上限'
+    );
+
+    @unlink($recordFile);
+    $resId52 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '52']);
+    assertCronExecCmd($resId52['exit_code'] === 1, 'cron:exec --id 52 超深嵌套失败应返回退出码 1');
+    $logs52 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 52')->fetchAll(PDO::FETCH_ASSOC);
+    $msg52 = (string) ($logs52[0]['result_msg'] ?? '');
+    $dec52 = json_decode($msg52, true);
+    assertCronExecCmd(
+        count($logs52) === 1
+        && (int) $logs52[0]['result'] === CronLogModel::RESULT_FAIL
+        && strlen($msg52) <= 65535
+        && is_array($dec52)
+        && ($dec52['status'] ?? true) === false
+        && ($dec52['msg'] ?? '') === 'deep_nested_fail',
+        'cron_id=52 超深嵌套应落盘为可默认 json_decode 解析的有效失败 JSON'
+    );
+
+    @unlink($recordFile);
+    $resId53 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '53']);
+    assertCronExecCmd($resId53['exit_code'] === 1, 'cron:exec --id 53 超长异常堆栈应返回退出码 1');
+    $logs53 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 53')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronExecCmd(
+        count($logs53) === 1
+        && (int) $logs53[0]['result'] === CronLogModel::RESULT_FAIL
+        && strlen((string) $logs53[0]['result_msg']) <= 65535,
+        'cron_id=53 超长异常日志应截断至 <=65535 字节并成功落库'
+    );
+
+    // 6. 向后兼容：--id=47 (null) 与 --id=48 (无 status 统计数组) 仍退出 0 并记成功
     foreach ([47 => 'return_null', 48 => 'stats'] as $compatId => $tag) {
         @unlink($recordFile);
         $resCompat = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', (string) $compatId]);
@@ -501,7 +638,7 @@ PHP,
         );
     }
 
-    // 6. 按 --id=43 / 49 执行抛异常任务：默认输出脱敏，-v 输出堆栈，cron_log 完整保留堆栈
+    // 7. 脱敏输出与 -v 详细输出：默认输出不泄露文件路径和堆栈，-v 与 cron_log 保留完整信息
     @unlink($recordFile);
     $resIdFail = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '43']);
     $outIdFail = $resIdFail['stdout'] . $resIdFail['stderr'];
@@ -541,16 +678,63 @@ PHP,
     );
 
     @unlink($recordFile);
-    $resIdFailVerbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '43', '-v']);
-    $outIdFailVerbose = $resIdFailVerbose['stdout'] . $resIdFailVerbose['stderr'];
+    $resId54 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '54']);
+    $outId54 = $resId54['stdout'] . $resId54['stderr'];
     assertCronExecCmd(
-        $resIdFailVerbose['exit_code'] !== 0
-        && strpos($outIdFailVerbose, '#0') !== false
-        && strpos($outIdFailVerbose, 'ExecTestTasks.php') !== false,
-        'cron:exec --id 43 -v 详细输出模式应展示完整堆栈'
+        $resId54['exit_code'] === 1
+        && strpos($outId54, 'cron_id=54') !== false
+        && strpos($outId54, '读取 [path] 失败') !== false
+        && strpos($outId54, '/srv/private/probe.json') === false
+        && strpos($outId54, '#0') === false
+        && strpos($outId54, 'ExecTestTasks.php') === false,
+        'cron:exec --id 54 默认输出应对首行文件路径脱敏: ' . json_encode($resId54, JSON_UNESCAPED_UNICODE)
+    );
+    $logs54 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 54')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronExecCmd(
+        count($logs54) === 1
+        && strpos((string) $logs54[0]['result_msg'], '/srv/private/probe.json') !== false
+        && strpos((string) $logs54[0]['result_msg'], '#0') !== false,
+        'cron_id=54 数据库日志应原样保留路径与堆栈'
+    );
+    $resId54Verbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '54', '-v']);
+    $outId54Verbose = $resId54Verbose['stdout'] . $resId54Verbose['stderr'];
+    assertCronExecCmd(
+        $resId54Verbose['exit_code'] === 1
+        && strpos($outId54Verbose, '/srv/private/probe.json') !== false
+        && strpos($outId54Verbose, '#0') !== false,
+        'cron:exec --id 54 -v 应输出完整异常信息、路径与堆栈'
     );
 
-    // 7. 无符号 INT 边界 ID：2147483648 与 4294967295 可正常执行并落库 cron_log
+    @unlink($recordFile);
+    $resId55 = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '55']);
+    $outId55 = $resId55['stdout'] . $resId55['stderr'];
+    assertCronExecCmd(
+        $resId55['exit_code'] === 1
+        && strpos($outId55, 'cron_id=55') !== false
+        && strpos($outId55, '读取 [path] 失败') !== false
+        && strpos($outId55, '/srv/private/probe.json') === false,
+        'cron:exec --id 55 默认输出应对显式失败消息中的路径脱敏: ' . json_encode($resId55, JSON_UNESCAPED_UNICODE)
+    );
+    $logs55 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 55')->fetchAll(PDO::FETCH_ASSOC);
+    $dec55 = json_decode((string) ($logs55[0]['result_msg'] ?? ''), true);
+    assertCronExecCmd(
+        count($logs55) === 1
+        && is_array($dec55)
+        && ($dec55['msg'] ?? '') === '读取 /srv/private/probe.json 失败',
+        'cron_id=55 数据库日志应原样保留显式失败完整信息'
+    );
+    $resId55Verbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '55', '-v']);
+    $outId55Verbose = $resId55Verbose['stdout'] . $resId55Verbose['stderr'];
+    $hasRawPath55 = strpos($outId55Verbose, '/srv/private/probe.json') !== false
+        || strpos($outId55Verbose, '\\/srv\\/private\\/probe.json') !== false;
+    assertCronExecCmd(
+        $resId55Verbose['exit_code'] === 1
+        && $hasRawPath55
+        && strpos($outId55Verbose, 'secret_file') !== false,
+        'cron:exec --id 55 -v 应输出完整失败结构与路径: ' . json_encode($resId55Verbose, JSON_UNESCAPED_UNICODE)
+    );
+
+    // 8. 无符号 INT 边界 ID：2147483648 与 4294967295 可正常执行并落库 cron_log
     foreach ([2147483648, 4294967295] as $boundaryId) {
         @unlink($recordFile);
         $resBoundary = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', (string) $boundaryId]);
@@ -572,7 +756,7 @@ PHP,
         );
     }
 
-    // 8. 按 --id=44 执行库内非法类任务：不得实例化目标类、记录 FAIL 日志、退出码非零
+    // 9. 按 --id=44 执行库内非法类任务：不得实例化目标类、记录 FAIL 日志、退出码非零
     @unlink($recordFile);
     $resIdIllegal = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '44']);
     assertCronExecCmd(
@@ -585,7 +769,7 @@ PHP,
         '按 ID=44 非法类应写入 FAIL 日志'
     );
 
-    // 9. 非法参数、空选项、互斥绕过、越界溢出 ID（含浮点饱和输入）均不得执行任何脚本或写入日志
+    // 10. 非法参数、空选项、重复选项、互斥绕过、越界溢出 ID 均不得执行任何脚本或写入日志
     $logCountBeforeInvalid = (int) $pdo->query('SELECT COUNT(*) FROM cron_log')->fetchColumn();
     $invalidInvocations = [
         [],
@@ -597,6 +781,13 @@ PHP,
         ['--class='],
         ['--id', ''],
         ['--class', ''],
+        ['--id=', '--id=42'],
+        ['--id=42', '--id='],
+        ['--id', '42', '--id', '42'],
+        ['--id', '42', '--id', '43'],
+        ['--class=', '--class=CronExecSuccessTask'],
+        ['--class=CronExecSuccessTask', '--class='],
+        ['--class', 'CronExecSuccessTask', '--class', 'CronExecStatsArrayTask'],
         ['--id', '42abc'],
         ['--id', "42\n"],
         ['--id', '99999'],
@@ -615,14 +806,14 @@ PHP,
         $badRes = runIsolatedCommand(array_merge([PHP_BINARY, $thinkEntry, 'cron:exec'], $badArgs));
         assertCronExecCmd(
             $badRes['exit_code'] !== 0 && !is_file($recordFile),
-            '非法/越界/空选项调用 ' . json_encode($badArgs) . ' 必须返回非零退出码且不得执行任何脚本，实际: '
+            '非法/越界/重复/空选项调用 ' . json_encode($badArgs) . ' 必须返回非零退出码且不得执行任何脚本，实际: '
             . json_encode($badRes, JSON_UNESCAPED_UNICODE)
         );
     }
     $logCountAfterInvalid = (int) $pdo->query('SELECT COUNT(*) FROM cron_log')->fetchColumn();
     assertCronExecCmd($logCountAfterInvalid === $logCountBeforeInvalid, '非法参数调用不得写入任何 cron_log');
 
-    // 10. 保留按 --class 执行用法：成功、null、统计数组返回 0（不写 cron_log），失败/异常/非法类返回非零退出码
+    // 11. 保留按 --class 执行用法：默认脱敏、-v 完整输出、成功与兼容返回值返回 0（不写 cron_log）
     @unlink($recordFile);
     $resClassOk = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecSuccessTask']);
     assertCronExecCmd(
@@ -639,6 +830,45 @@ PHP,
         $resClassCompat = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', $compatClass]);
         assertCronExecCmd($resClassCompat['exit_code'] === 0, '按 --class 执行 ' . $compatClass . ' 应保持退出码 0');
     }
+
+    $resClassPathFail = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecPathFailTask']);
+    $outClassPathFail = $resClassPathFail['stdout'] . $resClassPathFail['stderr'];
+    assertCronExecCmd(
+        $resClassPathFail['exit_code'] === 1
+        && strpos($outClassPathFail, '读取 [path] 失败') !== false
+        && strpos($outClassPathFail, '/srv/private/probe.json') === false,
+        '按 --class 执行 CronExecPathFailTask 默认输出应对路径脱敏'
+    );
+
+    $resClassPathFailVerbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecPathFailTask', '-v']);
+    $outClassPathFailVerbose = $resClassPathFailVerbose['stdout'] . $resClassPathFailVerbose['stderr'];
+    $hasClassRawPath = strpos($outClassPathFailVerbose, '/srv/private/probe.json') !== false
+        || strpos($outClassPathFailVerbose, '\\/srv\\/private\\/probe.json') !== false;
+    assertCronExecCmd(
+        $resClassPathFailVerbose['exit_code'] === 1
+        && $hasClassRawPath
+        && strpos($outClassPathFailVerbose, 'secret_file') !== false,
+        '按 --class 执行 CronExecPathFailTask -v 应展示完整失败详情与路径: ' . json_encode($resClassPathFailVerbose, JSON_UNESCAPED_UNICODE)
+    );
+
+    $resClassPathThrow = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecPathThrowTask']);
+    $outClassPathThrow = $resClassPathThrow['stdout'] . $resClassPathThrow['stderr'];
+    assertCronExecCmd(
+        $resClassPathThrow['exit_code'] === 1
+        && strpos($outClassPathThrow, '读取 [path] 失败') !== false
+        && strpos($outClassPathThrow, '/srv/private/probe.json') === false
+        && strpos($outClassPathThrow, '#0') === false,
+        '按 --class 执行 CronExecPathThrowTask 默认输出应对路径与堆栈脱敏'
+    );
+
+    $resClassPathThrowVerbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecPathThrowTask', '-v']);
+    $outClassPathThrowVerbose = $resClassPathThrowVerbose['stdout'] . $resClassPathThrowVerbose['stderr'];
+    assertCronExecCmd(
+        $resClassPathThrowVerbose['exit_code'] === 1
+        && strpos($outClassPathThrowVerbose, '/srv/private/probe.json') !== false
+        && strpos($outClassPathThrowVerbose, '#0') !== false,
+        '按 --class 执行 CronExecPathThrowTask -v 应展示完整异常消息、路径与堆栈'
+    );
 
     foreach ([
         ['--class', 'CronExecExplicitFailTask'],

@@ -17,6 +17,7 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+    const MAX_RESULT_MSG_BYTES = 65535;
 
     /**
      * 判断计划任务脚本返回值是否明确表示执行失败
@@ -36,35 +37,167 @@ class CronModel extends Model
     }
 
     /**
-     * 序列化任务执行结果消息（保留四字节 ASCII 转义并避免不可解析 JSON）
+     * 按最大字节数安全截断 UTF-8 字符串，避免保留不完整的多字节尾巴
+     *
+     * @param string $text     原始字符串
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function truncateUtf8Bytes(string $text, int $maxBytes): string
+    {
+        if ($maxBytes <= 0) {
+            return '';
+        }
+        if (strlen($text) <= $maxBytes) {
+            return $text;
+        }
+
+        $cut = substr($text, 0, $maxBytes);
+        $len = strlen($cut);
+        $contCount = 0;
+        while ($contCount < 3 && $len > $contCount && (ord($cut[$len - 1 - $contCount]) & 0xC0) === 0x80) {
+            $contCount++;
+        }
+        if ($len === $contCount) {
+            return substr($cut, 0, $len - $contCount);
+        }
+
+        $leadPos = $len - 1 - $contCount;
+        $lead = ord($cut[$leadPos]);
+        if ($lead < 0x80) {
+            $expectedLen = 1;
+        } elseif (($lead & 0xE0) === 0xC0) {
+            $expectedLen = 2;
+        } elseif (($lead & 0xF0) === 0xE0) {
+            $expectedLen = 3;
+        } elseif (($lead & 0xF8) === 0xF0) {
+            $expectedLen = 4;
+        } else {
+            return substr($cut, 0, $leadPos);
+        }
+
+        if ($len - $leadPos < $expectedLen) {
+            return substr($cut, 0, $leadPos);
+        }
+
+        return $cut;
+    }
+
+    /**
+     * 将字符串截断至 JSON 编码后不超过指定字节预算
+     *
+     * @param string $text            原始文本
+     * @param int    $maxEncodedBytes json_encode($result) 允许的最大字节数
+     * @param string $suffix          截断后缀
+     * @return string
+     */
+    private static function fitStringToJsonBytes(string $text, int $maxEncodedBytes, string $suffix = '...'): string
+    {
+        $encodedFull = json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (is_string($encodedFull) && strlen($encodedFull) <= $maxEncodedBytes) {
+            return $text;
+        }
+        if ($maxEncodedBytes < 2) {
+            return '';
+        }
+
+        $suffixJson = json_encode($suffix, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (!is_string($suffixJson) || strlen($suffixJson) > $maxEncodedBytes) {
+            $suffix = '';
+        }
+
+        $sanitized = is_string($encodedFull) ? json_decode($encodedFull, true) : '';
+        if (!is_string($sanitized)) {
+            return '';
+        }
+
+        $low = 0;
+        $high = strlen($sanitized);
+        $best = '';
+        while ($low <= $high) {
+            $mid = intdiv($low + $high, 2);
+            $candidate = self::truncateUtf8Bytes($sanitized, $mid) . $suffix;
+            $candidateJson = json_encode($candidate, JSON_INVALID_UTF8_SUBSTITUTE);
+            if (is_string($candidateJson) && strlen($candidateJson) <= $maxEncodedBytes) {
+                $best = $candidate;
+                $low = $mid + 1;
+            } else {
+                $high = $mid - 1;
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * 截断纯文本或异常消息至指定字节上限
+     *
+     * @param string $text     原始文本
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function truncatePlainMessage(string $text, int $maxBytes = self::MAX_RESULT_MSG_BYTES): string
+    {
+        if (strlen($text) <= $maxBytes) {
+            return $text;
+        }
+        if ($maxBytes <= 3) {
+            return self::truncateUtf8Bytes($text, $maxBytes);
+        }
+
+        return self::truncateUtf8Bytes($text, $maxBytes - 3) . '...';
+    }
+
+    /**
+     * 序列化任务执行结果消息（保留四字节 ASCII 转义并严格控制在 65,535 字节内）
      *
      * @param mixed $payload   序列化数据
      * @param bool  $isFailure 是否失败
      * @return string
      */
-    private static function encodeResultMessage($payload, bool $isFailure): string
+    public static function encodeResultMessage($payload, bool $isFailure): string
     {
         if (is_string($payload)) {
-            return $payload;
+            return self::truncatePlainMessage($payload, self::MAX_RESULT_MSG_BYTES);
         }
 
         $encoded = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
-        if ($encoded !== false) {
+        if (is_string($encoded) && strlen($encoded) <= self::MAX_RESULT_MSG_BYTES) {
             return $encoded;
         }
 
-        $fallback = [
+        $base = [
             'status' => !$isFailure,
-            'msg' => (is_array($payload) && isset($payload['msg']) && is_scalar($payload['msg']))
-                ? (string) $payload['msg']
-                : ($isFailure ? '任务执行失败（返回值序列化失败）' : '执行完成（返回值序列化失败）'),
+            'truncated' => true,
         ];
         if (is_array($payload) && array_key_exists('code', $payload) && is_scalar($payload['code'])) {
-            $fallback['code'] = $payload['code'];
+            $rawCode = $payload['code'];
+            if (is_int($rawCode) || is_bool($rawCode) || (is_float($rawCode) && is_finite($rawCode))) {
+                $base['code'] = $rawCode;
+            } elseif (is_string($rawCode)) {
+                $base['code'] = self::fitStringToJsonBytes($rawCode, 256);
+            }
         }
 
-        $fallbackJson = json_encode($fallback, JSON_INVALID_UTF8_SUBSTITUTE);
-        return is_string($fallbackJson) ? $fallbackJson : ($isFailure ? '{"status":false}' : '{"status":true}');
+        $rawMsg = (is_array($payload) && isset($payload['msg']) && is_scalar($payload['msg']))
+            ? (string) $payload['msg']
+            : ($encoded === false
+                ? ($isFailure ? '任务执行失败（返回值序列化失败）' : '执行完成（返回值序列化失败）')
+                : ($isFailure ? '任务执行失败（返回值超长已截断）' : '执行完成（返回值超长已截断）'));
+
+        $skeleton = $base;
+        $skeleton['msg'] = '';
+        $skeletonJson = json_encode($skeleton, JSON_INVALID_UTF8_SUBSTITUTE);
+        $overhead = is_string($skeletonJson) ? (strlen($skeletonJson) - 2) : 64;
+        $msgBudget = max(2, self::MAX_RESULT_MSG_BYTES - $overhead);
+
+        $base['msg'] = self::fitStringToJsonBytes($rawMsg, $msgBudget);
+        $compactJson = json_encode($base, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (is_string($compactJson) && strlen($compactJson) <= self::MAX_RESULT_MSG_BYTES) {
+            return $compactJson;
+        }
+
+        return $isFailure ? '{"status":false,"truncated":true}' : '{"status":true,"truncated":true}';
     }
 
     /**
@@ -110,7 +243,7 @@ class CronModel extends Model
             $errorStr .= $exception->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
+            $result_msg = self::truncatePlainMessage($errorStr);
         } catch (\Error $error) {
             // 错误
             $this->errorCount++;
@@ -118,7 +251,7 @@ class CronModel extends Model
             $errorStr .= $error->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
+            $result_msg = self::truncatePlainMessage($errorStr);
         } finally {
             $end_time = intval(microtime(true) * 1000);
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;
