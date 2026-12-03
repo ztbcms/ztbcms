@@ -21,6 +21,7 @@ class CronService extends BaseService
     const STATUS_DISABLED = 'disabled';
     const STATUS_INVALID_SECRET = 'invalid_secret';
     const STATUS_LOCKED = 'locked';
+    const STATUS_LOCK_ERROR = 'lock_error';
     const STATUS_FINISHED = 'finished';
 
     /**
@@ -50,9 +51,14 @@ class CronService extends BaseService
 
         // 可选密钥检测（Web 入口启用）
         if (!empty($options['check_secret'])) {
-            $expectedSecret = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
-            $providedSecret = (string) ($options['secret_key'] ?? '');
-            if (!hash_equals($expectedSecret, $providedSecret)) {
+            $expectedSecretRaw = $cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '';
+            $providedSecretRaw = $options['secret_key'] ?? '';
+            if (
+                !is_string($expectedSecretRaw)
+                || !is_string($providedSecretRaw)
+                || self::isBlankSecretKey($expectedSecretRaw)
+                || !hash_equals($expectedSecretRaw, $providedSecretRaw)
+            ) {
                 return self::createReturn(false, [
                     'reason' => self::STATUS_INVALID_SECRET,
                     'used_time' => 0,
@@ -64,23 +70,53 @@ class CronService extends BaseService
         }
 
         // 使用 flock 非阻塞排他锁，避免进程异常退出后残留锁文件导致永久停摆
-        $lockfile = runtime_path() . 'cron.lock';
+        $lockfile = self::getLockFilePath();
         $lockDir = dirname($lockfile);
-        if (!is_dir($lockDir)) {
-            mkdir($lockDir, 0777, true);
-        }
-        $lockHandle = fopen($lockfile, 'c+');
-        if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
-            if (is_resource($lockHandle)) {
-                fclose($lockHandle);
-            }
+        if (!is_dir($lockDir) && !@mkdir($lockDir, 0777, true) && !is_dir($lockDir)) {
+            Log::error('Cron lock directory unavailable: ' . $lockDir);
             return self::createReturn(false, [
-                'reason' => self::STATUS_LOCKED,
+                'reason' => self::STATUS_LOCK_ERROR,
                 'used_time' => 0,
                 'elapsed_time' => 0,
                 'total_amount' => 0,
                 'error_amount' => 0,
-            ], 'Cron is Locked');
+            ], 'Cron lock file unavailable');
+        }
+        $lockHandle = @fopen($lockfile, 'c+');
+        if ($lockHandle === false && is_file($lockfile)) {
+            // 跨系统账号（如 CLI 先以 0644 创建锁文件，Web 进程无写权限）时，只读句柄在 Linux 下仍可执行 flock 排他锁
+            $lockHandle = @fopen($lockfile, 'rb');
+        }
+        if (!is_resource($lockHandle)) {
+            Log::error('Cron lock file unavailable: ' . $lockfile);
+            return self::createReturn(false, [
+                'reason' => self::STATUS_LOCK_ERROR,
+                'used_time' => 0,
+                'elapsed_time' => 0,
+                'total_amount' => 0,
+                'error_amount' => 0,
+            ], 'Cron lock file unavailable');
+        }
+        $wouldBlock = 0;
+        if (!flock($lockHandle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+            fclose($lockHandle);
+            if ((int) $wouldBlock === 1) {
+                return self::createReturn(false, [
+                    'reason' => self::STATUS_LOCKED,
+                    'used_time' => 0,
+                    'elapsed_time' => 0,
+                    'total_amount' => 0,
+                    'error_amount' => 0,
+                ], 'Cron is Locked');
+            }
+            Log::error('Cron lock acquire failed (would_block=' . $wouldBlock . '): ' . $lockfile);
+            return self::createReturn(false, [
+                'reason' => self::STATUS_LOCK_ERROR,
+                'used_time' => 0,
+                'elapsed_time' => 0,
+                'total_amount' => 0,
+                'error_amount' => 0,
+            ], 'Cron lock file unavailable');
         }
 
         $progressCallback = isset($options['on_progress']) && is_callable($options['on_progress'])
@@ -170,6 +206,16 @@ class CronService extends BaseService
     }
 
     /**
+     * 获取计划任务调度锁文件路径（Web 多应用与 CLI 入口共享根 runtime 目录下同一把锁）
+     *
+     * @return string
+     */
+    public static function getLockFilePath(): string
+    {
+        return root_path('runtime') . 'cron.lock';
+    }
+
+    /**
      * 获取下一条待执行的已开启计划任务
      *
      * @param array    $excludeCronIds 本轮已处理过的任务 ID 列表，防止遗漏小 ID 任务或更新失败时死循环
@@ -187,6 +233,29 @@ class CronService extends BaseService
         }
         $cron = $query->order(['next_time' => 'ASC', 'cron_id' => 'ASC'])->find();
         return $cron instanceof CronModel ? $cron : null;
+    }
+
+    /**
+     * 去除调度密钥首尾的 ASCII 及 Unicode 空白/控制字符
+     *
+     * @param string $secret 原始密钥
+     * @return string
+     */
+    public static function trimSecretKey(string $secret): string
+    {
+        $trimmed = preg_replace('/^[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+|[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+$/u', '', $secret);
+        return is_string($trimmed) ? $trimmed : trim($secret);
+    }
+
+    /**
+     * 判断调度密钥是否为空或仅包含空白字符
+     *
+     * @param string $secret 密钥字符串
+     * @return bool
+     */
+    public static function isBlankSecretKey(string $secret): bool
+    {
+        return self::trimSecretKey($secret) === '';
     }
 
     /**
