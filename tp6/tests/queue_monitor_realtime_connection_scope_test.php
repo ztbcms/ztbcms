@@ -3,6 +3,8 @@
 namespace tests\queue_monitor_realtime_connection_scope_test;
 
 use ErrorException;
+use Phinx\Db\Adapter\SQLiteAdapter;
+use Phinx\Db\Adapter\TablePrefixAdapter;
 use Psr\Log\NullLogger;
 use RuntimeException;
 use Throwable;
@@ -605,6 +607,55 @@ try {
     );
     $migrationFile = dirname(__DIR__) . '/database/migrations/20261203010000_widen_queue_monitor_connection_to_text.php';
     assertRealtimeScope(is_file($migrationFile), '扩展 queue_monitor.connection 的迁移文件应存在');
+
+    // 7. 迁移 down() 超长连接名回滚守卫测试（带表前缀 cms_queue_monitor）
+    require_once $migrationFile;
+    $sqliteMigrationAdapter = new TablePrefixAdapter(new SQLiteAdapter([
+        'adapter' => 'sqlite',
+        'memory' => true,
+        'table_prefix' => 'cms_',
+    ]));
+    $sqliteMigrationAdapter->connect();
+    $sqliteMigrationAdapter->execute(
+        'CREATE TABLE cms_queue_monitor (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            connection TEXT NOT NULL DEFAULT ""
+        )'
+    );
+    $migration = new \WidenQueueMonitorConnectionToText('test', 20261203010000);
+    $migration->setAdapter($sqliteMigrationAdapter);
+
+    // 7a. 表中仅包含 <= 64 字符的连接名时，down() 允许回滚
+    $sqliteMigrationAdapter->execute("INSERT INTO cms_queue_monitor (connection) VALUES ('" . str_repeat('s', 64) . "')");
+    $migration->down();
+    $colAfterDown = null;
+    foreach ($sqliteMigrationAdapter->getColumns('queue_monitor') as $col) {
+        if ($col->getName() === 'connection') {
+            $colAfterDown = $col;
+            break;
+        }
+    }
+    assertRealtimeScope(
+        $colAfterDown !== null && $colAfterDown->getType() === 'string',
+        '全部连接名长度 <= 64 时 down() 应成功将 connection 回滚为 string 类型'
+    );
+
+    // 7b. 正向 up() 并写入 65 字符长连接名后，down() 必须拒绝有损回滚且保留原值不被截断
+    $migration->up();
+    $overLongConn = str_repeat('x', 65);
+    $sqliteMigrationAdapter->execute("INSERT INTO cms_queue_monitor (connection) VALUES ('{$overLongConn}')");
+    $downBlocked = false;
+    try {
+        $migration->down();
+    } catch (RuntimeException $e) {
+        $downBlocked = strpos($e->getMessage(), '拒绝有损回滚') !== false;
+    }
+    assertRealtimeScope($downBlocked, '存在长度 > 64 字符的 connection 记录时 down() 必须抛出 RuntimeException 拒绝有损回滚');
+    $keptRow = $sqliteMigrationAdapter->fetchRow("SELECT connection FROM cms_queue_monitor WHERE LENGTH(connection) > 64 LIMIT 1");
+    assertRealtimeScope(
+        is_array($keptRow) && (string)($keptRow['connection'] ?? '') === $overLongConn,
+        '被拒绝回滚后超长连接名记录应完整保留不被截断'
+    );
 
     echo "queue_monitor_realtime_connection_scope_test passed\n";
 } catch (Throwable $e) {

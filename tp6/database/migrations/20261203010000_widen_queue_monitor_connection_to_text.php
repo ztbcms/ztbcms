@@ -1,5 +1,7 @@
 <?php
 
+use Phinx\Db\Adapter\AdapterWrapper;
+use Phinx\Db\Adapter\TablePrefixAdapter;
 use app\common\service\queue\QueueMonitorService;
 use think\migration\Migrator;
 
@@ -41,14 +43,41 @@ class WidenQueueMonitorConnectionToText extends Migrator
             return;
         }
         $table = $this->table($tableName);
-        if ($table->hasColumn('connection')) {
-            $table->changeColumn('connection', 'string', [
-                'limit' => 64,
-                'default' => '',
-                'null' => false,
-                'comment' => '队列连接名',
-            ]);
-            $table->update();
+        if (!$table->hasColumn('connection')) {
+            return;
         }
+
+        $adapter = $this->getAdapter();
+        if ($adapter === null) {
+            throw new \RuntimeException('未初始化数据库迁移适配器，无法回滚 queue_monitor.connection');
+        }
+        $physicalTableName = $tableName;
+        $innerAdapter = $adapter;
+        while ($innerAdapter instanceof AdapterWrapper) {
+            if ($innerAdapter instanceof TablePrefixAdapter) {
+                $physicalTableName = $innerAdapter->getAdapterTableName($tableName);
+            }
+            $innerAdapter = $innerAdapter->getAdapter();
+        }
+        $quotedTable = $adapter->quoteTableName($physicalTableName);
+        $quotedColumn = $adapter->quoteColumnName('connection');
+        $adapterType = strtolower((string)$innerAdapter->getAdapterType());
+        $lengthExpr = $adapterType === 'sqlite'
+            ? "LENGTH({$quotedColumn})"
+            : "CHAR_LENGTH({$quotedColumn})";
+        $row = $this->fetchRow("SELECT COUNT(*) AS cnt FROM {$quotedTable} WHERE {$lengthExpr} > 64");
+        if (intval($row['cnt'] ?? 0) > 0) {
+            throw new \RuntimeException(
+                "表 {$physicalTableName} 中存在长度超过 64 字符的 connection 记录，拒绝有损回滚为 VARCHAR(64)；如需回退应用代码请保留 TEXT 列或先清理超长记录"
+            );
+        }
+
+        $table->changeColumn('connection', 'string', [
+            'limit' => 64,
+            'default' => '',
+            'null' => false,
+            'comment' => '队列连接名',
+        ]);
+        $table->update();
     }
 }
