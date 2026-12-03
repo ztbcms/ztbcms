@@ -13,7 +13,7 @@ class Index extends BaseController
     /**
      * 计划任务调度入口
      *
-     * @param string $cron_secret_key
+     * @param mixed $cron_secret_key
      *
      * @return \think\response\Json
      */
@@ -21,7 +21,7 @@ class Index extends BaseController
     {
         $res = CronService::runScheduler([
             'check_secret' => true,
-            'secret_key' => (string) $cron_secret_key,
+            'secret_key' => is_string($cron_secret_key) ? $cron_secret_key : null,
             'unlimited_time' => true,
         ]);
 
