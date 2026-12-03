@@ -3,8 +3,8 @@
 namespace app\common\model\cron;
 
 
-use app\common\service\cron\CronService;
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronModel extends Model
 {
@@ -19,6 +19,55 @@ class CronModel extends Model
     const OPEN_STATUS_OFF = 0;
 
     /**
+     * 判断计划任务脚本返回值是否明确表示执行失败
+     *
+     * @param mixed $rawResult 脚本 run() 返回值
+     * @return bool
+     */
+    public static function isFailureResult($rawResult): bool
+    {
+        if ($rawResult === false) {
+            return true;
+        }
+        if (is_array($rawResult) && array_key_exists('status', $rawResult)) {
+            return empty($rawResult['status']);
+        }
+        return false;
+    }
+
+    /**
+     * 序列化任务执行结果消息（保留四字节 ASCII 转义并避免不可解析 JSON）
+     *
+     * @param mixed $payload   序列化数据
+     * @param bool  $isFailure 是否失败
+     * @return string
+     */
+    private static function encodeResultMessage($payload, bool $isFailure): string
+    {
+        if (is_string($payload)) {
+            return $payload;
+        }
+
+        $encoded = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($encoded !== false) {
+            return $encoded;
+        }
+
+        $fallback = [
+            'status' => !$isFailure,
+            'msg' => (is_array($payload) && isset($payload['msg']) && is_scalar($payload['msg']))
+                ? (string) $payload['msg']
+                : ($isFailure ? '任务执行失败（返回值序列化失败）' : '执行完成（返回值序列化失败）'),
+        ];
+        if (is_array($payload) && array_key_exists('code', $payload) && is_scalar($payload['code'])) {
+            $fallback['code'] = $payload['code'];
+        }
+
+        $fallbackJson = json_encode($fallback, JSON_INVALID_UTF8_SUBSTITUTE);
+        return is_string($fallbackJson) ? $fallbackJson : ($isFailure ? '{"status":false}' : '{"status":true}');
+    }
+
+    /**
      * 执行任务
      * @return array
      */
@@ -28,25 +77,32 @@ class CronModel extends Model
         $class = CronService::normalizeCronClass((string) $this->cron_file);
         $cronLog = new CronLogModel();
         $cronLog->start_time = time();
-        $cronLog->cron_id = $this->cron_id;
+        $cronId = (int) $this->cron_id;
+        $cronLog->cron_id = $cronId;
         $start_time = intval(microtime(true) * 1000);
         try {
             if (!CronService::isValidCronClass($class)) {
                 throw new \InvalidArgumentException('非法的计划任务脚本类：' . $class);
             }
             $cron = new $class();
-            $result_msg = $cron->run($this->cron_id);
-            if (!$result_msg) {
-                $result_msg = [
+            $rawResult = $cron->run($cronId);
+            $isFailure = self::isFailureResult($rawResult);
+            if ($rawResult === false) {
+                $payload = [
+                    'status' => false,
+                    'msg' => '任务返回失败',
+                ];
+            } elseif (!$rawResult && !$isFailure) {
+                $payload = [
                     'status' => true,
                     'msg' => '执行完成，未返回结果',
                 ];
+            } else {
+                $payload = $rawResult;
             }
-            if (!is_string($result_msg)) {
-                $result_msg = json_encode($result_msg, true);
-            }
+            $result_msg = self::encodeResultMessage($payload, $isFailure);
             //处理完成
-            $result = CronLogModel::RESULT_SUCCESS;
+            $result = $isFailure ? CronLogModel::RESULT_FAIL : CronLogModel::RESULT_SUCCESS;
         } catch (\Exception $exception) {
             // 异常
             $this->errorCount++;

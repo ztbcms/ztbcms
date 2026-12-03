@@ -1,7 +1,9 @@
 <?php
 
+use Phinx\Db\Adapter\MysqlAdapter;
+use Phinx\Db\Adapter\SQLiteAdapter;
+use Phinx\Db\Adapter\TablePrefixAdapter;
 use app\common\model\cron\CronLogModel;
-use think\App;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -22,7 +24,7 @@ function assertCronExecCmd(bool $condition, string $message): void
 /**
  * 以数组参数安全执行隔离 CLI 命令并获取真实退出码与输出（兼容 PHP 7.4–8.3，带超时强杀）
  *
- * @param array $cmdArgs 命令数组
+ * @param array $cmdArgs        命令数组
  * @param int   $timeoutSeconds 超时秒数
  * @return array{exit_code:int,stdout:string,stderr:string}
  */
@@ -136,14 +138,87 @@ set_error_handler(
 );
 
 try {
-    // 1. 源码核查：按 ID 执行分支必须复用 $_cron->runAction() 而非直接调用 run(0)
+    // 1. 源码、安装 SQL 与数据库迁移核查
     $execSource = file_get_contents($tp6Root . '/app/common/command/cron/Exec.php');
     assertCronExecCmd(
         is_string($execSource) && strpos($execSource, '->runAction()') !== false,
         'Exec.php 按 ID 执行分支必须复用模型 runAction() 方法'
     );
 
-    // 2. 在 try 块内创建隔离项目目录、SQLite 文件库及测试任务定义
+    $commonSql = file_get_contents($tp6Root . '/app/common/install/Common.sql');
+    assertCronExecCmd(
+        is_string($commonSql)
+        && preg_match('/CREATE TABLE `cms_cron_log`.*?`cron_id`\s+int\(10\)\s+unsigned\s+NOT NULL/is', $commonSql) === 1,
+        'Common.sql 中 cms_cron_log.cron_id 必须定义为 int(10) unsigned NOT NULL'
+    );
+
+    $migrationFile = $tp6Root . '/database/migrations/20261203000000_widen_cron_log_cron_id_unsigned.php';
+    assertCronExecCmd(is_file($migrationFile), '缺少 cron_log.cron_id 无符号调整迁移文件');
+    require_once $migrationFile;
+
+    $mysqlSpy = new class(['name' => 'test_db', 'table_prefix' => 'cms_']) extends MysqlAdapter {
+        public array $executedSql = [];
+
+        public function __construct(array $options)
+        {
+            parent::__construct($options);
+            $this->setConnection(new PDO('sqlite::memory:'));
+        }
+
+        public function connect(): void
+        {
+        }
+
+        public function hasTable(string $tableName): bool
+        {
+            return $tableName === 'cms_cron_log';
+        }
+
+        public function hasColumn(string $tableName, string $columnName): bool
+        {
+            return $tableName === 'cms_cron_log' && $columnName === 'cron_id';
+        }
+
+        public function getAttribute(int $attribute)
+        {
+            if ($attribute === PDO::ATTR_SERVER_VERSION) {
+                return '8.0.0';
+            }
+            return parent::getAttribute($attribute);
+        }
+
+        public function execute(string $sql, array $params = []): int
+        {
+            $this->executedSql[] = $sql;
+            return 1;
+        }
+    };
+    $prefixedMysql = new TablePrefixAdapter($mysqlSpy);
+    $mysqlMigration = new WidenCronLogCronIdUnsigned('test', 20261203000000);
+    $mysqlMigration->setAdapter($prefixedMysql);
+    $mysqlMigration->up();
+    $mysqlMigration->down();
+
+    $alterSqls = array_values(array_filter(
+        $mysqlSpy->executedSql,
+        static fn (string $sql): bool => strpos($sql, 'ALTER TABLE `cms_cron_log`') === 0
+    ));
+    assertCronExecCmd(
+        count($alterSqls) === 2
+        && $alterSqls[0] === "ALTER TABLE `cms_cron_log` CHANGE `cron_id` `cron_id` INT(10) unsigned NOT NULL COMMENT '计划任务ID'"
+        && $alterSqls[1] === "ALTER TABLE `cms_cron_log` CHANGE `cron_id` `cron_id` INT(11) NOT NULL COMMENT '计划任务ID'",
+        'MysqlAdapter 迁移 DDL 不符合预期: ' . json_encode($mysqlSpy->executedSql, JSON_UNESCAPED_UNICODE)
+    );
+
+    $sqliteAdapter = new SQLiteAdapter(['memory' => true, 'name' => 'sqlite_mig_test', 'table_prefix' => 'cms_']);
+    $prefixedSqlite = new TablePrefixAdapter($sqliteAdapter);
+    $prefixedSqlite->execute('CREATE TABLE `cms_cron_log` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `cron_id` INTEGER NOT NULL, `start_time` INTEGER NOT NULL, `end_time` INTEGER NOT NULL, `result` INTEGER NOT NULL DEFAULT 1, `use_time` INTEGER NOT NULL DEFAULT 0, `result_msg` TEXT)');
+    $sqliteMigration = new WidenCronLogCronIdUnsigned('test', 20261203000000);
+    $sqliteMigration->setAdapter($prefixedSqlite);
+    $sqliteMigration->up();
+    $sqliteMigration->down();
+
+    // 2. 创建隔离项目目录、严格模式 SQLite 文件库及测试任务定义
     if (!mkdir($tempProjectRoot . '/runtime', 0777, true) && !is_dir($tempProjectRoot . '/runtime')) {
         throw new RuntimeException('创建临时 runtime 目录失败');
     }
@@ -173,7 +248,7 @@ try {
                     'database' => $dbFile,
                     'prefix' => '',
                     'fields_strict' => true,
-                    'params' => [\PDO::ATTR_TIMEOUT => 5],
+                    'params' => [PDO::ATTR_TIMEOUT => 5],
                 ],
             ],
         ], true) . ";\n"
@@ -229,12 +304,39 @@ class CronExecStatsArrayTask extends CronScript
     }
 }
 
+class CronExecReturnFalseTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('return_false', $cronId);
+        return false;
+    }
+}
+
+class CronExecReturnNullTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('return_null', $cronId);
+        return null;
+    }
+}
+
 class CronExecThrowTask extends CronScript
 {
     public function run($cronId)
     {
         CronExecRecordHelper::record('throw', $cronId);
         throw new RuntimeException('exec_id_failed_exception');
+    }
+}
+
+class CronExecEmptyExceptionTask extends CronScript
+{
+    public function run($cronId)
+    {
+        CronExecRecordHelper::record('empty_throw', $cronId);
+        throw new RuntimeException('');
     }
 }
 
@@ -291,9 +393,10 @@ PHP,
         next_time INTEGER NOT NULL DEFAULT 0,
         data TEXT
     )');
+    // 以 CHECK (cron_id BETWEEN 0 AND 4294967295) 模拟 MySQL INT(10) UNSIGNED 严格边界约束
     $pdo->exec('CREATE TABLE cron_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        cron_id INTEGER NOT NULL DEFAULT 0,
+        cron_id INTEGER NOT NULL DEFAULT 0 CHECK (cron_id >= 0 AND cron_id <= 4294967295),
         start_time INTEGER NOT NULL DEFAULT 0,
         end_time INTEGER NOT NULL DEFAULT 0,
         result INTEGER NOT NULL DEFAULT 0,
@@ -306,6 +409,14 @@ PHP,
     $insertCron->execute([42, '正常ID任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
     $insertCron->execute([43, '异常ID任务', 'hour', '0-0-10', 'CronExecThrowTask', $now, $now + 3600, '']);
     $insertCron->execute([44, '非法类名ID任务', 'hour', '0-0-10', 'CronExecIllegalTarget', $now, $now + 3600, '']);
+    $insertCron->execute([45, '显式失败返回ID任务', 'hour', '0-0-10', 'CronExecExplicitFailTask', $now, $now + 3600, '']);
+    $insertCron->execute([46, '裸false返回ID任务', 'hour', '0-0-10', 'CronExecReturnFalseTask', $now, $now + 3600, '']);
+    $insertCron->execute([47, 'null返回ID任务', 'hour', '0-0-10', 'CronExecReturnNullTask', $now, $now + 3600, '']);
+    $insertCron->execute([48, '统计数组ID任务', 'hour', '0-0-10', 'CronExecStatsArrayTask', $now, $now + 3600, '']);
+    $insertCron->execute([49, '空异常消息ID任务', 'hour', '0-0-10', 'CronExecEmptyExceptionTask', $now, $now + 3600, '']);
+    $insertCron->execute([2147483648, '超越有符号INT32任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
+    $insertCron->execute([4294967295, '最大UNSIGNED INT任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
+    $insertCron->execute([9223372036854775807, '浮点溢出饱和陷阱任务', 'hour', '0-0-10', 'CronExecSuccessTask', $now, $now + 3600, '']);
 
     // 3. 按 --id=42 执行成功任务：脚本收到真实 cron_id=42、写入对应成功日志、退出码 0
     @unlink($recordFile);
@@ -329,12 +440,79 @@ PHP,
         '按 ID=42 执行应写入归属 cron_id=42 的成功日志，实际: ' . json_encode($logs42, JSON_UNESCAPED_UNICODE)
     );
 
-    // 4. 按 --id=43 执行抛异常任务：脚本收到真实 cron_id=43、写入 FAIL 日志、退出码非零
+    // 4. 按 --id=45 / 46 执行显式失败与裸 false：记录 RESULT_FAIL、保留真实 ID、非零退出码
+    @unlink($recordFile);
+    $resIdExplicitFail = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '45']);
+    $outExplicitFail = $resIdExplicitFail['stdout'] . $resIdExplicitFail['stderr'];
+    assertCronExecCmd(
+        $resIdExplicitFail['exit_code'] !== 0
+        && strpos($outExplicitFail, 'cron_id=45') !== false
+        && strpos($outExplicitFail, 'explicit_fail_msg') !== false,
+        'cron:exec --id 45 显式失败应返回非零退出码并输出 cron_id=45 与简短原因: ' . json_encode($resIdExplicitFail, JSON_UNESCAPED_UNICODE)
+    );
+    $rec45 = json_decode((string) file_get_contents($recordFile), true);
+    assertCronExecCmd(
+        is_array($rec45) && count($rec45) === 1 && (int) ($rec45[0]['cron_id'] ?? 0) === 45,
+        '按 ID=45 执行时脚本必须收到真实 cron_id=45'
+    );
+    $logs45 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 45')->fetchAll(PDO::FETCH_ASSOC);
+    $decoded45 = json_decode((string) ($logs45[0]['result_msg'] ?? ''), true);
+    assertCronExecCmd(
+        count($logs45) === 1
+        && (int) $logs45[0]['result'] === CronLogModel::RESULT_FAIL
+        && is_array($decoded45)
+        && ($decoded45['status'] ?? true) === false
+        && ($decoded45['msg'] ?? '') === 'explicit_fail_msg'
+        && (int) ($decoded45['data']['received_cron_id'] ?? 0) === 45,
+        '按 ID=45 显式失败应写入 RESULT_FAIL 日志并保留真实 ID 与失败原因'
+    );
+
+    @unlink($recordFile);
+    $resIdFalse = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '46']);
+    $outIdFalse = $resIdFalse['stdout'] . $resIdFalse['stderr'];
+    assertCronExecCmd(
+        $resIdFalse['exit_code'] !== 0
+        && strpos($outIdFalse, 'cron_id=46') !== false,
+        'cron:exec --id 46 返回 false 时应返回非零退出码并包含 cron_id=46'
+    );
+    $rec46 = json_decode((string) file_get_contents($recordFile), true);
+    assertCronExecCmd(
+        is_array($rec46) && count($rec46) === 1 && (int) ($rec46[0]['cron_id'] ?? 0) === 46,
+        '按 ID=46 执行时脚本必须收到真实 cron_id=46'
+    );
+    $logs46 = $pdo->query('SELECT * FROM cron_log WHERE cron_id = 46')->fetchAll(PDO::FETCH_ASSOC);
+    assertCronExecCmd(
+        count($logs46) === 1 && (int) $logs46[0]['result'] === CronLogModel::RESULT_FAIL,
+        '按 ID=46 返回裸 false 应写入 RESULT_FAIL 日志'
+    );
+
+    // 5. 向后兼容：--id=47 (null) 与 --id=48 (无 status 统计数组) 仍退出 0 并记成功
+    foreach ([47 => 'return_null', 48 => 'stats'] as $compatId => $tag) {
+        @unlink($recordFile);
+        $resCompat = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', (string) $compatId]);
+        assertCronExecCmd(
+            $resCompat['exit_code'] === 0,
+            '兼容旧返回值任务 cron_id=' . $compatId . ' 应保持退出码 0'
+        );
+        $logsCompat = $pdo->query('SELECT * FROM cron_log WHERE cron_id = ' . $compatId)->fetchAll(PDO::FETCH_ASSOC);
+        assertCronExecCmd(
+            count($logsCompat) === 1 && (int) $logsCompat[0]['result'] === CronLogModel::RESULT_SUCCESS,
+            '兼容旧返回值任务 cron_id=' . $compatId . ' 应记录 RESULT_SUCCESS'
+        );
+    }
+
+    // 6. 按 --id=43 / 49 执行抛异常任务：默认输出脱敏，-v 输出堆栈，cron_log 完整保留堆栈
     @unlink($recordFile);
     $resIdFail = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '43']);
+    $outIdFail = $resIdFail['stdout'] . $resIdFail['stderr'];
     assertCronExecCmd(
-        $resIdFail['exit_code'] !== 0,
-        'cron:exec --id 43 执行失败必须返回非零退出码，实际: ' . json_encode($resIdFail, JSON_UNESCAPED_UNICODE)
+        $resIdFail['exit_code'] !== 0
+        && strpos($outIdFail, 'cron_id=43') !== false
+        && strpos($outIdFail, 'exec_id_failed_exception') !== false
+        && strpos($outIdFail, '#0') === false
+        && strpos($outIdFail, 'ExecTestTasks.php') === false
+        && strpos($outIdFail, ' 第 ') === false,
+        'cron:exec --id 43 默认输出仅应包含任务 ID 与简短异常信息，不得泄露路径与堆栈: ' . json_encode($resIdFail, JSON_UNESCAPED_UNICODE)
     );
     $recordsFail = json_decode((string) file_get_contents($recordFile), true);
     assertCronExecCmd(
@@ -346,11 +524,55 @@ PHP,
     assertCronExecCmd(
         count($logs43) === 1
         && (int) $logs43[0]['result'] === CronLogModel::RESULT_FAIL
-        && strpos((string) $logs43[0]['result_msg'], 'exec_id_failed_exception') !== false,
-        '按 ID=43 失败应写入归属 cron_id=43 的 FAIL 日志'
+        && strpos((string) $logs43[0]['result_msg'], 'exec_id_failed_exception') !== false
+        && strpos((string) $logs43[0]['result_msg'], '#0') !== false,
+        '按 ID=43 失败应写入含完整堆栈的 RESULT_FAIL 日志'
     );
 
-    // 5. 按 --id=44 执行库内非法类任务：不得实例化目标类、记录 FAIL 日志、退出码非零
+    @unlink($recordFile);
+    $resIdEmptyEx = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '49']);
+    $outIdEmptyEx = $resIdEmptyEx['stdout'] . $resIdEmptyEx['stderr'];
+    assertCronExecCmd(
+        $resIdEmptyEx['exit_code'] !== 0
+        && strpos($outIdEmptyEx, 'cron_id=49') !== false
+        && strpos($outIdEmptyEx, '#0') === false
+        && strpos($outIdEmptyEx, 'ExecTestTasks.php') === false,
+        'cron:exec --id 49 空消息异常在默认输出中不得回退到第 2 行泄露文件路径: ' . json_encode($resIdEmptyEx, JSON_UNESCAPED_UNICODE)
+    );
+
+    @unlink($recordFile);
+    $resIdFailVerbose = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '43', '-v']);
+    $outIdFailVerbose = $resIdFailVerbose['stdout'] . $resIdFailVerbose['stderr'];
+    assertCronExecCmd(
+        $resIdFailVerbose['exit_code'] !== 0
+        && strpos($outIdFailVerbose, '#0') !== false
+        && strpos($outIdFailVerbose, 'ExecTestTasks.php') !== false,
+        'cron:exec --id 43 -v 详细输出模式应展示完整堆栈'
+    );
+
+    // 7. 无符号 INT 边界 ID：2147483648 与 4294967295 可正常执行并落库 cron_log
+    foreach ([2147483648, 4294967295] as $boundaryId) {
+        @unlink($recordFile);
+        $resBoundary = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', (string) $boundaryId]);
+        assertCronExecCmd(
+            $resBoundary['exit_code'] === 0,
+            '合法无符号边界 ID=' . $boundaryId . ' 应执行成功: ' . json_encode($resBoundary, JSON_UNESCAPED_UNICODE)
+        );
+        $recBoundary = json_decode((string) file_get_contents($recordFile), true);
+        assertCronExecCmd(
+            is_array($recBoundary) && count($recBoundary) === 1 && (string) ($recBoundary[0]['cron_id'] ?? '') === (string) $boundaryId,
+            '边界 ID=' . $boundaryId . ' 脚本必须收到准确 ID'
+        );
+        $logsBoundary = $pdo->query('SELECT * FROM cron_log WHERE cron_id = ' . $boundaryId)->fetchAll(PDO::FETCH_ASSOC);
+        assertCronExecCmd(
+            count($logsBoundary) === 1
+            && (int) $logsBoundary[0]['result'] === CronLogModel::RESULT_SUCCESS
+            && strpos((string) $logsBoundary[0]['result_msg'], '"received_cron_id":' . $boundaryId) !== false,
+            '边界 ID=' . $boundaryId . ' 必须成功落库并归属准确 cron_id'
+        );
+    }
+
+    // 8. 按 --id=44 执行库内非法类任务：不得实例化目标类、记录 FAIL 日志、退出码非零
     @unlink($recordFile);
     $resIdIllegal = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--id', '44']);
     assertCronExecCmd(
@@ -363,28 +585,44 @@ PHP,
         '按 ID=44 非法类应写入 FAIL 日志'
     );
 
-    // 6. 非法参数、不存在 ID、--id 与 --class 同时指定均应返回非零退出码且不写日志
+    // 9. 非法参数、空选项、互斥绕过、越界溢出 ID（含浮点饱和输入）均不得执行任何脚本或写入日志
     $logCountBeforeInvalid = (int) $pdo->query('SELECT COUNT(*) FROM cron_log')->fetchColumn();
     $invalidInvocations = [
         [],
         ['--id', '0'],
+        ['--id', '000'],
         ['--id', '-1'],
+        ['--id=-1'],
+        ['--id='],
+        ['--class='],
+        ['--id', ''],
+        ['--class', ''],
         ['--id', '42abc'],
         ['--id', "42\n"],
         ['--id', '99999'],
+        ['--id', '4294967296'],
+        ['--id', '9223372036854775808'],
         ['--id', '42', '--class', 'CronExecSuccessTask'],
+        ['--id', '--class', 'CronExecSuccessTask'],
+        ['--class', '--id', '42'],
+        ['--class=', '--id', '42'],
+        ['--id=', '--class', 'CronExecSuccessTask'],
+        ['--id', '', '--class', 'CronExecSuccessTask'],
+        ['--class', '', '--id', '42'],
     ];
     foreach ($invalidInvocations as $badArgs) {
+        @unlink($recordFile);
         $badRes = runIsolatedCommand(array_merge([PHP_BINARY, $thinkEntry, 'cron:exec'], $badArgs));
         assertCronExecCmd(
-            $badRes['exit_code'] !== 0,
-            '非法参数调用 ' . json_encode($badArgs) . ' 必须返回非零退出码，实际: ' . json_encode($badRes, JSON_UNESCAPED_UNICODE)
+            $badRes['exit_code'] !== 0 && !is_file($recordFile),
+            '非法/越界/空选项调用 ' . json_encode($badArgs) . ' 必须返回非零退出码且不得执行任何脚本，实际: '
+            . json_encode($badRes, JSON_UNESCAPED_UNICODE)
         );
     }
     $logCountAfterInvalid = (int) $pdo->query('SELECT COUNT(*) FROM cron_log')->fetchColumn();
     assertCronExecCmd($logCountAfterInvalid === $logCountBeforeInvalid, '非法参数调用不得写入任何 cron_log');
 
-    // 7. 保留按 --class 执行用法：成功与统计数组返回 0（不写 cron_log），失败/异常/非法类返回非零退出码
+    // 10. 保留按 --class 执行用法：成功、null、统计数组返回 0（不写 cron_log），失败/异常/非法类返回非零退出码
     @unlink($recordFile);
     $resClassOk = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecSuccessTask']);
     assertCronExecCmd(
@@ -397,19 +635,25 @@ PHP,
         '按 --class 执行时应保留传入 cronId=0 的既有行为'
     );
 
-    $resClassStats = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', 'CronExecStatsArrayTask']);
-    assertCronExecCmd($resClassStats['exit_code'] === 0, '按 --class 返回纯统计数组应保持成功退出码 0');
+    foreach (['CronExecStatsArrayTask', 'CronExecReturnNullTask'] as $compatClass) {
+        $resClassCompat = runIsolatedCommand([PHP_BINARY, $thinkEntry, 'cron:exec', '--class', $compatClass]);
+        assertCronExecCmd($resClassCompat['exit_code'] === 0, '按 --class 执行 ' . $compatClass . ' 应保持退出码 0');
+    }
 
     foreach ([
         ['--class', 'CronExecExplicitFailTask'],
+        ['--class', 'CronExecReturnFalseTask'],
         ['--class', 'CronExecThrowTask'],
         ['--class', 'CronExecIllegalTarget'],
         ['--class', 'NonExistentCronScriptClass'],
     ] as $failClassArgs) {
         $failClassRes = runIsolatedCommand(array_merge([PHP_BINARY, $thinkEntry, 'cron:exec'], $failClassArgs));
+        $outFailClass = $failClassRes['stdout'] . $failClassRes['stderr'];
         assertCronExecCmd(
-            $failClassRes['exit_code'] !== 0,
-            '按 --class 失败/异常/非法调用 ' . json_encode($failClassArgs) . ' 必须返回非零退出码'
+            $failClassRes['exit_code'] !== 0
+            && strpos($outFailClass, '#0') === false
+            && strpos($outFailClass, 'ExecTestTasks.php') === false,
+            '按 --class 失败/异常/非法调用 ' . json_encode($failClassArgs) . ' 必须返回非零退出码且默认不泄露堆栈'
         );
     }
 

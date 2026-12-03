@@ -22,7 +22,7 @@ CREATE TABLE `cms_cron` (
 DROP TABLE IF EXISTS `cms_cron_log`;
 CREATE TABLE `cms_cron_log` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
-  `cron_id` int(11) NOT NULL COMMENT '计划任务ID',
+  `cron_id` int(10) unsigned NOT NULL COMMENT '计划任务ID',
   `start_time` int(11) NOT NULL COMMENT '开始时间',
   `end_time` int(11) NOT NULL COMMENT '结束时间',
   `result` tinyint(2) NOT NULL DEFAULT '1' COMMENT '执行结果：0待执行 1正常 2异常 3执行中',
