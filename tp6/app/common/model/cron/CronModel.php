@@ -3,8 +3,8 @@
 namespace app\common\model\cron;
 
 
-use app\common\service\cron\CronService;
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronModel extends Model
 {
@@ -17,6 +17,24 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+
+    /**
+     * 判断计划任务脚本返回值是否显式表示执行失败
+     * 兼容仅返回统计数组（不含 status 键）、true、字符串或空返回（null/''/[]）的既有脚本
+     *
+     * @param mixed $rawResult 脚本 run() 原始返回值
+     * @return bool
+     */
+    public static function isFailureResult($rawResult): bool
+    {
+        if ($rawResult === false) {
+            return true;
+        }
+        if (is_array($rawResult) && array_key_exists('status', $rawResult)) {
+            return !$rawResult['status'];
+        }
+        return false;
+    }
 
     /**
      * 执行任务
@@ -35,31 +53,26 @@ class CronModel extends Model
                 throw new \InvalidArgumentException('非法的计划任务脚本类：' . $class);
             }
             $cron = new $class();
-            $result_msg = $cron->run($this->cron_id);
-            if (!$result_msg) {
-                $result_msg = [
-                    'status' => true,
-                    'msg' => '执行完成，未返回结果',
-                ];
+            $rawResult = $cron->run($this->cron_id);
+            if (self::isFailureResult($rawResult)) {
+                $result = CronLogModel::RESULT_FAIL;
+                $result_msg = $rawResult === false
+                    ? ['status' => false, 'msg' => '执行失败']
+                    : $rawResult;
+            } else {
+                $result = CronLogModel::RESULT_SUCCESS;
+                $result_msg = ($rawResult === null || $rawResult === '' || $rawResult === [])
+                    ? ['status' => true, 'msg' => '执行完成，未返回结果']
+                    : $rawResult;
             }
             if (!is_string($result_msg)) {
-                $result_msg = json_encode($result_msg, true);
+                $encoded = json_encode($result_msg, JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+                $result_msg = is_string($encoded) ? $encoded : var_export($result_msg, true);
             }
-            //处理完成
-            $result = CronLogModel::RESULT_SUCCESS;
-        } catch (\Exception $exception) {
-            // 异常
-            $this->errorCount++;
+        } catch (\Throwable $exception) {
+            // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
-
-            $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
-        } catch (\Error $error) {
-            // 错误
-            $this->errorCount++;
-            $errorStr = $error->getMessage() . " \r\n" . $error->getFile() . " 第 " . $error->getLine() . " 行.\n";
-            $errorStr .= $error->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
             $result_msg = $errorStr;
