@@ -3,8 +3,8 @@
 namespace app\common\model\cron;
 
 
-use app\common\service\cron\CronService;
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronModel extends Model
 {
@@ -18,6 +18,192 @@ class CronModel extends Model
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
     const MAX_NEXT_TIME = 4294967295;
+    const MAX_RESULT_MSG_BYTES = 65535;
+
+    /**
+     * 判断计划任务脚本返回值是否显式表示执行失败
+     * 兼容仅返回统计数组（不含 status 键）、true、字符串或空返回（null/''/[]）的既有脚本
+     *
+     * @param mixed $rawResult 脚本 run() 原始返回值
+     * @return bool
+     */
+    public static function isFailureResult($rawResult): bool
+    {
+        if ($rawResult === false) {
+            return true;
+        }
+        if (is_array($rawResult) && array_key_exists('status', $rawResult)) {
+            return !$rawResult['status'];
+        }
+        return false;
+    }
+
+    /**
+     * 清洗字符串中的非法 UTF-8 字节序列
+     *
+     * @param string $value 原始字符串
+     * @return string
+     */
+    private static function _sanitizeUtf8(string $value): string
+    {
+        $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE);
+        $decoded = is_string($encoded) ? json_decode($encoded, true) : '';
+        return is_string($decoded) ? $decoded : '';
+    }
+
+    /**
+     * 清理四字节 UTF-8 字符以兼容默认 MySQL utf8 字符集连接下的纯文本写入
+     *
+     * @param string $value 已规范化为合法 UTF-8 的字符串
+     * @return string
+     */
+    private static function _stripFourByteChars(string $value): string
+    {
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $value);
+        return is_string($cleaned) ? $cleaned : $value;
+    }
+
+    /**
+     * 安全截取不超过指定字节数的 UTF-8 字符串
+     *
+     * @param string $value    原始字符串
+     * @param int    $maxBytes 最大字节数
+     * @return string
+     */
+    private static function _truncateUtf8Bytes(string $value, int $maxBytes): string
+    {
+        if ($maxBytes <= 0) {
+            return '';
+        }
+        if (strlen($value) <= $maxBytes) {
+            return $value;
+        }
+        if (function_exists('mb_strcut')) {
+            return (string) mb_strcut($value, 0, $maxBytes, 'UTF-8');
+        }
+        return substr($value, 0, $maxBytes);
+    }
+
+    /**
+     * 序列化并裁剪任务返回日志（采用 ASCII 转义兼容传统 utf8 字符集，且严格控制在 65535 字节内）
+     *
+     * @param mixed $payload  日志正文原始值（字符串或结构化数据）
+     * @param int   $maxBytes 最大字节数，默认 MySQL TEXT 上限 65535
+     * @return string
+     */
+    private static function _formatResultMessage($payload, int $maxBytes = self::MAX_RESULT_MSG_BYTES): string
+    {
+        $jsonFlags = JSON_INVALID_UTF8_SUBSTITUTE;
+
+        if (is_string($payload)) {
+            $sanitized = self::_stripFourByteChars(self::_sanitizeUtf8($payload));
+            if (strlen($sanitized) <= $maxBytes) {
+                return $sanitized;
+            }
+            $suffix = '...[truncated]';
+            return self::_truncateUtf8Bytes($sanitized, max(0, $maxBytes - strlen($suffix))) . $suffix;
+        }
+
+        $encoded = json_encode($payload, $jsonFlags);
+        if (is_string($encoded) && strlen($encoded) <= $maxBytes) {
+            return $encoded;
+        }
+
+        if (is_array($payload)) {
+            $compact = [];
+            if (array_key_exists('status', $payload)) {
+                $compact['status'] = (bool) $payload['status'];
+            }
+            $compact['truncated'] = true;
+
+            $rawMsg = isset($payload['msg']) && is_scalar($payload['msg'])
+                ? self::_sanitizeUtf8((string) $payload['msg'])
+                : '';
+
+            // 按最终 JSON 字节上限控制 code，避免控制字符或 unicode 转义挤占 msg 空间
+            if (array_key_exists('code', $payload)) {
+                $rawCode = $payload['code'];
+                if (is_int($rawCode) || is_bool($rawCode) || (is_float($rawCode) && is_finite($rawCode)) || $rawCode === null) {
+                    $compact['code'] = $rawCode;
+                } else {
+                    $codeStr = is_scalar($rawCode)
+                        ? self::_sanitizeUtf8((string) $rawCode)
+                        : (json_encode($rawCode, $jsonFlags) ?: '');
+                    $maxCodeJsonBytes = 512;
+                    $lowCode = 0;
+                    $highCode = strlen($codeStr);
+                    $bestCode = '';
+                    while ($lowCode <= $highCode) {
+                        $mid = intdiv($lowCode + $highCode, 2);
+                        $candCode = self::_truncateUtf8Bytes($codeStr, $mid);
+                        if ($mid < strlen($codeStr)) {
+                            $candCode .= '...';
+                        }
+                        $candJson = json_encode($candCode, $jsonFlags);
+                        if (is_string($candJson) && strlen($candJson) <= $maxCodeJsonBytes) {
+                            $bestCode = $candCode;
+                            $lowCode = $mid + 1;
+                        } else {
+                            $highCode = $mid - 1;
+                        }
+                    }
+                    $compact['code'] = $bestCode;
+                }
+            }
+
+            if (array_key_exists('data', $payload)) {
+                $compact['data'] = '[truncated]';
+            }
+
+            $compact['msg'] = '';
+            $skeleton = json_encode($compact, $jsonFlags);
+            $skeletonLen = is_string($skeleton) ? strlen($skeleton) : 128;
+            $availBytes = max(0, $maxBytes - $skeletonLen);
+
+            if ($rawMsg !== '' && $availBytes > 0) {
+                $low = 0;
+                $high = strlen($rawMsg);
+                $bestMsg = '';
+                while ($low <= $high) {
+                    $mid = intdiv($low + $high, 2);
+                    $candidateMsg = self::_truncateUtf8Bytes($rawMsg, $mid);
+                    $compact['msg'] = $candidateMsg;
+                    $candidateJson = json_encode($compact, $jsonFlags);
+                    if (is_string($candidateJson) && strlen($candidateJson) <= $maxBytes) {
+                        $bestMsg = $candidateMsg;
+                        $low = $mid + 1;
+                    } else {
+                        $high = $mid - 1;
+                    }
+                }
+                $compact['msg'] = $bestMsg;
+            }
+
+            $candidate = json_encode($compact, $jsonFlags);
+            if (is_string($candidate) && strlen($candidate) <= $maxBytes) {
+                return $candidate;
+            }
+
+            unset($compact['data']);
+            $candidate = json_encode($compact, $jsonFlags);
+            if (is_string($candidate) && strlen($candidate) <= $maxBytes) {
+                return $candidate;
+            }
+
+            unset($compact['msg'], $compact['code']);
+            $fallbackJson = json_encode($compact, $jsonFlags);
+            if (is_string($fallbackJson) && strlen($fallbackJson) <= $maxBytes) {
+                return $fallbackJson;
+            }
+        }
+
+        $fallbackText = self::_stripFourByteChars(self::_sanitizeUtf8(is_string($encoded) ? $encoded : var_export($payload, true)));
+        if (strlen($fallbackText) <= $maxBytes) {
+            return $fallbackText;
+        }
+        $suffix = '...[truncated]';
+        return self::_truncateUtf8Bytes($fallbackText, max(0, $maxBytes - strlen($suffix))) . $suffix;
+    }
 
     /**
      * 执行任务
@@ -38,34 +224,26 @@ class CronModel extends Model
                 throw new \InvalidArgumentException('非法的计划任务脚本类：' . $class);
             }
             $cron = new $class();
-            $result_msg = $cron->run($this->cron_id);
-            if (!$result_msg) {
-                $result_msg = [
-                    'status' => true,
-                    'msg' => '执行完成，未返回结果',
-                ];
+            $rawResult = $cron->run($this->cron_id);
+            if (self::isFailureResult($rawResult)) {
+                $result = CronLogModel::RESULT_FAIL;
+                $payload = $rawResult === false
+                    ? ['status' => false, 'msg' => '执行失败']
+                    : $rawResult;
+            } else {
+                $result = CronLogModel::RESULT_SUCCESS;
+                $payload = ($rawResult === null || $rawResult === '' || $rawResult === [])
+                    ? ['status' => true, 'msg' => '执行完成，未返回结果']
+                    : $rawResult;
             }
-            if (!is_string($result_msg)) {
-                $result_msg = json_encode($result_msg, true);
-            }
-            //处理完成
-            $result = CronLogModel::RESULT_SUCCESS;
-        } catch (\Exception $exception) {
-            // 异常
-            $this->errorCount++;
+            $result_msg = self::_formatResultMessage($payload);
+        } catch (\Throwable $exception) {
+            // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
-        } catch (\Error $error) {
-            // 错误
-            $this->errorCount++;
-            $errorStr = $error->getMessage() . " \r\n" . $error->getFile() . " 第 " . $error->getLine() . " 行.\n";
-            $errorStr .= $error->getTraceAsString();
-
-            $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
+            $result_msg = self::_formatResultMessage($errorStr);
         } finally {
             $end_time = intval(microtime(true) * 1000);
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;

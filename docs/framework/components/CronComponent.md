@@ -109,8 +109,12 @@ class SyncOrderScript extends CronScript
 
 ### 失败判定说明
 
-当前框架在调度日志中主要以“抛异常/报错”作为失败依据。  
-如果你希望该次执行被标记为失败并进入错误统计，建议在失败场景主动 `throw` 异常，而不是只返回 `status=false`。
+调度日志与单次任务日志均将以下两类情况记为执行失败并计入 `error_count`：
+
+- 脚本抛出异常或 PHP `\Error`
+- 脚本显式返回失败（例如 `return self::createReturn(false, $data, $msg)`、`['status' => false, ...]` 或 `return false`）
+
+为保持向后兼容，仅返回统计数组（不含 `status` 键，如 `['total' => 5, 'success' => 3, 'error' => 2]`）或未返回值的历史脚本仍视为执行成功。
 
 ### 任务发现机制
 
@@ -244,8 +248,9 @@ curl --get "https://your-domain/common/cron.index/index" --data-urlencode "cron_
 
 ### 4. 执行失败但日志显示成功
 
-框架当前以异常作为失败判定。  
-业务失败时请主动抛出异常，确保错误计数和失败日志准确。
+若脚本返回 `self::createReturn(false, ...)`、`['status' => false, ...]` 或抛出异常/错误，任务日志和调度错误数均会记录为失败。
+
+若历史脚本仅返回统计数组（不含 `status` 键），默认视为执行成功；如需按业务判定失败，请返回包含 `status => false` 的结构或主动抛出异常。
 
 ## 最佳实践
 
