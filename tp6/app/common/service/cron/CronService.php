@@ -168,7 +168,7 @@ class CronService extends BaseService
                 if ($progressCallback !== null) {
                     $progressCallback('Processing:' . $cron->cron_file);
                 }
-                $res = $cron->runAction();
+                $res = $cron->runAction($fixedNow);
                 if ($progressCallback !== null) {
                     $progressCallback('Processed :' . $cron->cron_file);
                 }

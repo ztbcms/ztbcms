@@ -1,5 +1,8 @@
 <?php
 
+use Phinx\Db\Adapter\MysqlAdapter;
+use Phinx\Db\Adapter\SQLiteAdapter;
+use Phinx\Db\Adapter\TablePrefixAdapter;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronModel;
@@ -161,6 +164,83 @@ try {
         '超长数字字符串应被拒绝'
     );
 
+    // 1.5 验证安装 SQL 与日志表时间戳无符号迁移
+    $commonSql = file_get_contents(dirname(__DIR__) . '/app/common/install/Common.sql');
+    assertCronDueBoundary(
+        is_string($commonSql)
+        && preg_match('/CREATE TABLE `cms_cron_log`.*?`start_time`\s+int\(10\)\s+unsigned\s+NOT NULL.*?`end_time`\s+int\(10\)\s+unsigned\s+NOT NULL/is', $commonSql) === 1
+        && preg_match('/CREATE TABLE `cms_cron_scheduling_log`.*?`start_time`\s+int\(10\)\s+unsigned\s+NOT NULL.*?`end_time`\s+int\(10\)\s+unsigned\s+NOT NULL/is', $commonSql) === 1,
+        'Common.sql 中 cron_log 与 cron_scheduling_log 的 start_time/end_time 必须均为 int(10) unsigned NOT NULL'
+    );
+
+    $migFile = dirname(__DIR__) . '/database/migrations/20261203000500_widen_cron_log_timestamps_unsigned.php';
+    assertCronDueBoundary(is_file($migFile), '缺少时间戳无符号调整迁移文件');
+    require_once $migFile;
+
+    $mysqlSpy = new class(['name' => 'test_db', 'table_prefix' => 'cms_']) extends MysqlAdapter {
+        public array $executedSql = [];
+
+        public function __construct(array $options)
+        {
+            parent::__construct($options);
+            $this->setConnection(new PDO('sqlite::memory:'));
+        }
+
+        public function connect(): void
+        {
+        }
+
+        public function hasTable(string $tableName): bool
+        {
+            return in_array($tableName, ['cms_cron_log', 'cms_cron_scheduling_log'], true);
+        }
+
+        public function hasColumn(string $tableName, string $columnName): bool
+        {
+            return $this->hasTable($tableName) && in_array($columnName, ['start_time', 'end_time'], true);
+        }
+
+        public function getAttribute(int $attribute)
+        {
+            return $attribute === PDO::ATTR_SERVER_VERSION ? '8.0.0' : parent::getAttribute($attribute);
+        }
+
+        public function execute(string $sql, array $params = []): int
+        {
+            $this->executedSql[] = $sql;
+            return 1;
+        }
+    };
+    $prefixedMysql = new TablePrefixAdapter($mysqlSpy);
+    $tsMig = new WidenCronLogTimestampsUnsigned('test', 20261203000500);
+    $tsMig->setAdapter($prefixedMysql);
+    $tsMig->up();
+    $tsMig->down();
+
+    $alterSqls = array_values(array_filter(
+        $mysqlSpy->executedSql,
+        static fn (string $sql): bool => strpos($sql, 'ALTER TABLE `cms_cron_') === 0
+    ));
+    assertCronDueBoundary(
+        count($alterSqls) === 4
+        && strpos($alterSqls[0], 'ALTER TABLE `cms_cron_log`') === 0
+        && strpos($alterSqls[0], 'INT(10) unsigned NOT NULL') !== false
+        && strpos($alterSqls[1], 'ALTER TABLE `cms_cron_scheduling_log`') === 0
+        && strpos($alterSqls[1], 'INT(10) unsigned NOT NULL') !== false
+        && strpos($alterSqls[2], 'INT(11) NOT NULL') !== false
+        && strpos($alterSqls[3], 'INT(11) NOT NULL') !== false,
+        'WidenCronLogTimestampsUnsigned 生成的 Mysql DDL 不符合预期: ' . json_encode($alterSqls, JSON_UNESCAPED_UNICODE)
+    );
+
+    $sqliteAdapter = new SQLiteAdapter(['memory' => true, 'name' => 'sqlite_ts_mig_test', 'table_prefix' => 'cms_']);
+    $prefixedSqlite = new TablePrefixAdapter($sqliteAdapter);
+    $prefixedSqlite->execute('CREATE TABLE `cms_cron_log` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `cron_id` INTEGER NOT NULL, `start_time` INTEGER NOT NULL, `end_time` INTEGER NOT NULL, `result` INTEGER NOT NULL DEFAULT 1, `use_time` INTEGER NOT NULL DEFAULT 0, `result_msg` TEXT)');
+    $prefixedSqlite->execute('CREATE TABLE `cms_cron_scheduling_log` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `start_time` INTEGER NOT NULL, `end_time` INTEGER NOT NULL, `use_time` INTEGER NOT NULL, `error_count` INTEGER NOT NULL, `cron_count` INTEGER NOT NULL)');
+    $sqliteMig = new WidenCronLogTimestampsUnsigned('test', 20261203000500);
+    $sqliteMig->setAdapter($prefixedSqlite);
+    $sqliteMig->up();
+    $sqliteMig->down();
+
     // 2. 初始化隔离临时运行环境与内存 SQLite，验证调度器整点匹配与不重跑
     if (!mkdir($tempRuntimeDir, 0777, true) && !is_dir($tempRuntimeDir)) {
         throw new RuntimeException('创建临时 runtime 目录失败');
@@ -214,8 +294,8 @@ try {
     )');
     Db::execute('CREATE TABLE cron_scheduling_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        start_time INTEGER NOT NULL,
-        end_time INTEGER NOT NULL,
+        start_time INTEGER NOT NULL CHECK (start_time BETWEEN 0 AND 4294967295),
+        end_time INTEGER NOT NULL CHECK (end_time BETWEEN 0 AND 4294967295),
         use_time INTEGER NOT NULL,
         error_count INTEGER NOT NULL,
         cron_count INTEGER NOT NULL
@@ -223,8 +303,8 @@ try {
     Db::execute('CREATE TABLE cron_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         cron_id INTEGER NOT NULL DEFAULT 0,
-        start_time INTEGER NOT NULL DEFAULT 0,
-        end_time INTEGER NOT NULL DEFAULT 0,
+        start_time INTEGER NOT NULL DEFAULT 0 CHECK (start_time BETWEEN 0 AND 4294967295),
+        end_time INTEGER NOT NULL DEFAULT 0 CHECK (end_time BETWEEN 0 AND 4294967295),
         result INTEGER NOT NULL DEFAULT 0,
         use_time INTEGER NOT NULL DEFAULT 0,
         result_msg TEXT
@@ -307,10 +387,10 @@ try {
         );
     }
 
-    // 2.3 独立场景：已保存的合法长间隔任务（25000天）首次到期时再算会溢出 uint32，调度时必须执行该轮并安全持久化
+    // 2.3 独立场景：已保存的合法长间隔任务（25000天）首次到期时再算会溢出 uint32，调度时必须执行该轮、安全持久化日志并继续执行同轮后续到期任务
     Db::name('cron')->where('cron_id', 1)->update(['isopen' => CronModel::OPEN_STATUS_OFF]);
     $longLoop = CronModel::getLoopData('now', ['now_time' => 25000, 'now_type' => 'day']);
-    assertCronDueBoundary(is_array($longLoop) && $longLoop[0] <= CronModel::MAX_NEXT_TIME, '25000天长间隔首次保存应合法');
+    assertCronDueBoundary(is_array($longLoop) && $longLoop[0] <= CronModel::MAX_NEXT_TIME && $longLoop[0] > 2147483647, '25000天长间隔首次保存应合法且大于 2147483647');
     Db::name('cron')->insert([
         'cron_id' => 2,
         'type' => 0,
@@ -324,13 +404,42 @@ try {
         'next_time' => $longLoop[0],
         'data' => '',
     ]);
+    Db::name('cron')->insert([
+        'cron_id' => 3,
+        'type' => 0,
+        'subject' => '同轮后续常规任务',
+        'loop_type' => 'hour',
+        'loop_daytime' => '0-0-15',
+        'cron_file' => CronDueBoundaryTestTask::class,
+        'isopen' => CronModel::OPEN_STATUS_ON,
+        'created_time' => time(),
+        'modified_time' => 0,
+        'next_time' => $longLoop[0] + 1,
+        'data' => '',
+    ]);
     CronDueBoundaryTestTask::$executedCount = 0;
-    $resLongDue = CronService::runScheduler(['now' => $longLoop[0]]);
+    // 在 $longLoop[0] + 1 时调度，任务 2 和任务 3 均到期，验证两者的 cron_log 与 cron_scheduling_log 均超 2147483647 正常落库且整轮不中断
+    $longScheduleNow = $longLoop[0] + 1;
+    $resLongDue = CronService::runScheduler(['now' => $longScheduleNow]);
     assertCronDueBoundary(
-        ($resLongDue['data']['total_amount'] ?? -1) === 1
+        ($resLongDue['data']['total_amount'] ?? -1) === 2
         && ($resLongDue['data']['error_amount'] ?? -1) === 0
-        && CronDueBoundaryTestTask::$executedCount === 1,
-        '25000天长间隔到期时本次任务必须执行 1 次且不报错，实际: ' . json_encode($resLongDue, JSON_UNESCAPED_UNICODE)
+        && CronDueBoundaryTestTask::$executedCount === 2,
+        '25000天长间隔到期时必须执行任务2且同轮继续执行任务3，实际: ' . json_encode($resLongDue, JSON_UNESCAPED_UNICODE)
+    );
+    $longTaskLog = Db::name('cron_log')->where('cron_id', 2)->order('id', 'DESC')->find();
+    $longSchedLog = Db::name('cron_scheduling_log')->order('id', 'DESC')->find();
+    assertCronDueBoundary(
+        is_array($longTaskLog)
+        && (int) $longTaskLog['start_time'] === $longScheduleNow
+        && (int) $longTaskLog['end_time'] === $longScheduleNow
+        && (int) $longTaskLog['start_time'] > 2147483647
+        && is_array($longSchedLog)
+        && (int) $longSchedLog['start_time'] === $longScheduleNow
+        && (int) $longSchedLog['end_time'] === $longScheduleNow
+        && (int) $longSchedLog['start_time'] > 2147483647
+        && (int) $longSchedLog['cron_count'] === 2,
+        '2038年后时间戳下 cron_log 与 cron_scheduling_log 必须均成功落库并保留真实无符号时间戳'
     );
     $longRow = Db::name('cron')->where('cron_id', 2)->find();
     assertCronDueBoundary(
@@ -340,10 +449,10 @@ try {
     );
     $resLongAgain = CronService::runScheduler(['now' => $longLoop[0] + 60]);
     assertCronDueBoundary(
-        ($resLongAgain['data']['total_amount'] ?? -1) === 0 && CronDueBoundaryTestTask::$executedCount === 1,
+        ($resLongAgain['data']['total_amount'] ?? -1) === 0 && CronDueBoundaryTestTask::$executedCount === 2,
         '溢出后关闭的任务在下一轮不得重复执行'
     );
-    Db::name('cron')->where('cron_id', 2)->delete();
+    Db::name('cron')->whereIn('cron_id', [2, 3])->delete();
     Db::name('cron')->where('cron_id', 1)->update(['isopen' => CronModel::OPEN_STATUS_ON]);
 
     // 3. 验证不传入 now（默认实时 time()）时也能正常调度并把 next_time 推至未来

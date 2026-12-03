@@ -21,14 +21,16 @@ class CronModel extends Model
 
     /**
      * 执行任务
+     *
+     * @param int|null $now 可选基准时间戳，默认使用实时 time()
      * @return array
      */
-    public function runAction()
+    public function runAction(?int $now = null)
     {
         //载入文件
         $class = CronService::normalizeCronClass((string) $this->cron_file);
         $cronLog = new CronLogModel();
-        $cronLog->start_time = time();
+        $cronLog->start_time = $now ?? time();
         $cronLog->cron_id = $this->cron_id;
         $start_time = intval(microtime(true) * 1000);
         try {
@@ -69,7 +71,7 @@ class CronModel extends Model
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;
         }
 
-        $cronLog->end_time = time();
+        $cronLog->end_time = $now ?? time();
         $cronLog->result = $result;
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;

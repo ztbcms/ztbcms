@@ -23,8 +23,8 @@ DROP TABLE IF EXISTS `cms_cron_log`;
 CREATE TABLE `cms_cron_log` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
   `cron_id` int(11) NOT NULL COMMENT '计划任务ID',
-  `start_time` int(11) NOT NULL COMMENT '开始时间',
-  `end_time` int(11) NOT NULL COMMENT '结束时间',
+  `start_time` int(10) unsigned NOT NULL COMMENT '开始时间',
+  `end_time` int(10) unsigned NOT NULL COMMENT '结束时间',
   `result` tinyint(2) NOT NULL DEFAULT '1' COMMENT '执行结果：0待执行 1正常 2异常 3执行中',
   `use_time` int(11) NOT NULL DEFAULT '0' COMMENT '耗时',
   `result_msg` text COMMENT '执行日志信息',
@@ -37,8 +37,8 @@ CREATE TABLE `cms_cron_log` (
 DROP TABLE IF EXISTS `cms_cron_scheduling_log`;
 CREATE TABLE `cms_cron_scheduling_log` (
   `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
-  `start_time` int(11) NOT NULL COMMENT '开始时间',
-  `end_time` int(11) NOT NULL COMMENT '结束时间',
+  `start_time` int(10) unsigned NOT NULL COMMENT '开始时间',
+  `end_time` int(10) unsigned NOT NULL COMMENT '结束时间',
   `use_time` int(11) NOT NULL COMMENT '耗时',
   `error_count` int(11) NOT NULL COMMENT '错误数量',
   `cron_count` int(11) NOT NULL COMMENT '周期内执行计划任务次数',
