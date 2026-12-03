@@ -23,7 +23,7 @@ Cron 组件由以下部分组成：
 
 - 任务定义：`app/<module>/cronscript/*.php`
 - 调度命令：`cron:run`、`cron:exec`、`cron:clean`
-- 调度入口（HTTP）：`/common/cron.index/index/cron_secret_key/{secret_key}`
+- 调度入口（HTTP）：`/common/cron.index/index?cron_secret_key={secret_key}`
 - 配置与日志：`cms_cron*` 相关表
 
 ## 组件能力
@@ -187,13 +187,13 @@ php think cron:clean
 HTTP 入口：
 
 ```text
-/common/cron.index/index/cron_secret_key/{secret_key}
+/common/cron.index/index?cron_secret_key={secret_key}
 ```
 
 可用以下方式触发：
 
 ```bash
-curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
+curl --get "https://your-domain/common/cron.index/index" --data-urlencode "cron_secret_key=你的密钥"
 ```
 
 返回示例：
@@ -204,6 +204,7 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 
 说明：
 
+- 必须显式配置非空 `secret_key` 后才能通过 HTTP 入口触发调度；若配置缺失或为空（含纯空白字符），HTTP 调度会直接拒绝并返回 `Secret key invalidated`（不影响 CLI `php think cron:run` 独立运行）
 - `secret_key` 不匹配会返回 `Secret key invalidated`
 - 调度被锁定时返回 `Cron is Locked`
 - 功能关闭时返回 `Cron status: stop`

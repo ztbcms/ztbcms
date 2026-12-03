@@ -49,9 +49,14 @@ class CronService extends BaseService
 
         // 可选密钥检测（Web 入口启用）
         if (!empty($options['check_secret'])) {
-            $expectedSecret = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
-            $providedSecret = (string) ($options['secret_key'] ?? '');
-            if (!hash_equals($expectedSecret, $providedSecret)) {
+            $expectedSecretRaw = $cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '';
+            $providedSecretRaw = $options['secret_key'] ?? '';
+            if (
+                !is_string($expectedSecretRaw)
+                || !is_string($providedSecretRaw)
+                || self::isBlankSecretKey($expectedSecretRaw)
+                || !hash_equals($expectedSecretRaw, $providedSecretRaw)
+            ) {
                 return self::createReturn(false, [
                     'reason' => self::STATUS_INVALID_SECRET,
                     'used_time' => 0,
@@ -177,6 +182,29 @@ class CronService extends BaseService
         }
         $cron = $query->order(['next_time' => 'ASC', 'cron_id' => 'ASC'])->find();
         return $cron instanceof CronModel ? $cron : null;
+    }
+
+    /**
+     * 去除调度密钥首尾的 ASCII 及 Unicode 空白/控制字符
+     *
+     * @param string $secret 原始密钥
+     * @return string
+     */
+    public static function trimSecretKey(string $secret): string
+    {
+        $trimmed = preg_replace('/^[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+|[\s\p{Z}\p{Cc}\x{FEFF}\x{200B}-\x{200D}\x{2060}]+$/u', '', $secret);
+        return is_string($trimmed) ? $trimmed : trim($secret);
+    }
+
+    /**
+     * 判断调度密钥是否为空或仅包含空白字符
+     *
+     * @param string $secret 密钥字符串
+     * @return bool
+     */
+    public static function isBlankSecretKey(string $secret): bool
+    {
+        return self::trimSecretKey($secret) === '';
     }
 
     /**
