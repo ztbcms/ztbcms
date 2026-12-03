@@ -3,8 +3,8 @@
 namespace app\common\model\cron;
 
 
-use app\common\service\cron\CronService;
 use think\Model;
+use app\common\service\cron\CronService;
 
 class CronModel extends Model
 {
@@ -19,6 +19,91 @@ class CronModel extends Model
     const OPEN_STATUS_OFF = 0;
 
     /**
+     * 是否已注册进程退出兜底回调
+     *
+     * @var bool
+     */
+    private static bool $shutdownHandlerRegistered = false;
+
+    /**
+     * 当前进程内处于执行中状态的日志上下文，键为 cron_log.id
+     *
+     * @var array<int, array{start_ms:int}>
+     */
+    private static array $activeProcessingLogs = [];
+
+    /**
+     * 注册处于执行中的任务日志并在首次调用时挂接进程退出兜底处理器
+     *
+     * @param int $logId   日志主键 ID
+     * @param int $startMs 开始毫秒时间戳
+     * @return void
+     */
+    private static function registerProcessingLog(int $logId, int $startMs): void
+    {
+        if ($logId <= 0) {
+            return;
+        }
+        self::$activeProcessingLogs[$logId] = ['start_ms' => $startMs];
+        if (!self::$shutdownHandlerRegistered) {
+            self::$shutdownHandlerRegistered = true;
+            register_shutdown_function([self::class, 'finalizeInterruptedLogs']);
+        }
+    }
+
+    /**
+     * 进程意外退出或发生致命错误时，将仍处于执行中的日志收敛为失败终态
+     *
+     * @return void
+     */
+    public static function finalizeInterruptedLogs(): void
+    {
+        if (empty(self::$activeProcessingLogs)) {
+            return;
+        }
+
+        $pending = self::$activeProcessingLogs;
+        self::$activeProcessingLogs = [];
+
+        $lastError = error_get_last();
+        $fatalTypes = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR];
+        if (is_array($lastError) && in_array($lastError['type'] ?? 0, $fatalTypes, true)) {
+            $rawMsg = sprintf(
+                '任务异常终止: %s (%s:%d)',
+                (string) ($lastError['message'] ?? ''),
+                (string) ($lastError['file'] ?? ''),
+                (int) ($lastError['line'] ?? 0)
+            );
+        } else {
+            $rawMsg = '任务进程提前退出（未正常返回）';
+        }
+
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $rawMsg);
+        $msg = substr(is_string($cleaned) ? $cleaned : $rawMsg, 0, 1000);
+        $now = time();
+        $endMs = intval(microtime(true) * 1000);
+
+        foreach ($pending as $logId => $meta) {
+            $useTime = $endMs - (int) ($meta['start_ms'] ?? $endMs);
+            if ($useTime <= 0) {
+                $useTime = 1;
+            }
+            try {
+                CronLogModel::where('id', (int) $logId)
+                    ->where('result', CronLogModel::RESULT_PROCESSING)
+                    ->update([
+                        'end_time' => $now,
+                        'result' => CronLogModel::RESULT_FAIL,
+                        'use_time' => $useTime,
+                        'result_msg' => $msg,
+                    ]);
+            } catch (\Throwable $e) {
+                // shutdown 阶段数据库句柄不可用时静默忽略，避免二次致命错误
+            }
+        }
+    }
+
+    /**
      * 执行任务
      * @return array
      */
@@ -27,13 +112,24 @@ class CronModel extends Model
         //载入文件
         $class = CronService::normalizeCronClass((string) $this->cron_file);
         $cronLog = new CronLogModel();
+        $cronLog->cron_id = (int) $this->cron_id;
         $cronLog->start_time = time();
-        $cronLog->cron_id = $this->cron_id;
+        $cronLog->end_time = 0;
+        $cronLog->result = CronLogModel::RESULT_PROCESSING;
+        $cronLog->use_time = 0;
+        $cronLog->result_msg = '';
         $start_time = intval(microtime(true) * 1000);
+        $logId = 0;
+
         try {
             if (!CronService::isValidCronClass($class)) {
                 throw new \InvalidArgumentException('非法的计划任务脚本类：' . $class);
             }
+            // 先写入执行中记录，确保状态页与日志页能实时展示正在执行的任务
+            $cronLog->save();
+            $logId = (int) $cronLog->id;
+            self::registerProcessingLog($logId, $start_time);
+
             $cron = new $class();
             $result_msg = $cron->run($this->cron_id);
             if (!$result_msg) {
@@ -47,19 +143,10 @@ class CronModel extends Model
             }
             //处理完成
             $result = CronLogModel::RESULT_SUCCESS;
-        } catch (\Exception $exception) {
-            // 异常
-            $this->errorCount++;
+        } catch (\Throwable $exception) {
+            // 异常或错误
             $errorStr = $exception->getMessage() . " \r\n" . $exception->getFile() . " 第 " . $exception->getLine() . " 行.\n";
             $errorStr .= $exception->getTraceAsString();
-
-            $result = CronLogModel::RESULT_FAIL;
-            $result_msg = $errorStr;
-        } catch (\Error $error) {
-            // 错误
-            $this->errorCount++;
-            $errorStr = $error->getMessage() . " \r\n" . $error->getFile() . " 第 " . $error->getLine() . " 行.\n";
-            $errorStr .= $error->getTraceAsString();
 
             $result = CronLogModel::RESULT_FAIL;
             $result_msg = $errorStr;
@@ -72,7 +159,22 @@ class CronModel extends Model
         $cronLog->result = $result;
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;
-        $cronLog->save();
+        try {
+            $cronLog->save();
+        } catch (\Throwable $saveException) {
+            // 若完整正文落库失败（如超长或字符集不兼容），仍收敛同一条记录到失败终态，避免残留执行中
+            $result = CronLogModel::RESULT_FAIL;
+            $rawSaveErr = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $saveException->getMessage());
+            $fallbackMsg = '执行日志保存失败: ' . substr(is_string($rawSaveErr) ? $rawSaveErr : '', 0, 500);
+            $cronLog->result = $result;
+            $cronLog->result_msg = $fallbackMsg;
+            $result_msg = $fallbackMsg;
+            $cronLog->save();
+        } finally {
+            if ($logId > 0) {
+                unset(self::$activeProcessingLogs[$logId]);
+            }
+        }
         return createReturn($result == CronLogModel::RESULT_SUCCESS, $cronLog, $result_msg);
     }
 
