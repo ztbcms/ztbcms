@@ -32,6 +32,7 @@ class CronService extends BaseService
      *                       - secret_key (string): 请求传入的调度私钥，默认 ''
      *                       - unlimited_time (bool): 是否解除脚本超时并忽略客户端断开，默认 false
      *                       - on_progress (callable|null): 调度进度回调 function(string $message): void
+     *                       - now (int|null): 可选固定调度基准时间戳，默认 null（使用实时 time()）
      * @return array 统一返回结构，data 中包含 reason、used_time、elapsed_time、total_amount、error_amount
      */
     public static function runScheduler(array $options = []): array
@@ -128,24 +129,32 @@ class CronService extends BaseService
                 ignore_user_abort(true);
             }
 
-            $startTime = time();
+            $fixedNow = isset($options['now']) && is_int($options['now']) ? $options['now'] : null;
+            $startTime = $fixedNow ?? time();
             $cronCount = 0;
             $errorCount = 0;
             $processedCronIds = [];
 
-            while ($cron = self::getNextDueCron($processedCronIds)) {
+            while ($cron = self::getNextDueCron($processedCronIds, $fixedNow)) {
                 $processedCronIds[] = $cron->cron_id;
                 $cronCount++;
 
+                $taskNow = $fixedNow ?? time();
                 list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
-                $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute);
+                $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
+                $updateData = [
+                    'modified_time' => $taskNow,
+                    'next_time' => $nexttime,
+                ];
+                if ($nexttime > CronModel::MAX_NEXT_TIME) {
+                    $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
+                    $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
+                    Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
+                }
 
                 try {
                     // 先推进下一次执行时间，防止单个任务执行耗时较长或失败时被重复调度
-                    CronModel::where('cron_id', $cron->cron_id)->update([
-                        'modified_time' => time(),
-                        'next_time' => $nexttime,
-                    ]);
+                    CronModel::where('cron_id', $cron->cron_id)->update($updateData);
                 } catch (\Throwable $e) {
                     $errorCount++;
                     $message = 'Update failed for cron_id=' . $cron->cron_id . ': ' . $e->getMessage();
@@ -159,7 +168,7 @@ class CronService extends BaseService
                 if ($progressCallback !== null) {
                     $progressCallback('Processing:' . $cron->cron_file);
                 }
-                $res = $cron->runAction();
+                $res = $cron->runAction($fixedNow);
                 if ($progressCallback !== null) {
                     $progressCallback('Processed :' . $cron->cron_file);
                 }
@@ -168,7 +177,7 @@ class CronService extends BaseService
                 }
             }
 
-            $endTime = time();
+            $endTime = $fixedNow ?? time();
             $elapsedTime = max(0, $endTime - $startTime);
             $logUseTime = $elapsedTime <= 0 ? 1 : $elapsedTime;
 
@@ -209,14 +218,15 @@ class CronService extends BaseService
     /**
      * 获取下一条待执行的已开启计划任务
      *
-     * @param array $excludeCronIds 本轮已处理过的任务 ID 列表，防止遗漏小 ID 任务或更新失败时死循环
+     * @param array    $excludeCronIds 本轮已处理过的任务 ID 列表，防止遗漏小 ID 任务或更新失败时死循环
+     * @param int|null $now            基准时间戳，默认当前时间
      * @return CronModel|null
      */
-    private static function getNextDueCron(array $excludeCronIds = []): ?CronModel
+    private static function getNextDueCron(array $excludeCronIds = [], ?int $now = null): ?CronModel
     {
         $query = CronModel::where([
             ['isopen', '=', CronModel::OPEN_STATUS_ON],
-            ['next_time', '<', time()],
+            ['next_time', '<=', $now ?? time()],
         ]);
         if (!empty($excludeCronIds)) {
             $query->where('cron_id', 'not in', $excludeCronIds);
