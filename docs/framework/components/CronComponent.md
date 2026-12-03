@@ -225,7 +225,7 @@ curl "https://your-domain/common/cron.index/index/cron_secret_key/你的密钥"
 
 - 检查 `cms_cron_config.enable_cron` 是否为 `1`
 - 检查任务是否开启（`isopen=1`）
-- 检查 `next_time` 是否小于当前时间
+- 检查 `next_time` 是否小于或等于当前时间
 - 检查系统 crontab 是否实际触发 `php think cron:run`
 
 ### 2. 提示已锁定

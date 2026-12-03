@@ -130,29 +130,42 @@ class CronModel extends Model
                 $nexttime = $candidate;
                 break;
             case 'week':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour && $day == $_week) {
-                    $nexttime += (7 - $_week + $day) * 86400;
-                } else {
-                    $nexttime += ($day < $_week ? 7 - $_week + $day : $day - $_week) * 86400;
+                $weekDay = (int) $day;
+                $weekHour = (int) $hour;
+                $normalizedWeekDay = (($weekDay % 7) + 7) % 7;
+                $dayOffset = ($normalizedWeekDay - $_week + 7) % 7;
+                $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset + 7, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'day':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour) {
-                    $nexttime += 86400;
+                $dayHour = (int) $hour;
+                $candidate = mktime($dayHour, 0, 0, $_month, $_day, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($dayHour, 0, 0, $_month, $_day + 1, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'hour':
-                $nexttime += $minute < $_minute ? 3600 + $minute * 60 : $minute * 60;
+                $hourMinute = (int) $minute;
+                $candidate = mktime($_hour, $hourMinute, 0, $_month, $_day, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($_hour + 1, $hourMinute, 0, $_month, $_day, $_year);
+                }
+                $nexttime = $candidate;
                 break;
             case 'now':
-                $nexttime = mktime($_hour, $_minute, 0, $_month, $_day, $_year);
-                $_time = $day * 24 * 60;
-                $_time += $hour * 60;
-                $_time += $minute;
-                $_time = $_time * 60;
-                $nexttime += $_time;
+                $nowDays = (int) $day;
+                $nowHours = (int) $hour;
+                $nowMinutes = (int) $minute;
+                $intervalSeconds = ($nowDays * 86400) + ($nowHours * 3600) + ($nowMinutes * 60);
+                $nexttime = mktime($_hour, $_minute, 0, $_month, $_day, $_year) + $intervalSeconds;
+                if ($nexttime <= $time) {
+                    // 若配置间隔异常或未超过当前秒，至少推进至下一分钟整点，保证严格晚于当前时间
+                    $nexttime = mktime($_hour, $_minute + 1, 0, $_month, $_day, $_year);
+                }
                 break;
         }
         return $nexttime;
@@ -235,34 +248,43 @@ class CronModel extends Model
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'week':
-                $day = $loopData['week_day'];
-                $hour = $loopData['week_hour'];
+                $day = self::_parseStrictInt($loopData['week_day'] ?? null, 0, 6);
+                $hour = self::_parseStrictInt($loopData['week_hour'] ?? null, 0, 23);
+                if ($day === null || $hour === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('week', $day, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'day':
-                $hour = $loopData['day_hour'];
+                $hour = self::_parseStrictInt($loopData['day_hour'] ?? null, 0, 23);
+                if ($hour === null) {
+                    return false;
+                }
                 $nextTime = self::getNextTime('day', 0, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = '0-' . $hour . '-0';
                 break;
             case 'hour':
-                $minute = $loopData['hour_minute'];
+                $minute = self::_parseStrictInt($loopData['hour_minute'] ?? null, 0, 59);
+                if ($minute === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('hour', 0, 0, $minute);
                 $loopDaytime = '0-0-' . $minute;
                 break;
             case 'now':
-                $time = (int)$loopData['now_time'];
-                $type = $loopData['now_type'];
-                if (!$time) {
+                $time = self::_parseStrictInt($loopData['now_time'] ?? null, 1, PHP_INT_MAX);
+                $type = $loopData['now_type'] ?? null;
+                if ($time === null || !is_string($type) || !in_array($type, ['minute', 'hour', 'day'], true)) {
                     return false;
                 }
-                $minute = $type == 'minute' ? $time : 0;
-                $hour = $type == 'hour' ? $time : 0;
-                $day = $type == 'day' ? $time : 0;
+                $minute = $type === 'minute' ? $time : 0;
+                $hour = $type === 'hour' ? $time : 0;
+                $day = $type === 'day' ? $time : 0;
                 $nexttime = self::getNextTime('now', $day, $hour, $minute);
                 $nextTime = $nexttime;
                 $loopDaytime = $day . '-' . $hour . '-' . $minute;
