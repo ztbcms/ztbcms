@@ -17,6 +17,7 @@ class CronModel extends Model
     protected $pk = '';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
+    const MAX_NEXT_TIME = 4294967295;
     const MAX_RESULT_MSG_BYTES = 65535;
 
     /**
@@ -45,11 +46,21 @@ class CronModel extends Model
      */
     private static function _sanitizeUtf8(string $value): string
     {
-        if (function_exists('mb_convert_encoding')) {
-            return (string) mb_convert_encoding($value, 'UTF-8', 'UTF-8');
-        }
-        $converted = @iconv('UTF-8', 'UTF-8//IGNORE', $value);
-        return is_string($converted) ? $converted : $value;
+        $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE);
+        $decoded = is_string($encoded) ? json_decode($encoded, true) : '';
+        return is_string($decoded) ? $decoded : '';
+    }
+
+    /**
+     * 清理四字节 UTF-8 字符以兼容默认 MySQL utf8 字符集连接下的纯文本写入
+     *
+     * @param string $value 已规范化为合法 UTF-8 的字符串
+     * @return string
+     */
+    private static function _stripFourByteChars(string $value): string
+    {
+        $cleaned = preg_replace('/[\x{10000}-\x{10FFFF}]/u', '?', $value);
+        return is_string($cleaned) ? $cleaned : $value;
     }
 
     /**
@@ -74,7 +85,7 @@ class CronModel extends Model
     }
 
     /**
-     * 序列化并裁剪任务返回日志，避免无效 UTF-8 丢失消息或超出 TEXT 字段 65535 字节上限阻断调度
+     * 序列化并裁剪任务返回日志（采用 ASCII 转义兼容传统 utf8 字符集，且严格控制在 65535 字节内）
      *
      * @param mixed $payload  日志正文原始值（字符串或结构化数据）
      * @param int   $maxBytes 最大字节数，默认 MySQL TEXT 上限 65535
@@ -82,10 +93,10 @@ class CronModel extends Model
      */
     private static function _formatResultMessage($payload, int $maxBytes = self::MAX_RESULT_MSG_BYTES): string
     {
-        $jsonFlags = JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE;
+        $jsonFlags = JSON_INVALID_UTF8_SUBSTITUTE;
 
         if (is_string($payload)) {
-            $sanitized = self::_sanitizeUtf8($payload);
+            $sanitized = self::_stripFourByteChars(self::_sanitizeUtf8($payload));
             if (strlen($sanitized) <= $maxBytes) {
                 return $sanitized;
             }
@@ -94,10 +105,7 @@ class CronModel extends Model
         }
 
         $encoded = json_encode($payload, $jsonFlags);
-        if (!is_string($encoded)) {
-            $encoded = self::_sanitizeUtf8(var_export($payload, true));
-        }
-        if (strlen($encoded) <= $maxBytes) {
+        if (is_string($encoded) && strlen($encoded) <= $maxBytes) {
             return $encoded;
         }
 
@@ -112,21 +120,34 @@ class CronModel extends Model
                 ? self::_sanitizeUtf8((string) $payload['msg'])
                 : '';
 
-            // 限制 code 最大预算，优先将可用空间留给可读的 msg，确保始终输出合法 JSON
+            // 按最终 JSON 字节上限控制 code，避免控制字符或 unicode 转义挤占 msg 空间
             if (array_key_exists('code', $payload)) {
                 $rawCode = $payload['code'];
-                if (is_int($rawCode) || is_float($rawCode) || is_bool($rawCode) || $rawCode === null) {
+                if (is_int($rawCode) || is_bool($rawCode) || (is_float($rawCode) && is_finite($rawCode)) || $rawCode === null) {
                     $compact['code'] = $rawCode;
                 } else {
                     $codeStr = is_scalar($rawCode)
                         ? self::_sanitizeUtf8((string) $rawCode)
                         : (json_encode($rawCode, $jsonFlags) ?: '');
-                    $maxCodeBytes = max(16, min(1024, intdiv($maxBytes, 8)));
-                    if (strlen($codeStr) > $maxCodeBytes) {
-                        $codeSuffix = '...[truncated]';
-                        $codeStr = self::_truncateUtf8Bytes($codeStr, max(0, $maxCodeBytes - strlen($codeSuffix))) . $codeSuffix;
+                    $maxCodeJsonBytes = 512;
+                    $lowCode = 0;
+                    $highCode = strlen($codeStr);
+                    $bestCode = '';
+                    while ($lowCode <= $highCode) {
+                        $mid = intdiv($lowCode + $highCode, 2);
+                        $candCode = self::_truncateUtf8Bytes($codeStr, $mid);
+                        if ($mid < strlen($codeStr)) {
+                            $candCode .= '...';
+                        }
+                        $candJson = json_encode($candCode, $jsonFlags);
+                        if (is_string($candJson) && strlen($candJson) <= $maxCodeJsonBytes) {
+                            $bestCode = $candCode;
+                            $lowCode = $mid + 1;
+                        } else {
+                            $highCode = $mid - 1;
+                        }
                     }
-                    $compact['code'] = $codeStr;
+                    $compact['code'] = $bestCode;
                 }
             }
 
@@ -134,7 +155,6 @@ class CronModel extends Model
                 $compact['data'] = '[truncated]';
             }
 
-            // 按字节预算裁剪 msg；先扣除固定骨架字节，再二分/收敛直到 json_encode 结果 <= $maxBytes
             $compact['msg'] = '';
             $skeleton = json_encode($compact, $jsonFlags);
             $skeletonLen = is_string($skeleton) ? strlen($skeleton) : 128;
@@ -142,7 +162,7 @@ class CronModel extends Model
 
             if ($rawMsg !== '' && $availBytes > 0) {
                 $low = 0;
-                $high = min(strlen($rawMsg), $availBytes);
+                $high = strlen($rawMsg);
                 $bestMsg = '';
                 while ($low <= $high) {
                     $mid = intdiv($low + $high, 2);
@@ -177,20 +197,26 @@ class CronModel extends Model
             }
         }
 
+        $fallbackText = self::_stripFourByteChars(self::_sanitizeUtf8(is_string($encoded) ? $encoded : var_export($payload, true)));
+        if (strlen($fallbackText) <= $maxBytes) {
+            return $fallbackText;
+        }
         $suffix = '...[truncated]';
-        return self::_truncateUtf8Bytes($encoded, max(0, $maxBytes - strlen($suffix))) . $suffix;
+        return self::_truncateUtf8Bytes($fallbackText, max(0, $maxBytes - strlen($suffix))) . $suffix;
     }
 
     /**
      * 执行任务
+     *
+     * @param int|null $now 可选基准时间戳，默认使用实时 time()
      * @return array
      */
-    public function runAction()
+    public function runAction(?int $now = null)
     {
         //载入文件
         $class = CronService::normalizeCronClass((string) $this->cron_file);
         $cronLog = new CronLogModel();
-        $cronLog->start_time = time();
+        $cronLog->start_time = $now ?? time();
         $cronLog->cron_id = $this->cron_id;
         $start_time = intval(microtime(true) * 1000);
         try {
@@ -223,7 +249,7 @@ class CronModel extends Model
             $use_time = ($end_time - $start_time) <= 0 ? 1 : $end_time - $start_time;
         }
 
-        $cronLog->end_time = time();
+        $cronLog->end_time = $now ?? time();
         $cronLog->result = $result;
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;
@@ -285,29 +311,48 @@ class CronModel extends Model
                 $nexttime = $candidate;
                 break;
             case 'week':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour && $day == $_week) {
-                    $nexttime += (7 - $_week + $day) * 86400;
-                } else {
-                    $nexttime += ($day < $_week ? 7 - $_week + $day : $day - $_week) * 86400;
+                $weekDay = (int) $day;
+                $weekHour = (int) $hour;
+                $normalizedWeekDay = (($weekDay % 7) + 7) % 7;
+                $dayOffset = ($normalizedWeekDay - $_week + 7) % 7;
+                $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($weekHour, 0, 0, $_month, $_day + $dayOffset + 7, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'day':
-                $nexttime += ($hour < $_hour ? -($_hour - $hour) : $hour - $_hour) * 3600;
-                if ($hour <= $_hour) {
-                    $nexttime += 86400;
+                $dayHour = (int) $hour;
+                $candidate = mktime($dayHour, 0, 0, $_month, $_day, $_year);
+                if ($candidate <= $time) {
+                    $candidate = mktime($dayHour, 0, 0, $_month, $_day + 1, $_year);
                 }
+                $nexttime = $candidate;
                 break;
             case 'hour':
-                $nexttime += $minute < $_minute ? 3600 + $minute * 60 : $minute * 60;
+                $hourMinute = max(0, min(59, (int) $minute));
+                $minuteStart = $time - ((int) date('s', $time));
+                // 按实际时间戳顺序查找严格晚于 $time 的下一个匹配分钟，避免 DST 回拨导致时间倒退
+                $probe = $minuteStart + 60;
+                for ($step = 0; $step < 120; $step++) {
+                    if ((int) date('i', $probe) === $hourMinute) {
+                        break;
+                    }
+                    $probe += 60;
+                }
+                $nexttime = $probe;
                 break;
             case 'now':
-                $nexttime = mktime($_hour, $_minute, 0, $_month, $_day, $_year);
-                $_time = $day * 24 * 60;
-                $_time += $hour * 60;
-                $_time += $minute;
-                $_time = $_time * 60;
-                $nexttime += $_time;
+                $nowDays = (int) $day;
+                $nowHours = (int) $hour;
+                $nowMinutes = (int) $minute;
+                $intervalSeconds = ($nowDays * 86400) + ($nowHours * 3600) + ($nowMinutes * 60);
+                $minuteStart = $time - ((int) date('s', $time));
+                $nexttime = $minuteStart + $intervalSeconds;
+                if ($nexttime <= $time) {
+                    // 若配置间隔异常或未超过当前秒，在真实时间轴上推进至下一分钟起点，保证严格晚于当前时间
+                    $nexttime = $minuteStart + 60;
+                }
                 break;
         }
         return $nexttime;
@@ -354,6 +399,9 @@ class CronModel extends Model
         if (is_int($value)) {
             $intVal = $value;
         } elseif (is_string($value) && preg_match('/\A[0-9]+\z/', $value) === 1) {
+            if ((float) $value < (float) $min || (float) $value > (float) $max) {
+                return null;
+            }
             $intVal = (int) $value;
         } else {
             return null;
@@ -390,35 +438,59 @@ class CronModel extends Model
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'week':
-                $day = $loopData['week_day'];
-                $hour = $loopData['week_hour'];
+                $day = self::_parseStrictInt($loopData['week_day'] ?? null, 0, 6);
+                $hour = self::_parseStrictInt($loopData['week_hour'] ?? null, 0, 23);
+                if ($day === null || $hour === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('week', $day, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = $day . '-' . $hour . '-0';
                 break;
             case 'day':
-                $hour = $loopData['day_hour'];
+                $hour = self::_parseStrictInt($loopData['day_hour'] ?? null, 0, 23);
+                if ($hour === null) {
+                    return false;
+                }
                 $nextTime = self::getNextTime('day', 0, $hour);
                 //循环类型时间（日-时-分）
                 $loopDaytime = '0-' . $hour . '-0';
                 break;
             case 'hour':
-                $minute = $loopData['hour_minute'];
+                $minute = self::_parseStrictInt($loopData['hour_minute'] ?? null, 0, 59);
+                if ($minute === null) {
+                    return false;
+                }
                 //获取 计划任务 下一次执行时间
                 $nextTime = self::getNextTime('hour', 0, 0, $minute);
                 $loopDaytime = '0-0-' . $minute;
                 break;
             case 'now':
-                $time = (int)$loopData['now_time'];
-                $type = $loopData['now_type'];
-                if (!$time) {
+                $type = $loopData['now_type'] ?? null;
+                $unitSecondsMap = [
+                    'minute' => 60,
+                    'hour' => 3600,
+                    'day' => 86400,
+                ];
+                if (!is_string($type) || !isset($unitSecondsMap[$type])) {
                     return false;
                 }
-                $minute = $type == 'minute' ? $time : 0;
-                $hour = $type == 'hour' ? $time : 0;
-                $day = $type == 'day' ? $time : 0;
-                $nexttime = self::getNextTime('now', $day, $hour, $minute);
+                $unitSeconds = $unitSecondsMap[$type];
+                $nowTs = time();
+                $minuteStart = $nowTs - ((int) date('s', $nowTs));
+                $maxIntervalCount = intdiv(max(0, self::MAX_NEXT_TIME - $minuteStart), $unitSeconds);
+                if ($maxIntervalCount < 1) {
+                    return false;
+                }
+                $time = self::_parseStrictInt($loopData['now_time'] ?? null, 1, $maxIntervalCount);
+                if ($time === null) {
+                    return false;
+                }
+                $minute = $type === 'minute' ? $time : 0;
+                $hour = $type === 'hour' ? $time : 0;
+                $day = $type === 'day' ? $time : 0;
+                $nexttime = self::getNextTime('now', $day, $hour, $minute, $nowTs);
                 $nextTime = $nexttime;
                 $loopDaytime = $day . '-' . $hour . '-' . $minute;
                 break;

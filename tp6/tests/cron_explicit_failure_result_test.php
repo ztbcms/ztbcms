@@ -175,6 +175,47 @@ class CronNearLimitCodeFailureTask extends CronScript
 }
 
 /**
+ * 返回包含四字节 emoji 字符的失败结构脚本
+ */
+class CronEmojiFailureTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        return self::createReturn(false, ['cron_id' => $cronId], 'emoji失败_🧪_详情');
+    }
+}
+
+/**
+ * 抛出包含四字节 emoji 字符异常的脚本
+ */
+class CronEmojiThrowTask extends CronScript
+{
+    public function run($cronId)
+    {
+        throw new RuntimeException('emoji异常_🧪_' . str_repeat('x', 70000));
+    }
+}
+
+/**
+ * 校验原始日志文本或其 JSON 解码后的 msg 字段是否包含指定子串
+ *
+ * @param string $rawMsg         原始 result_msg
+ * @param string $expectedSubstr 期望子串
+ * @return bool
+ */
+function containsExpectedResultText(string $rawMsg, string $expectedSubstr): bool
+{
+    if (strpos($rawMsg, $expectedSubstr) !== false) {
+        return true;
+    }
+    $decoded = json_decode($rawMsg, true);
+    return is_array($decoded)
+        && isset($decoded['msg'])
+        && is_scalar($decoded['msg'])
+        && strpos((string) $decoded['msg'], $expectedSubstr) !== false;
+}
+
+/**
  * 断言条件成立
  *
  * @param bool   $condition 条件表达式
@@ -339,7 +380,7 @@ try {
         $manualLog = CronLogModel::where('cron_id', $id)->order('id', 'DESC')->find();
         assertExplicitFailure(
             $manualLog && (int) $manualLog->result === CronLogModel::RESULT_FAIL
-            && strpos((string) $manualLog->result_msg, $expectedMsgSubstr) !== false,
+            && containsExpectedResultText((string) $manualLog->result_msg, $expectedMsgSubstr),
             $cls . ' 手动执行日志应记为 FAIL 且保留错误信息'
         );
         $manualLogId = (int) $manualLog->id;
@@ -360,7 +401,7 @@ try {
         assertExplicitFailure(
             $cronLogLatest && (int) $cronLogLatest->id > $manualLogId
             && (int) $cronLogLatest->result === CronLogModel::RESULT_FAIL
-            && strpos((string) $cronLogLatest->result_msg, $expectedMsgSubstr) !== false,
+            && containsExpectedResultText((string) $cronLogLatest->result_msg, $expectedMsgSubstr),
             $cls . ' 调度后最新任务日志应为新写入记录且记为 FAIL'
         );
 
@@ -497,6 +538,41 @@ try {
         '无效 UTF-8 失败消息不得丢失为 null，实际: ' . ($utf8Log ? (string) $utf8Log->result_msg : 'null')
     );
 
+    // 1.3 四字节 emoji 在结构化日志（ASCII 转义）与异常文本日志（替换四字节字符）中均兼容传统 utf8 字符集
+    Db::execute('DELETE FROM cron');
+    Db::execute('DELETE FROM cron_log');
+    Db::execute('DELETE FROM cron_scheduling_log');
+    $emojiFailId = $seedCron(CronEmojiFailureTask::class, true);
+    $emojiThrowId = $seedCron(CronEmojiThrowTask::class, true);
+    $emojiSchedRes = CronService::runScheduler([]);
+    assertExplicitFailure(
+        ($emojiSchedRes['data']['total_amount'] ?? -1) === 2
+        && ($emojiSchedRes['data']['error_amount'] ?? -1) === 2,
+        '含四字节 emoji 的失败与异常任务调度 error_amount 必须为 2'
+    );
+    $emojiFailLog = CronLogModel::where('cron_id', $emojiFailId)->order('id', 'DESC')->find();
+    $emojiFailMsg = $emojiFailLog ? (string) $emojiFailLog->result_msg : '';
+    $emojiFailDecoded = json_decode($emojiFailMsg, true);
+    assertExplicitFailure(
+        $emojiFailLog && (int) $emojiFailLog->result === CronLogModel::RESULT_FAIL
+        && strlen($emojiFailMsg) <= CronModel::MAX_RESULT_MSG_BYTES
+        && preg_match('/[\x{10000}-\x{10FFFF}]/u', $emojiFailMsg) === 0
+        && is_array($emojiFailDecoded)
+        && ($emojiFailDecoded['status'] ?? null) === false
+        && ($emojiFailDecoded['msg'] ?? '') === 'emoji失败_🧪_详情',
+        '结构化 emoji 失败日志应使用 ASCII 转义、不含原始四字节字符且完整还原 msg'
+    );
+    $emojiThrowLog = CronLogModel::where('cron_id', $emojiThrowId)->order('id', 'DESC')->find();
+    $emojiThrowMsg = $emojiThrowLog ? (string) $emojiThrowLog->result_msg : '';
+    assertExplicitFailure(
+        $emojiThrowLog && (int) $emojiThrowLog->result === CronLogModel::RESULT_FAIL
+        && strlen($emojiThrowMsg) <= CronModel::MAX_RESULT_MSG_BYTES
+        && preg_match('//u', $emojiThrowMsg) === 1
+        && preg_match('/[\x{10000}-\x{10FFFF}]/u', $emojiThrowMsg) === 0
+        && strpos($emojiThrowMsg, 'emoji异常_') === 0,
+        '异常 emoji 失败日志必须清理四字节字符并保持合法 UTF-8'
+    );
+
     // 2. 向后兼容（统计数组不含 status 键、createReturn(true)、null、标量 0）：手动执行成功 + 日志成功 + 调度 error_count = 0
     $successClasses = [
         [CronLegacyStatsArrayTask::class, '"error":2'],
@@ -521,7 +597,7 @@ try {
         $manualLog = CronLogModel::where('cron_id', $id)->order('id', 'DESC')->find();
         assertExplicitFailure(
             $manualLog && (int) $manualLog->result === CronLogModel::RESULT_SUCCESS
-            && strpos((string) $manualLog->result_msg, $expectedMsgSubstr) !== false,
+            && containsExpectedResultText((string) $manualLog->result_msg, $expectedMsgSubstr),
             $cls . ' 日志应记为 SUCCESS 且保留正文，实际: ' . ($manualLog ? $manualLog->result_msg : 'null')
         );
 
