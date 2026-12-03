@@ -153,6 +153,28 @@ class CronInvalidUtf8FailureTask extends CronScript
 }
 
 /**
+ * 返回超长字符串 code（70000 字节）搭配短中文 msg 的失败脚本
+ */
+class CronOversizedCodeFailureTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        return self::createReturn(false, ['cron_id' => $cronId], '中文原因_短消息', str_repeat('E', 70000));
+    }
+}
+
+/**
+ * 返回接近上限字符串 code（65480 字节）搭配短中文 msg 的失败脚本
+ */
+class CronNearLimitCodeFailureTask extends CronScript
+{
+    public function run($cronId): array
+    {
+        return self::createReturn(false, ['cron_id' => $cronId], '中文原因_边界短消息', str_repeat('B', 65480));
+    }
+}
+
+/**
  * 断言条件成立
  *
  * @param bool   $condition 条件表达式
@@ -376,6 +398,7 @@ try {
         && strlen((string) $manualOverLog->result_msg) <= CronModel::MAX_RESULT_MSG_BYTES,
         '超长失败日志必须安全裁剪至 TEXT 上限内'
     );
+    $manualOverLogId = (int) $manualOverLog->id;
     $overDecoded = json_decode((string) $manualOverLog->result_msg, true);
     assertExplicitFailure(
         is_array($overDecoded)
@@ -392,11 +415,65 @@ try {
         && ($overSchedRes['data']['error_amount'] ?? -1) === 1,
         '同轮包含超长失败与正常任务时，应继续执行全部任务且 error_amount=1: ' . json_encode($overSchedRes, JSON_UNESCAPED_UNICODE)
     );
+    $overSchedSummary = CronSchedulingLogModel::order('id', 'DESC')->find();
+    assertExplicitFailure(
+        $overSchedSummary && (int) $overSchedSummary->error_count === 1 && (int) $overSchedSummary->cron_count === 2,
+        '超长失败同轮调度的持久化汇总 error_count 必须为 1 且 cron_count 为 2'
+    );
+    $schedOverLog = CronLogModel::where('cron_id', $oversizedId)->order('id', 'DESC')->find();
+    $schedOverDecoded = $schedOverLog ? json_decode((string) $schedOverLog->result_msg, true) : null;
+    assertExplicitFailure(
+        $schedOverLog && (int) $schedOverLog->id > $manualOverLogId
+        && (int) $schedOverLog->result === CronLogModel::RESULT_FAIL
+        && strlen((string) $schedOverLog->result_msg) <= CronModel::MAX_RESULT_MSG_BYTES
+        && is_array($schedOverDecoded)
+        && ($schedOverDecoded['status'] ?? null) === false
+        && ($schedOverDecoded['code'] ?? null) === 400
+        && ($schedOverDecoded['truncated'] ?? false) === true,
+        '调度为超长失败任务新写入的日志必须可解析且不超过 65535 字节'
+    );
     $followLog = CronLogModel::where('cron_id', $followOkId)->order('id', 'DESC')->find();
     assertExplicitFailure(
         $followLog && (int) $followLog->result === CronLogModel::RESULT_SUCCESS,
         '同轮后续正常任务应成功执行并写入日志'
     );
+
+    // 1.1.1 超长 code（70000 字节）与接近上限 code（65480 字节）均应输出有效 JSON 并完整保留可读 msg
+    foreach ([
+        [CronOversizedCodeFailureTask::class, '中文原因_短消息'],
+        [CronNearLimitCodeFailureTask::class, '中文原因_边界短消息'],
+    ] as [$codeCls, $expectedShortMsg]) {
+        Db::execute('DELETE FROM cron');
+        Db::execute('DELETE FROM cron_log');
+        Db::execute('DELETE FROM cron_scheduling_log');
+
+        $codeTaskId = $seedCron($codeCls, true);
+        $codeManualRes = $runManual($codeTaskId);
+        assertExplicitFailure(($codeManualRes['status'] ?? true) === false, $codeCls . ' 手动执行应失败');
+        $codeManualLog = CronLogModel::where('cron_id', $codeTaskId)->order('id', 'DESC')->find();
+        $codeManualLogId = $codeManualLog ? (int) $codeManualLog->id : 0;
+
+        $codeSchedRes = CronService::runScheduler([]);
+        assertExplicitFailure(
+            ($codeSchedRes['data']['error_amount'] ?? -1) === 1,
+            $codeCls . ' 调度 error_amount 必须为 1'
+        );
+        $codeSchedLog = CronLogModel::where('cron_id', $codeTaskId)->order('id', 'DESC')->find();
+        assertExplicitFailure(
+            $codeSchedLog && (int) $codeSchedLog->id > $codeManualLogId
+            && (int) $codeSchedLog->result === CronLogModel::RESULT_FAIL
+            && strlen((string) $codeSchedLog->result_msg) <= CronModel::MAX_RESULT_MSG_BYTES,
+            $codeCls . ' 调度新写入日志应标记 FAIL 且字节数不越界'
+        );
+        $codeDecoded = json_decode((string) $codeSchedLog->result_msg, true);
+        assertExplicitFailure(
+            is_array($codeDecoded)
+            && ($codeDecoded['status'] ?? null) === false
+            && ($codeDecoded['truncated'] ?? false) === true
+            && ($codeDecoded['msg'] ?? null) === $expectedShortMsg,
+            $codeCls . ' 必须输出有效 JSON 且完整保留短 msg，实际: ' . (string) $codeSchedLog->result_msg
+        );
+    }
 
     // 1.2 无效 UTF-8 字节不得使 msg 丢失为 null，仍应记失败并增加调度错误数
     Db::execute('DELETE FROM cron');

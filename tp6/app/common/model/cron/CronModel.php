@@ -106,39 +106,71 @@ class CronModel extends Model
             if (array_key_exists('status', $payload)) {
                 $compact['status'] = (bool) $payload['status'];
             }
-            if (array_key_exists('code', $payload)) {
-                $compact['code'] = $payload['code'];
-            }
             $compact['truncated'] = true;
 
             $rawMsg = isset($payload['msg']) && is_scalar($payload['msg'])
                 ? self::_sanitizeUtf8((string) $payload['msg'])
                 : '';
 
-            // 优先保留 status/code/truncated 与截断后的 msg；若仍留有充足预算再尝试附带截断 data 提示
-            $baseEmpty = $compact;
-            $baseEmpty['msg'] = '';
-            $baseEmpty['data'] = '[truncated]';
-            $baseJson = json_encode($baseEmpty, $jsonFlags);
-            $overhead = is_string($baseJson) ? strlen($baseJson) : 128;
-            // JSON 字符串转义可能膨胀，预留 4 倍余量后如仍超限则循环收窄 msg
-            $msgBudget = max(0, intdiv(max(0, $maxBytes - $overhead), 2));
-            $compact['msg'] = self::_truncateUtf8Bytes($rawMsg, $msgBudget);
+            // 限制 code 最大预算，优先将可用空间留给可读的 msg，确保始终输出合法 JSON
+            if (array_key_exists('code', $payload)) {
+                $rawCode = $payload['code'];
+                if (is_int($rawCode) || is_float($rawCode) || is_bool($rawCode) || $rawCode === null) {
+                    $compact['code'] = $rawCode;
+                } else {
+                    $codeStr = is_scalar($rawCode)
+                        ? self::_sanitizeUtf8((string) $rawCode)
+                        : (json_encode($rawCode, $jsonFlags) ?: '');
+                    $maxCodeBytes = max(16, min(1024, intdiv($maxBytes, 8)));
+                    if (strlen($codeStr) > $maxCodeBytes) {
+                        $codeSuffix = '...[truncated]';
+                        $codeStr = self::_truncateUtf8Bytes($codeStr, max(0, $maxCodeBytes - strlen($codeSuffix))) . $codeSuffix;
+                    }
+                    $compact['code'] = $codeStr;
+                }
+            }
+
             if (array_key_exists('data', $payload)) {
                 $compact['data'] = '[truncated]';
             }
 
-            $candidate = json_encode($compact, $jsonFlags);
-            while (is_string($candidate) && strlen($candidate) > $maxBytes && $compact['msg'] !== '') {
-                $msgBudget = intdiv($msgBudget, 2);
-                $compact['msg'] = self::_truncateUtf8Bytes($rawMsg, $msgBudget);
-                $candidate = json_encode($compact, $jsonFlags);
+            // 按字节预算裁剪 msg；先扣除固定骨架字节，再二分/收敛直到 json_encode 结果 <= $maxBytes
+            $compact['msg'] = '';
+            $skeleton = json_encode($compact, $jsonFlags);
+            $skeletonLen = is_string($skeleton) ? strlen($skeleton) : 128;
+            $availBytes = max(0, $maxBytes - $skeletonLen);
+
+            if ($rawMsg !== '' && $availBytes > 0) {
+                $low = 0;
+                $high = min(strlen($rawMsg), $availBytes);
+                $bestMsg = '';
+                while ($low <= $high) {
+                    $mid = intdiv($low + $high, 2);
+                    $candidateMsg = self::_truncateUtf8Bytes($rawMsg, $mid);
+                    $compact['msg'] = $candidateMsg;
+                    $candidateJson = json_encode($compact, $jsonFlags);
+                    if (is_string($candidateJson) && strlen($candidateJson) <= $maxBytes) {
+                        $bestMsg = $candidateMsg;
+                        $low = $mid + 1;
+                    } else {
+                        $high = $mid - 1;
+                    }
+                }
+                $compact['msg'] = $bestMsg;
             }
+
+            $candidate = json_encode($compact, $jsonFlags);
             if (is_string($candidate) && strlen($candidate) <= $maxBytes) {
                 return $candidate;
             }
 
-            unset($compact['data'], $compact['msg']);
+            unset($compact['data']);
+            $candidate = json_encode($compact, $jsonFlags);
+            if (is_string($candidate) && strlen($candidate) <= $maxBytes) {
+                return $candidate;
+            }
+
+            unset($compact['msg'], $compact['code']);
             $fallbackJson = json_encode($compact, $jsonFlags);
             if (is_string($fallbackJson) && strlen($fallbackJson) <= $maxBytes) {
                 return $fallbackJson;
