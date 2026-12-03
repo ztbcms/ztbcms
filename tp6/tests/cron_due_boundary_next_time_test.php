@@ -121,12 +121,14 @@ try {
     );
 
     date_default_timezone_set('America/Santiago');
-    $santiagoBase = strtotime('2026-04-04 23:59:30 -03:00');
-    $santiagoNext = CronModel::getNextTime('now', 0, 0, 1, $santiagoBase);
-    assertCronDueBoundary(
-        $santiagoNext === ($santiagoBase + 30) && $santiagoNext > $santiagoBase,
-        'America/Santiago 夏令时回拨下 now 1 分钟间隔必须严格递增，实际 diff=' . ($santiagoNext - $santiagoBase)
-    );
+    foreach (['2026-04-04 23:59:30 -03:00', '2026-04-04 23:00:30 -04:00'] as $santiagoStr) {
+        $santiagoBase = strtotime($santiagoStr);
+        $santiagoNext = CronModel::getNextTime('now', 0, 0, 1, $santiagoBase);
+        assertCronDueBoundary(
+            $santiagoNext === ($santiagoBase + 30) && $santiagoNext > $santiagoBase,
+            'America/Santiago 夏令时回拨（' . $santiagoStr . '）下 now 1 分钟间隔必须严格递增，实际 diff=' . ($santiagoNext - $santiagoBase)
+        );
+    }
     date_default_timezone_set('Asia/Shanghai');
 
     // 校验 week/day/hour/now 在 getLoopData 中拒绝非法字符、尾随换行与 INT UNSIGNED 溢出，保留合法最大值与字符串
@@ -205,9 +207,9 @@ try {
         loop_daytime VARCHAR(50) NOT NULL DEFAULT "",
         cron_file VARCHAR(512) NOT NULL DEFAULT "",
         isopen INTEGER NOT NULL DEFAULT 1,
-        created_time INTEGER NOT NULL DEFAULT 0,
-        modified_time INTEGER NOT NULL DEFAULT 0,
-        next_time INTEGER NOT NULL DEFAULT 0,
+        created_time INTEGER NOT NULL DEFAULT 0 CHECK (created_time BETWEEN 0 AND 4294967295),
+        modified_time INTEGER NOT NULL DEFAULT 0 CHECK (modified_time BETWEEN 0 AND 4294967295),
+        next_time INTEGER NOT NULL DEFAULT 0 CHECK (next_time BETWEEN 0 AND 4294967295),
         data TEXT
     )');
     Db::execute('CREATE TABLE cron_scheduling_log (
@@ -304,6 +306,45 @@ try {
             $sameHourLater . ' 同小时再次调度不得重跑，累计执行次数应保持为 1'
         );
     }
+
+    // 2.3 独立场景：已保存的合法长间隔任务（25000天）首次到期时再算会溢出 uint32，调度时必须执行该轮并安全持久化
+    Db::name('cron')->where('cron_id', 1)->update(['isopen' => CronModel::OPEN_STATUS_OFF]);
+    $longLoop = CronModel::getLoopData('now', ['now_time' => 25000, 'now_type' => 'day']);
+    assertCronDueBoundary(is_array($longLoop) && $longLoop[0] <= CronModel::MAX_NEXT_TIME, '25000天长间隔首次保存应合法');
+    Db::name('cron')->insert([
+        'cron_id' => 2,
+        'type' => 0,
+        'subject' => '长间隔边界任务',
+        'loop_type' => 'now',
+        'loop_daytime' => $longLoop[1],
+        'cron_file' => CronDueBoundaryTestTask::class,
+        'isopen' => CronModel::OPEN_STATUS_ON,
+        'created_time' => time(),
+        'modified_time' => 0,
+        'next_time' => $longLoop[0],
+        'data' => '',
+    ]);
+    CronDueBoundaryTestTask::$executedCount = 0;
+    $resLongDue = CronService::runScheduler(['now' => $longLoop[0]]);
+    assertCronDueBoundary(
+        ($resLongDue['data']['total_amount'] ?? -1) === 1
+        && ($resLongDue['data']['error_amount'] ?? -1) === 0
+        && CronDueBoundaryTestTask::$executedCount === 1,
+        '25000天长间隔到期时本次任务必须执行 1 次且不报错，实际: ' . json_encode($resLongDue, JSON_UNESCAPED_UNICODE)
+    );
+    $longRow = Db::name('cron')->where('cron_id', 2)->find();
+    assertCronDueBoundary(
+        (int) ($longRow['next_time'] ?? 0) === CronModel::MAX_NEXT_TIME
+        && (int) ($longRow['isopen'] ?? -1) === CronModel::OPEN_STATUS_OFF,
+        '重算溢出 uint32 时应将 next_time 钳制到 MAX_NEXT_TIME 并关闭后续调度'
+    );
+    $resLongAgain = CronService::runScheduler(['now' => $longLoop[0] + 60]);
+    assertCronDueBoundary(
+        ($resLongAgain['data']['total_amount'] ?? -1) === 0 && CronDueBoundaryTestTask::$executedCount === 1,
+        '溢出后关闭的任务在下一轮不得重复执行'
+    );
+    Db::name('cron')->where('cron_id', 2)->delete();
+    Db::name('cron')->where('cron_id', 1)->update(['isopen' => CronModel::OPEN_STATUS_ON]);
 
     // 3. 验证不传入 now（默认实时 time()）时也能正常调度并把 next_time 推至未来
     CronDueBoundaryTestTask::$executedCount = 0;

@@ -106,13 +106,19 @@ class CronService extends BaseService
                 $taskNow = $fixedNow ?? time();
                 list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
                 $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
+                $updateData = [
+                    'modified_time' => $taskNow,
+                    'next_time' => $nexttime,
+                ];
+                if ($nexttime > CronModel::MAX_NEXT_TIME) {
+                    $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
+                    $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
+                    Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
+                }
 
                 try {
                     // 先推进下一次执行时间，防止单个任务执行耗时较长或失败时被重复调度
-                    CronModel::where('cron_id', $cron->cron_id)->update([
-                        'modified_time' => $taskNow,
-                        'next_time' => $nexttime,
-                    ]);
+                    CronModel::where('cron_id', $cron->cron_id)->update($updateData);
                 } catch (\Throwable $e) {
                     $errorCount++;
                     $message = 'Update failed for cron_id=' . $cron->cron_id . ': ' . $e->getMessage();
