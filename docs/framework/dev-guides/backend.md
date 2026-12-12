@@ -286,45 +286,26 @@ $limit = min(max($limit, 1), 100);
 
 ## 3.8 上传场景
 
-### 后台上传
+### 公共与 API 上传入口
 
-- 后台上传一般由后台登录态进入
-- 需要上传身份时，可先获取上传临时 token
-- 上传配置、附件管理、上传面板已在公共模块中提供现成能力
+对外与前台公共上传已统一收敛至 API 应用的 `app\api\controller\Upload` 控制器（路由定义见 `tp6/app/api/route/app.php`），需携带上传专用 JWT（`Authorization: Bearer <token>`）。
 
-获取后台上传 token 的返回示例：
+最小调用示例（统一上传并自动保存附件记录）：
 
-```php
-return self::returnSuccessJson(['token' => $token]);
+```http
+POST /api/upload/file
+Authorization: Bearer <upload_jwt_token>
+Content-Type: multipart/form-data
+
+file=<二进制文件>
 ```
 
-### 前台或 API 上传
+### 后台控制器接入
 
-- 前台上传统一走 `app\common\controller\upload\Api`
-- 常见接口包括：
-  - 获取上传配置
-  - 普通上传
-  - 本地直传
-  - 获取直传凭证
-  - 直传完成后保存附件记录
+- 后台页面需调用公共上传接口时，通过 `GET /common/upload.upload/getUploadToken` 获取绑定当前管理员身份的临时上传 JWT，无需业务控制器重复签发。
+- 若业务需要自建同源后台上传接口，控制器继承 `AdminController` 并复用 `app\common\service\upload\UploadService`，注意限制文件类型、大小与私有读权限，并在删除附件时同步清理数据库记录与物理文件。
 
-普通上传成功后的常见返回字段：
-
-```php
-[
-    'aid' => 1,
-    'filename' => 'demo.jpg',
-    'fileurl' => 'https://...',
-    'filethumb' => 'https://...',
-]
-```
-
-### 上传开发注意事项
-
-- 上传前先明确文件类型、大小限制、是否私有读
-- 上传成功后，返回前端真正要用的字段，不要只返回内部路径
-- 需要记录归属时，写清用户、分组、模块、驱动
-- 删除附件时，数据库记录和物理文件要一起处理
+> 完整接口协议、返回字段、JWT 签发与鉴权、直传流程、存储驱动配置以及旧地址（`/common/upload.api/*`）迁移映射，请统一查阅 [上传组件使用教程](../components/UPLOAD_GUIDE.md)。
 
 ## 3.9 异常处理
 

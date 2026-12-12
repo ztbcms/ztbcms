@@ -1,6 +1,6 @@
 # ZTBCMS 上传组件使用教程
 
-本文档基于当前代码实现（`tp6/app/common/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/common/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
+本文档基于当前代码实现（`tp6/app/api/controller/Upload.php`、`tp6/app/api/route/app.php`、`tp6/app/common/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/common/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
 
 ## 1. 能力概览
 
@@ -119,8 +119,23 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 说明：
 
-- 接口自动识别文件后缀并推断 `module`（image/video/file）。
-- 成功后会写入附件表并返回附件核心字段。
+- 接口自动识别文件后缀并推断 `module`（`image` / `video` / `file`）。
+- 成功后写入附件表，返回 `data` 包含附件核心字段：
+
+```json
+{
+    "status": true,
+    "code": 200,
+    "msg": "",
+    "data": {
+        "aid": 1,
+        "filename": "demo.jpg",
+        "module": "image",
+        "fileurl": "https://example.com/d/file/...",
+        "filethumb": "https://example.com/d/file/..."
+    }
+}
+```
 
 ### 3.3 本地直传（仅上传文件，不保存记录）
 
@@ -155,7 +170,6 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
   - `filepath`（必填）
   - `filename`（必填）
   - `filesize`（可选）
-  - `fileext`（可选）
   - `module`（可选）
   - `group_id`（可选）
   - `is_private`（可选）
@@ -163,6 +177,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 说明：
 
+- 文件后缀由服务端根据 `filepath` 与 `filename` 自动推断并校验，无需客户端传入。
 - 直传成功后应调用该接口入库。
 - 若检测到同用户/同驱动/同路径的附件记录，接口会直接返回已有记录，避免重复写入。
 
@@ -221,11 +236,11 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 以前端/小程序为例，推荐流程：
 
-1. 调用 `getDirectUploadCredential` 获取凭证。
+1. 调用 `GET /api/upload/credential` 获取直传凭证。
 2. 根据 `driver` 分支上传：
-   - `Local`：调用 `uploadLocalDirect` 上传文件。
+   - `Local`：调用 `POST /api/upload/local-direct` 上传文件。
    - `Aliyun`/`Qiniu`：直接上传到云端。
-3. 上传成功后调用 `saveDirectUploadRecord` 写入附件表。
+3. 上传成功后调用 `POST /api/upload/record` 写入附件表。
 4. 使用返回的 `aid/fileurl/filethumb` 进行业务绑定。
 
 ## 7. 返回结构与错误处理
@@ -246,7 +261,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 - JWT 缺失或过期（401）。
 - 文件过大或后缀不合法。
 - 驱动不支持直传（例如阿里云未配置 `STS RoleArn`）。
-- 直传完成但未调用 `saveDirectUploadRecord`，导致附件库无记录。
+- 直传完成但未调用 `POST /api/upload/record`，导致附件库无记录。
 
 
 ## 旧客户端迁移
