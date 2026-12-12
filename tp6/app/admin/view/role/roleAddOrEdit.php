@@ -42,13 +42,14 @@
 
                         <?php
                         $isEditMode = !empty($id);
+                        $adminUserService = \app\admin\service\AdminUserService::getInstance();
                         $canSubmitRole = $isEditMode
-                            ? \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'updateRole')
-                            : \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'createRole');
+                            ? ($adminUserService->hasPermission('admin', 'Role', 'roleDetail') && $adminUserService->hasPermission('admin', 'Role', 'updateRole'))
+                            : $adminUserService->hasPermission('admin', 'Role', 'createRole');
                         ?>
                         <?php if ($canSubmitRole) { ?>
                         <el-form-item>
-                            <el-button type="primary" @click="onSubmit">保存</el-button>
+                            <el-button type="primary" :disabled="!detailLoaded" @click="onSubmit">保存</el-button>
                         </el-form-item>
                         <?php } ?>
                     </el-form>
@@ -78,6 +79,8 @@
                     remark: '',
                     status: '1'
                 },
+                detailLoaded: {:empty($id) ? 'true' : 'false'},
+                detailLoadError: '',
                 roleList: [],
                 parentRole: {
                     id: 0,
@@ -89,6 +92,10 @@
             methods: {
                 onSubmit: function () {
                     var that = this;
+                    if (this.form.id && !this.detailLoaded) {
+                        that.$message.error(that.detailLoadError || '角色详情未加载完成，禁止保存');
+                        return;
+                    }
                     var url = "{:api_url('/admin/Role/createRole')}"
                     if(this.form.id){
                         url = "{:api_url('/admin/Role/updateRole')}"
@@ -129,18 +136,28 @@
                 },
                 getDetail: function (id) {
                     var that = this;
+                    that.detailLoaded = false;
+                    that.detailLoadError = '';
                     $.ajax({
                         url: "{:api_url('/admin/Role/roleDetail')}",
                         data: {id: id},
                         type: "get",
                         dataType: "json",
                         success: function (res) {
-                            if (res.status) {
+                            if (res && res.status && res.data) {
                                 that.form = res.data;
                                 that.form.status = that.form.status + ''
-                            } else if (res.msg) {
-                                that.$message.error(res.msg);
+                                that.detailLoaded = true;
+                            } else {
+                                that.detailLoaded = false;
+                                that.detailLoadError = (res && res.msg) ? res.msg : '角色详情加载失败，禁止保存';
+                                that.$message.error(that.detailLoadError);
                             }
+                        },
+                        error: function () {
+                            that.detailLoaded = false;
+                            that.detailLoadError = '角色详情加载失败，请刷新后重试';
+                            that.$message.error(that.detailLoadError);
                         }
                     })
                 }

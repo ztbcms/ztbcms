@@ -53,7 +53,7 @@
                             </el-button>
                             <?php } ?>
 
-                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'roleEdit')){ ?>
+                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'roleEdit') && \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'roleDetail')){ ?>
                             <el-button type="text" size="mini" @click="roleEdit(scope.row.id)"
                                        :disabled="scope.row.id == 1">
                                 修改

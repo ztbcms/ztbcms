@@ -270,13 +270,40 @@ class Role extends AdminController
             return json(self::createReturn(false, '', '需要授权的角色不存在！'));
         }
 
-        // 被选中的菜单项
+        // 严格解析并校验菜单 ID（支持一维正整数数组或逗号分隔字符串，兼容首尾空分隔符，拒绝非法元素）
+        $menuIdList = [];
         if (is_array($rawMenuId)) {
-            $menuIdList = $rawMenuId;
+            foreach ($rawMenuId as $item) {
+                if (!is_scalar($item)) {
+                    return json(self::createReturn(false, '', '菜单权限参数格式错误'));
+                }
+                $token = trim((string) $item);
+                if ($token === '' || !ctype_digit($token) || (int) $token <= 0) {
+                    return json(self::createReturn(false, '', '菜单权限参数格式错误'));
+                }
+                $menuIdList[] = (int) $token;
+            }
         } elseif (is_scalar($rawMenuId)) {
-            $menuIdList = explode(',', (string) $rawMenuId);
+            $rawStr = trim((string) $rawMenuId);
+            if ($rawStr !== '') {
+                foreach (explode(',', $rawStr) as $part) {
+                    $token = trim($part);
+                    if ($token === '') {
+                        continue;
+                    }
+                    if (!ctype_digit($token) || (int) $token <= 0) {
+                        return json(self::createReturn(false, '', '菜单权限参数格式错误'));
+                    }
+                    $menuIdList[] = (int) $token;
+                }
+            }
         } else {
-            $menuIdList = [];
+            return json(self::createReturn(false, '', '菜单权限参数格式错误'));
+        }
+
+        $menuIdList = array_values(array_unique($menuIdList));
+        if (empty($menuIdList)) {
+            return json(self::createReturn(false, '', '请选择授权菜单'));
         }
 
         $rbacService = new RbacService();

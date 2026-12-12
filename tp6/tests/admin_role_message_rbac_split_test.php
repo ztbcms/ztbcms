@@ -293,6 +293,10 @@ try {
         ['id' => 8, 'name' => '发送后台消息', 'parentid' => 6, 'app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'sendMessage', 'parameter' => '', 'type' => 1, 'status' => 1, 'remark' => '', 'listorder' => 0, 'icon' => ''],
         // 模拟迁移前已手工存在的自定义菜单，验证回滚不误删
         ['id' => 9, 'name' => '手工预置发消息节点', 'parentid' => 6, 'app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => 'custom_preexisting', 'listorder' => 0, 'icon' => ''],
+        // 模拟迁移前已存在同路由的 type=0 目录节点，验证迁移仍会创建 type=1 权限节点且不误删目录节点
+        ['id' => 11, 'name' => '手工目录占位', 'parentid' => 1, 'app' => 'admin', 'controller' => 'Role', 'action' => 'createRole', 'parameter' => '', 'type' => 0, 'status' => 0, 'remark' => 'custom_dir_node', 'listorder' => 0, 'icon' => ''],
+        // 模拟其他路由恰好带有相同备注标记，验证 down() 路由白名单不会误删非本迁移管理的菜单
+        ['id' => 12, 'name' => '同标记无关菜单', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Other', 'action' => 'keep', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => SplitAdminRoleAndMessagePermissions::MIGRATION_REMARK_TAG, 'listorder' => 0, 'icon' => ''],
         // 高危菜单（角色4无此权限，用于验证越权授权拦截）
         ['id' => 10, 'name' => '高危菜单', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Config', 'action' => 'save', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => '', 'listorder' => 0, 'icon' => ''],
     ]);
@@ -386,18 +390,28 @@ try {
     $migration->up();
     $migration->up(); // 幂等重复执行
 
-    // 2.1 验证 4 个 Role 新节点已插入且只插一次，手工预置的 createMessage 保留原有 remark
+    // 2.1 验证 4 个 Role 新节点已插入且仅插一条 type=1（同路由已有 type=0 目录节点也不应跳过），手工预置的 createMessage 保留原有 remark
     foreach (['createRole', 'roleDetail', 'updateRole', 'saveAuthorize'] as $roleAction) {
-        $rows = Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => $roleAction])->select()->toArray();
-        assertRoleMsgSplitSame(1, count($rows), "Role/{$roleAction} 应幂等仅插入 1 条");
+        $rows = Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => $roleAction, 'type' => 1])->select()->toArray();
+        assertRoleMsgSplitSame(1, count($rows), "Role/{$roleAction} (type=1) 应幂等仅插入 1 条");
         assertRoleMsgSplitSame(SplitAdminRoleAndMessagePermissions::MIGRATION_REMARK_TAG, $rows[0]['remark'], "Role/{$roleAction} 应带迁移标记");
     }
-    $preexistingMsgRows = Db::name('menu')->where(['app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage'])->select()->toArray();
+    assertRoleMsgSplitSame(
+        1,
+        Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => 'createRole', 'type' => 0, 'remark' => 'custom_dir_node'])->count(),
+        '同路由已有的 type=0 目录节点应保持原样'
+    );
+    $preexistingMsgRows = Db::name('menu')->where(['app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage', 'type' => 1])->select()->toArray();
     assertRoleMsgSplitSame(1, count($preexistingMsgRows), '既有手工预置的 createMessage 节点不应重复插入');
     assertRoleMsgSplitSame('custom_preexisting', $preexistingMsgRows[0]['remark'], '既有手工预置节点的 remark 不应被覆盖');
 
-    // 2.2 迁移后角色2应获得 Role/roleDetail（缓存已刷新），但绝不能获得任何新写权限
+    // 2.2 迁移后角色2应获得恰好 1 条 Role/roleDetail（缓存已刷新），但绝不能获得任何新写权限
     assertRoleMsgSplitSame(true, $rbacService->enableRoleAccess(2, 'admin', 'Role', 'roleDetail')['status'], '迁移后拥有 roleEdit 的角色2应自动获得 roleDetail');
+    assertRoleMsgSplitSame(
+        1,
+        Db::name('access')->where(['role_id' => 2, 'app' => 'admin', 'controller' => 'Role', 'action' => 'roleDetail'])->count(),
+        '幂等执行两次迁移后，角色2的 Role/roleDetail 授权记录应恰好为 1 条'
+    );
     foreach ([
         ['Role', 'createRole'],
         ['Role', 'updateRole'],
@@ -467,7 +481,41 @@ try {
     // ==================== 4. 单项写权限角色（角色4）边界、防越权与日志验证 ====================
     setRoleMsgSplitUser(['id' => 4, 'username' => 'writer_u', 'role_id' => 4, 'status' => 1]);
 
+    // 4.0 对称按钮守卫与编辑详情防覆盖保护验证（P1-1）
+    // 4a. 具备 roleEdit + roleDetail + updateRole：列表页显示修改按钮，编辑页显示带 :disabled="!detailLoaded" 的保存按钮
+    $writerIndexResp = dispatchRoleMsgRequest($app, 'Role', 'index', 'GET', [], [], false);
+    $writerIndexHtml = $writerIndexResp instanceof \think\Response ? $writerIndexResp->getContent() : (string) $writerIndexResp;
+    assertRoleMsgSplitTrue(strpos($writerIndexHtml, '@click="roleEdit(scope.row.id)"') !== false, '具备 roleEdit+roleDetail 时列表页应渲染修改按钮');
+
+    $writerEditResp = dispatchRoleMsgRequest($app, 'Role', 'roleEdit', 'GET', ['id' => 5], [], false);
+    $writerEditHtml = $writerEditResp instanceof \think\Response ? $writerEditResp->getContent() : (string) $writerEditResp;
+    assertRoleMsgSplitTrue(strpos($writerEditHtml, ':disabled="!detailLoaded" @click="onSubmit"') !== false, '具备 roleDetail+updateRole 时编辑页应渲染受 detailLoaded 保护的保存按钮');
+    assertRoleMsgSplitTrue(strpos($writerEditHtml, 'detailLoaded: false') !== false, '编辑页初始化 detailLoaded 必须为 false');
+    assertRoleMsgSplitTrue(strpos($writerEditHtml, 'if (this.form.id && !this.detailLoaded)') !== false, '编辑页 onSubmit 必须阻止详情未加载完成时的提交');
+
+    $writerAuthResp = dispatchRoleMsgRequest($app, 'Role', 'authorize', 'GET', ['id' => 5], [], false);
+    $writerAuthHtml = $writerAuthResp instanceof \think\Response ? $writerAuthResp->getContent() : (string) $writerAuthResp;
+    assertRoleMsgSplitTrue(strpos($writerAuthHtml, '@click="submitForm()"') !== false, '具备 saveAuthorize 时授权页应渲染授权按钮');
+
+    $writerSendResp = dispatchRoleMsgRequest($app, 'AdminMessage', 'sendMessage', 'GET', [], [], false);
+    $writerSendHtml = $writerSendResp instanceof \think\Response ? $writerSendResp->getContent() : (string) $writerSendResp;
+    assertRoleMsgSplitTrue(strpos($writerSendHtml, '@click="submitForm"') !== false, '具备 createMessage 时发消息页应渲染保存按钮');
+
+    // 4b. 模拟仅有 roleEdit + updateRole 但缺少 roleDetail：列表页不展示修改入口，编辑页也不渲染保存按钮
+    Db::name('access')->where(['role_id' => 4, 'controller' => 'Role', 'action' => 'roleDetail'])->delete();
+    Cache::tag(RbacService::CacheTagName)->clear();
+    $noDetailIndexResp = dispatchRoleMsgRequest($app, 'Role', 'index', 'GET', [], [], false);
+    $noDetailIndexHtml = $noDetailIndexResp instanceof \think\Response ? $noDetailIndexResp->getContent() : (string) $noDetailIndexResp;
+    assertRoleMsgSplitTrue(strpos($noDetailIndexHtml, '@click="roleEdit(scope.row.id)"') === false, '缺少 roleDetail 时列表页不应渲染修改按钮');
+    $noDetailEditResp = dispatchRoleMsgRequest($app, 'Role', 'roleEdit', 'GET', ['id' => 5], [], false);
+    $noDetailEditHtml = $noDetailEditResp instanceof \think\Response ? $noDetailEditResp->getContent() : (string) $noDetailEditResp;
+    assertRoleMsgSplitTrue(strpos($noDetailEditHtml, '@click="onSubmit"') === false, '缺少 roleDetail 时编辑页不应渲染保存按钮，防止空白默认值覆盖原角色');
+    // 恢复角色4的 roleDetail 权限
+    Db::name('access')->insert(['role_id' => 4, 'app' => 'admin', 'controller' => 'Role', 'action' => 'roleDetail', 'status' => 1]);
+    Cache::tag(RbacService::CacheTagName)->clear();
+
     // 4.1 具备 updateRole，但没有 createRole -> createRole 被 403 拦截；updateRole 缺少 id 不能新建角色
+    $roleCountBeforeEmptyEdit = Db::name('role')->count();
     $noCreateData = dispatchRoleMsgRequest($app, 'Role', 'createRole', 'POST', [], ['name' => '无权新建'])->getData();
     assertRoleMsgSplitSame(false, $noCreateData['status'] ?? null, '无 createRole 权限时调用 createRole 应返回 status=false');
     assertRoleMsgSplitSame(403, $noCreateData['code'] ?? null, '无 createRole 权限时调用 createRole 应返回业务 code=403');
@@ -475,6 +523,7 @@ try {
     $emptyIdEdit = dispatchRoleMsgRequest($app, 'Role', 'updateRole', 'POST', [], ['id' => '', 'name' => '试图借编辑新建'])->getData();
     assertRoleMsgSplitSame(false, $emptyIdEdit['status'], 'updateRole 缺少 id 时必须拒绝，不能执行新建');
     assertRoleMsgSplitSame('请指定要编辑的角色', $emptyIdEdit['msg'], 'updateRole 缺少 id 提示文案应准确');
+    assertRoleMsgSplitSame($roleCountBeforeEmptyEdit, Db::name('role')->count(), '空 ID 编辑失败后角色总数应保持不变');
 
     $editOwnFail = dispatchRoleMsgRequest($app, 'Role', 'updateRole', 'POST', [], ['id' => 4, 'name' => '改自己'])->getData();
     assertRoleMsgSplitSame(false, $editOwnFail['status'], 'updateRole 不应允许修改自己所属角色');
@@ -485,17 +534,41 @@ try {
     assertRoleMsgSplitSame(true, $editSubOk['status'], '具备 updateRole 应能编辑下级角色 5');
     assertRoleMsgSplitSame('子角色B-已改', Db::name('role')->where('id', 5)->value('name'), '数据库应写入新角色名');
 
-    // 4.2 具备 saveAuthorize：越权菜单（菜单10）被拒，合法子集（菜单2）成功
+    // 4.2 具备 saveAuthorize：先预置角色5的既有授权，验证越权/非法 menuid 均拒绝且完整保留原有授权
+    Db::name('access')->insert([
+        'role_id' => 5, 'app' => 'admin', 'controller' => 'Role', 'action' => 'roleEdit', 'status' => 1,
+    ]);
+    $snapshotRole5Access = function (): array {
+        return Db::name('access')->where('role_id', 5)->order('controller,action')->select()->toArray();
+    };
+    $initialRole5Access = $snapshotRole5Access();
+
     $authOverScope = dispatchRoleMsgRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
         'roleid' => 5, 'menuid' => '2,10',
     ])->getData();
     assertRoleMsgSplitSame(false, $authOverScope['status'], 'saveAuthorize 不应允许授予超出自身权限范围的菜单 10');
+    assertRoleMsgSplitSame($initialRole5Access, $snapshotRole5Access(), '越权授权失败后角色5原有授权集合必须保持不变');
 
-    $authValid = dispatchRoleMsgRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
-        'roleid' => 5, 'menuid' => '2',
+    // 非法 menuid（含混合字符、0、负数、嵌套数组、空数组元素、空串）全部拒绝且不破坏原有授权
+    foreach (['2,abc', '2,12abc', '2,0', '2,-1', [['2']], ['2', ''], '', ','] as $badMenuId) {
+        $badAuthResp = dispatchRoleMsgRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
+            'roleid' => 5, 'menuid' => $badMenuId,
+        ])->getData();
+        assertRoleMsgSplitSame(false, $badAuthResp['status'], '非法 menuid=' . var_export($badMenuId, true) . ' 必须被拒绝');
+        assertRoleMsgSplitSame($initialRole5Access, $snapshotRole5Access(), '非法 menuid 被拒后角色5原有授权不得被清空或改写');
+    }
+
+    // 合法数组与尾逗号字符串均应成功
+    $authValidArray = dispatchRoleMsgRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
+        'roleid' => 5, 'menuid' => ['2'],
     ])->getData();
-    assertRoleMsgSplitSame(true, $authValid['status'], 'saveAuthorize 授予下级合法子集菜单 2 应成功');
+    assertRoleMsgSplitSame(true, $authValidArray['status'], 'saveAuthorize 传入合法一维数组应成功');
     assertRoleMsgSplitSame(1, Db::name('access')->where(['role_id' => 5, 'controller' => 'Role', 'action' => 'index'])->count(), '角色5应写入 Role/index 权限');
+
+    $authValidComma = dispatchRoleMsgRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
+        'roleid' => 5, 'menuid' => '2,',
+    ])->getData();
+    assertRoleMsgSplitSame(true, $authValidComma['status'], 'saveAuthorize 兼容尾逗号字符串应成功');
 
     // 4.3 具备 AdminMessage/createMessage：空字段返回业务错误无 PHP 警告，合法参数写入并记录操作日志
     $badMsg = dispatchRoleMsgRequest($app, 'AdminMessage', 'createMessage', 'POST', [], ['title' => '缺内容'])->getData();
@@ -523,35 +596,63 @@ try {
     assertRoleMsgSplitSame('子角色C', Db::name('role')->where('id', 7)->value('name'), 'createRole 携带 id=7 绝不得篡改既有角色7');
     assertRoleMsgSplitTrue(!empty(Db::name('role')->where('name', '通配新建子角色')->find()), 'createRole 应插入新角色记录');
 
-    // 5.2 旧入口 POST 与 HTTP Method Override 伪造全部返回 405
+    // 5.2 旧入口 POST 与 HTTP Method Override（独立验证 POST _method 与 Header Override）全部返回 405 且不修改数据库
     setRoleMsgSplitUser(['id' => 1, 'username' => 'admin', 'role_id' => 1, 'status' => 1]);
+    $superAddHtml = dispatchRoleMsgRequest($app, 'Role', 'roleAdd', 'GET', [], [], false)->getContent();
+    assertRoleMsgSplitTrue(strpos($superAddHtml, 'detailLoaded: true') !== false, '新增模式 detailLoaded 初始化应为 true');
+
+    $roleCountBeforeSpoof = Db::name('role')->count();
+    $msgCountBeforeSpoof = Db::name('admin_message')->count();
     foreach ([
         ['Role', 'roleAdd', 'POST', [], ['name' => '旧新增']],
         ['Role', 'roleEdit', 'POST', [], ['id' => 3, 'name' => '旧编辑']],
         ['Role', 'authorize', 'POST', [], ['roleid' => 3, 'menuid' => '2']],
+        ['Role', 'roleDetail', 'POST', [], ['id' => 3]],
+        ['Role', 'getRoleList', 'POST', [], []],
+        ['Role', 'getAuthorizeList', 'POST', [], ['id' => 3]],
         ['AdminMessage', 'sendMessage', 'POST', [], ['title' => '旧发消息', 'content' => 'c', 'receiver' => '1']],
         ['AdminMessage', 'index', 'POST', [], ['_action' => 'readMsg', 'ids' => [1]]],
+        ['AdminMessage', 'getAdminMsgList', 'POST', [], []],
         ['Role', 'createRole', 'GET', ['name' => 'GET新增'], []],
         ['Role', 'updateRole', 'GET', ['id' => 3, 'name' => 'GET编辑'], []],
         ['Role', 'saveAuthorize', 'GET', ['roleid' => 3, 'menuid' => '2'], []],
+        ['Role', 'roleDelete', 'GET', ['id' => 3], []],
         ['AdminMessage', 'createMessage', 'GET', ['title' => 't', 'content' => 'c', 'receiver' => '1'], []],
+        ['AdminMessage', 'readMsg', 'GET', ['ids' => [2]], []],
+        ['AdminMessage', 'readMsgAll', 'GET', [], []],
     ] as [$ctrl, $act, $method, $get, $post]) {
         $resp = dispatchRoleMsgRequest($app, $ctrl, $act, $method, $get, $post);
         assertRoleMsgSplitSame(405, $resp->getCode(), "{$method} {$ctrl}/{$act} 应返回 405");
     }
 
-    // 伪造 _method=POST 与 X-HTTP-Method-Override: POST
-    $spoofPostResp = dispatchRoleMsgRequest(
-        $app,
-        'Role',
-        'createRole',
-        'GET',
-        ['_method' => 'POST', 'name' => '伪造POST'],
-        [],
-        true,
-        ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST']
-    );
-    assertRoleMsgSplitSame(405, $spoofPostResp->getCode(), 'GET + X-HTTP-Method-Override=POST 访问 createRole 应返回 405');
+    // 独立验证 POST body _method=GET 覆盖（ThinkPHP 仅从 POST 读取 _method）
+    foreach ([
+        ['Role', 'createRole', ['_method' => 'GET', 'name' => '伪造_method']],
+        ['Role', 'updateRole', ['_method' => 'GET', 'id' => 3, 'name' => '伪造_method']],
+        ['Role', 'saveAuthorize', ['_method' => 'GET', 'roleid' => 3, 'menuid' => '2']],
+        ['Role', 'roleDelete', ['_method' => 'GET', 'id' => 3]],
+        ['AdminMessage', 'createMessage', ['_method' => 'GET', 'title' => 't', 'content' => 'c', 'receiver' => '1']],
+        ['AdminMessage', 'readMsg', ['_method' => 'GET', 'ids' => [2]]],
+        ['AdminMessage', 'readMsgAll', ['_method' => 'GET']],
+    ] as [$ctrl, $act, $post]) {
+        $resp = dispatchRoleMsgRequest($app, $ctrl, $act, 'POST', [], $post);
+        assertRoleMsgSplitSame(405, $resp->getCode(), "POST _method=GET 访问 {$ctrl}/{$act} 应返回 405");
+    }
+
+    // 独立验证 X-HTTP-Method-Override 头覆盖（GET->POST 与 POST->GET）
+    foreach ([
+        ['Role', 'createRole', 'GET', ['name' => 'Header伪造'], [], ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST']],
+        ['Role', 'roleDelete', 'POST', [], ['id' => 3], ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET']],
+        ['Role', 'roleDetail', 'GET', ['id' => 3], [], ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST']],
+        ['AdminMessage', 'createMessage', 'GET', ['title' => 't', 'content' => 'c', 'receiver' => '1'], [], ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST']],
+        ['AdminMessage', 'readMsg', 'POST', [], ['ids' => [2]], ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET']],
+    ] as [$ctrl, $act, $method, $get, $post, $hdr]) {
+        $resp = dispatchRoleMsgRequest($app, $ctrl, $act, $method, $get, $post, true, $hdr);
+        assertRoleMsgSplitSame(405, $resp->getCode(), "Header Override 访问 {$ctrl}/{$act} 应返回 405");
+    }
+    assertRoleMsgSplitSame($roleCountBeforeSpoof, Db::name('role')->count(), '方法伪造被拒后角色表不得变动');
+    assertRoleMsgSplitSame($msgCountBeforeSpoof, Db::name('admin_message')->count(), '方法伪造被拒后消息表不得变动');
+    assertRoleMsgSplitSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), '方法伪造被拒后消息 2 不得变已读');
 
     // 5.3 实时角色校验：被降权用户调用 getRoleList 不得凭旧 Session 查看超管角色树
     Db::name('user')->where('id', 6)->update(['role_id' => 2]);
@@ -574,15 +675,35 @@ try {
     assertRoleMsgSplitSame(false, $disabledData['status'] ?? null, '已禁用账号访问 createMessage 应返回 status=false');
     assertRoleMsgSplitSame(403, $disabledData['code'] ?? null, '已禁用账号访问 createMessage 应返回业务 code=403');
 
-    // ==================== 7. 迁移 down() 安全回滚验证 ====================
+    // 已禁用账号访问 noNeedPermission 接口同样被拦截
+    foreach ([
+        ['Role', 'getRoleList', 'GET', [], []],
+        ['Role', 'getAuthorizeList', 'GET', ['id' => 7], []],
+        ['AdminMessage', 'getAdminMsgList', 'GET', [], []],
+        ['AdminMessage', 'readMsg', 'POST', [], ['ids' => [1]]],
+        ['AdminMessage', 'readMsgAll', 'POST', [], []],
+    ] as [$ctrl, $act, $method, $get, $post]) {
+        setRoleMsgSplitUser(['id' => 8, 'username' => 'disabled_u', 'role_id' => 6, 'status' => 1]);
+        $disResp = dispatchRoleMsgRequest($app, $ctrl, $act, $method, $get, $post)->getData();
+        assertRoleMsgSplitSame(false, $disResp['status'] ?? null, "禁用账号访问 noNeedPermission {$ctrl}/{$act} 应返回 status=false");
+        assertRoleMsgSplitSame(403, $disResp['code'] ?? null, "禁用账号访问 noNeedPermission {$ctrl}/{$act} 应返回业务 code=403");
+    }
+
+    // ==================== 7. 迁移 down() 安全回滚与全新建节点验证 ====================
+    $accessBeforeDown = Db::name('access')->order('role_id,controller,action')->select()->toArray();
     $migration->down();
     foreach (['createRole', 'roleDetail', 'updateRole', 'saveAuthorize'] as $roleAction) {
         assertRoleMsgSplitSame(
             0,
-            Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => $roleAction])->count(),
-            "down() 应删除迁移创建的 Role/{$roleAction}"
+            Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => $roleAction, 'type' => 1])->count(),
+            "down() 应删除迁移创建的 Role/{$roleAction} (type=1)"
         );
     }
+    assertRoleMsgSplitSame(
+        1,
+        Db::name('menu')->where(['app' => 'admin', 'controller' => 'Role', 'action' => 'createRole', 'type' => 0, 'remark' => 'custom_dir_node'])->count(),
+        'down() 必须保留同路由既有的 type=0 目录节点'
+    );
     assertRoleMsgSplitSame(
         1,
         Db::name('menu')->where(['app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage', 'remark' => 'custom_preexisting'])->count(),
@@ -590,8 +711,31 @@ try {
     );
     assertRoleMsgSplitSame(
         1,
-        Db::name('access')->where(['role_id' => 4, 'controller' => 'Role', 'action' => 'updateRole'])->count(),
-        'down() 不得误删既有角色授权记录'
+        Db::name('menu')->where(['app' => 'admin', 'controller' => 'Other', 'action' => 'keep'])->count(),
+        'down() 路由白名单必须保留同标记的其他无关菜单节点'
+    );
+    assertRoleMsgSplitSame(
+        $accessBeforeDown,
+        Db::name('access')->order('role_id,controller,action')->select()->toArray(),
+        'down() 必须完整保留授权表记录（含既有授权与只读 roleDetail 授权）'
+    );
+
+    // 7.1 验证在不存在手工预置 AdminMessage/createMessage 时，迁移 up() 会自动创建并可在 down() 中清理
+    Db::name('menu')->where(['app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage'])->delete();
+    $migration->up();
+    assertRoleMsgSplitSame(
+        1,
+        Db::name('menu')->where([
+            'app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage',
+            'type' => 1, 'remark' => SplitAdminRoleAndMessagePermissions::MIGRATION_REMARK_TAG,
+        ])->count(),
+        '缺少预置节点时，up() 应自动创建 AdminMessage/createMessage (type=1)'
+    );
+    $migration->down();
+    assertRoleMsgSplitSame(
+        0,
+        Db::name('menu')->where(['app' => 'admin', 'controller' => 'AdminMessage', 'action' => 'createMessage', 'type' => 1])->count(),
+        'down() 应清理本次 up() 创建的 AdminMessage/createMessage'
     );
 } catch (\Throwable $e) {
     fwrite(STDERR, $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");

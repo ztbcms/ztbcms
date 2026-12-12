@@ -23,6 +23,17 @@ class SplitAdminRoleAndMessagePermissions extends Migrator
     public const MIGRATION_REMARK_TAG = '[migration:20261213002000]';
 
     /**
+     * 本迁移管理的权限菜单路由白名单（供 down() 精准限定回滚范围）
+     */
+    private const MANAGED_ROUTES = [
+        ['admin', 'role', 'createrole'],
+        ['admin', 'role', 'roledetail'],
+        ['admin', 'role', 'updaterole'],
+        ['admin', 'role', 'saveauthorize'],
+        ['admin', 'adminmessage', 'createmessage'],
+    ];
+
+    /**
      * 注册独立权限节点并补齐只读详情查询授权
      *
      * @return void
@@ -89,16 +100,25 @@ class SplitAdminRoleAndMessagePermissions extends Migrator
     }
 
     /**
-     * 仅回滚本次迁移新建的菜单节点；保留迁移前既有的同路由菜单、精确授权与通配授权
+     * 仅回滚本次迁移新建的白名单权限菜单节点（type=1 且带迁移标记）；
+     * 保留迁移前既有的手工菜单节点、精确授权与通配授权（含本次补齐的只读 roleDetail 授权，避免误删存量配置）。
      *
      * @return void
      */
     public function down()
     {
         if ($this->hasTable('menu')) {
-            Db::name('menu')
-                ->where('remark', self::MIGRATION_REMARK_TAG)
-                ->delete();
+            foreach (self::MANAGED_ROUTES as [$app, $controller, $action]) {
+                Db::name('menu')
+                    ->where('remark', self::MIGRATION_REMARK_TAG)
+                    ->where('type', 1)
+                    ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', [
+                        $app,
+                        $controller,
+                        $action,
+                    ])
+                    ->delete();
+            }
         }
 
         $this->clearRbacCache();
@@ -117,6 +137,7 @@ class SplitAdminRoleAndMessagePermissions extends Migrator
     private function ensureMenuNode(int $parentId, string $app, string $controller, string $action, string $name): void
     {
         $exists = Db::name('menu')
+            ->where('type', 1)
             ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', [
                 strtolower($app),
                 strtolower($controller),
