@@ -6,7 +6,6 @@
 
 namespace app\admin\controller;
 
-use app\common\controller\AdminController;
 use think\facade\View;
 
 /**

@@ -8,7 +8,7 @@ namespace app\common\controller\upload;
 
 use think\facade\View;
 use think\Request;
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\model\upload\AttachmentGroupModel;
 use app\common\model\upload\AttachmentModel;
 

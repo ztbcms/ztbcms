@@ -5,7 +5,7 @@
 
 namespace app\common\controller\redis;
 
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\libs\redis\RedisFactory;
 use Predis\Connection\ConnectionException;
 use think\Request;

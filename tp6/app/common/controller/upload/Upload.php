@@ -6,7 +6,7 @@ namespace app\common\controller\upload;
 use think\facade\View;
 use think\Request;
 use app\admin\service\AdminUserService;
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\libs\helper\SqlHelper;
 use app\common\model\ConfigModel;
 use app\common\model\upload\AttachmentModel;

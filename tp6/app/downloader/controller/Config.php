@@ -6,7 +6,7 @@
 namespace app\downloader\controller;
 
 use app\admin\service\AdminConfigService;
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use think\Request;
 
 

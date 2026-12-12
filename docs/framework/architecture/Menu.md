@@ -46,7 +46,7 @@ class Foo extends AdminController
 - `member/admin.Role/settingList`
 - `member/Role/settingList`
 
-校验流程按 `app → controller → action` 顺序匹配当前角色的授权记录（具体实现见 `app\common\middleware\AdminAuth` 与 `app\admin\service\RbacService`）。其中 `%` 为通配符，按层级段数匹配：
+校验流程按 `app → controller → action` 顺序匹配当前角色的授权记录（具体实现见 `app\admin\middleware\AdminAuth` 与 `app\admin\service\RbacService`）。其中 `%` 为通配符，按层级段数匹配：
 
 - `member/admin.Role/%`：匹配 `member/admin.Role` 控制器的所有 Action
 - `member/admin.%/%`：匹配 `member` 应用中 `admin` 目录直属控制器（如 `admin.Role`）的所有 Action；对于 `admin.user.Role` 等更深层级的控制器，需使用对应层级的通配符（如 `member/admin.%.%/%`）

@@ -2,66 +2,17 @@
 
 namespace app\common\controller;
 
-
-use app\admin\service\AdminConfigService;
-use app\BaseController;
-use think\App;
-use think\facade\View;
-use think\response\Json;
+use app\admin\controller\AdminController as AdminBaseController;
 
 /**
- * 管理后台基础控制器
- *  - 权限、登录校验
- *  但凡涉及到管理后台的，请务必集成此类
+ * 管理后台基础控制器（旧命名空间薄兼容类）
+ *
+ * 实际实现已迁至 \app\admin\controller\AdminController。
+ * 保留本兼容类用于过渡期兼容既有第三方模块，计划在下一主版本（v5.0）移除。
+ *
+ * @deprecated 请改用 \app\admin\controller\AdminController
  * @package app\common\controller
  */
-class AdminController extends BaseController
+class AdminController extends AdminBaseController
 {
-    /**
-     * 无需登录的方法,同时也就不需要鉴权了
-     * @var array
-     */
-    public $noNeedLogin = [];
-
-    /**
-     * 无需鉴权的方法,但需要登录
-     * @var array
-     */
-    public $noNeedPermission = [];
-
-    //引入中间件
-    protected $middleware = [
-        // 启用session
-        \think\middleware\SessionInit::class,
-        // 用户登录、权限验证
-        \app\common\middleware\AdminAuth::class,
-        // 后台会话 CSRF 校验
-        \app\common\middleware\AdminCsrf::class,
-        // 操作日志记录
-        \app\admin\middleware\OperationLog::class,
-    ];
-
-    public function __construct(App $app)
-    {
-        parent::__construct($app);
-        // 往请求注入
-        $app->request->noNeedLogin = $this->noNeedLogin ?? [];
-        $app->request->noNeedPermission = $this->noNeedPermission ?? [];
-
-        // 视图注入配置信息 $_Config
-        $config = AdminConfigService::getInstance()->getConfig()['data'];
-        View::assign('_Config', $config);
-    }
-
-    /**
-     * 返回仅允许 POST 请求的 JSON 错误响应
-     *
-     * @return Json
-     */
-    protected static function returnMethodNotAllowedJson(): Json
-    {
-        return self::makeJsonReturn(false, null, '仅支持 POST 请求', 405)
-            ->code(405)
-            ->header(['Allow' => 'POST']);
-    }
 }

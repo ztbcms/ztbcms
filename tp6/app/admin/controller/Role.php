@@ -12,7 +12,6 @@ use app\admin\service\AdminUserService;
 use app\admin\service\MenuService;
 use app\admin\service\RbacService;
 use app\admin\service\RoleService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\TreeHelper;
 use think\facade\Request;
 

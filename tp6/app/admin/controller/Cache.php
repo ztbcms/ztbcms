@@ -7,7 +7,6 @@ use think\facade\Request;
 use think\facade\View;
 
 use app\admin\service\AdminConfigService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\FileHelper;
 
 /**

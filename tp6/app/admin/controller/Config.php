@@ -7,7 +7,6 @@ namespace app\admin\controller;
 
 use app\admin\service\AdminConfigService;
 use app\admin\service\ConfigFieldService;
-use app\common\controller\AdminController;
 use think\facade\Db;
 use think\Request;
 

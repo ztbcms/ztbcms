@@ -11,7 +11,6 @@ use app\common\libs\helper\MysqlHelper;
 use app\admin\model\AdminUserModel;
 use app\admin\model\LoginlogModel;
 use app\admin\model\OperationlogModel;
-use app\common\controller\AdminController;
 use think\facade\Config;
 use think\facade\View;
 
