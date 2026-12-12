@@ -40,9 +40,12 @@
                         </el-button>
                     <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'logs', 'setOperationLog')
+                        && \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'logs', 'updateOperationConfig')){ ?>
                     <el-button @click="setOperationRecord" type="danger" plain size="medium">
                         设置操作开关
                     </el-button>
+                    <?php } ?>
 
                 </el-col>
             </el-row>

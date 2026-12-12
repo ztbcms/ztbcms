@@ -517,25 +517,25 @@ try {
 
     // ==================== 4. 其余 admin 写接口 POST 限制验证 ====================
 
-    // 4.1 Logs::adminOperationLogList（updateAdminOperationConfig 仅 POST，getList 保留 GET）
+    // 4.1 Logs::updateOperationConfig（仅 POST，旧入口 adminOperationLogList 保留 GET 只读）
     $reqUpdateGet = bindCsrfTestRequest(
         $app,
         'GET',
-        ['_action' => 'updateAdminOperationConfig', 'admin_operation_switch' => '0'],
+        ['admin_operation_switch' => '0'],
         [],
         [],
         'Logs',
-        'adminOperationLogList'
+        'updateOperationConfig'
     );
     $logsCtrl = new Logs($app);
-    assertMethodNotAllowedResponse($logsCtrl->adminOperationLogList($reqUpdateGet), 'GET updateAdminOperationConfig');
+    assertMethodNotAllowedResponse($logsCtrl->updateOperationConfig($reqUpdateGet), 'GET updateOperationConfig');
     assertCsrfFixSame(
         '1',
         Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
-        'GET updateAdminOperationConfig 不应修改开关配置'
+        'GET updateOperationConfig 不应修改开关配置'
     );
 
-    $reqUpdatePost = bindCsrfTestRequest(
+    $reqLegacyPost = bindCsrfTestRequest(
         $app,
         'POST',
         [],
@@ -545,12 +545,30 @@ try {
         'adminOperationLogList'
     );
     $logsCtrl = new Logs($app);
-    $updateConfigResp = $logsCtrl->adminOperationLogList($reqUpdatePost)->getData();
-    assertCsrfFixSame(true, $updateConfigResp['status'] ?? null, 'POST updateAdminOperationConfig 应成功');
+    $legacyResp = $logsCtrl->adminOperationLogList($reqLegacyPost);
+    assertCsrfFixSame(405, $legacyResp->getCode(), '旧入口 POST adminOperationLogList 应返回 405');
+    assertCsrfFixSame(
+        '1',
+        Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
+        '旧入口 POST adminOperationLogList 不应修改开关配置'
+    );
+
+    $reqUpdatePost = bindCsrfTestRequest(
+        $app,
+        'POST',
+        [],
+        ['admin_operation_switch' => '0'],
+        [],
+        'Logs',
+        'updateOperationConfig'
+    );
+    $logsCtrl = new Logs($app);
+    $updateConfigResp = $logsCtrl->updateOperationConfig($reqUpdatePost)->getData();
+    assertCsrfFixSame(true, $updateConfigResp['status'] ?? null, 'POST updateOperationConfig 应成功');
     assertCsrfFixSame(
         '0',
         Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
-        'POST updateAdminOperationConfig 应将开关更新为 0'
+        'POST updateOperationConfig 应将开关更新为 0'
     );
 
     $reqGetList = bindCsrfTestRequest($app, 'GET', ['_action' => 'getList'], [], [], 'Logs', 'adminOperationLogList');
