@@ -39,7 +39,18 @@ KV 组件对应 `KvModel`（表名 `{前缀}kv`，开启 `$autoWriteTimestamp = 
 'default' => env('cache.driver', 'file'),
 ```
 
-无需额外安装 Redis 即可直接使用带缓存的读写方法。如需切换为 Redis（例如多实例共享缓存或提升并发读取性能），在 `tp6/.env` 中按需配置默认驱动与 Redis 连接参数即可（`cache.driver = redis` 及 `redis.host`、`redis.port`、`redis.password`、`redis.database` 等，具体环境变量键名见 [tp6/config/cache.php](../../../tp6/config/cache.php)）。
+无需额外安装 Redis 即可直接使用带缓存的读写方法。如需切换为 Redis（例如多实例共享缓存或提升并发读取性能），可参考 [tp6/.env.example](../../../tp6/.env.example) 在 `tp6/.env` 中使用 ThinkPHP INI 分组配置（对应 `env('cache.driver')`、`env('redis.host')` 等读取键名）：
+
+```ini
+[cache]
+driver=redis
+
+[redis]
+host=127.0.0.1
+port=6379
+password=
+database=0
+```
 
 ## API 接口说明
 
@@ -113,7 +124,7 @@ KV::delKv('user:1:name');
 先写入数据库，写入成功后同步写入默认缓存驱动。
 
 - **参数**：`$key` (`string`) 键名；`$value` (`string`) 值；`$ttl` (`int`) 缓存有效期（秒），默认 `60`
-- **返回值**：`bool`
+- **返回值**：`bool`（返回数据库写入结果；数据库写入成功后尝试写入缓存，缓存写入的布尔结果不参与返回值判断）
 
 ```php
 use app\common\service\kv\KV;
@@ -132,10 +143,10 @@ KV::setKvWithCache('user:1:profile', json_encode($profileData, JSON_UNESCAPED_UN
 ```php
 use app\common\service\kv\KV;
 
-// 首次未命中缓存：查库并写入缓存
+// 若缓存未命中：查库并回填缓存
 $profileJson = KV::getKvWithCache('user:1:profile', '', 300);
 
-// TTL 内再次读取：直接命中缓存
+// 缓存有效且存在时：直接返回缓存值
 $profileJson = KV::getKvWithCache('user:1:profile', '', 300);
 ```
 
@@ -189,7 +200,7 @@ if ($storedCode !== null && hash_equals((string) $storedCode, (string) $inputCod
 ## 注意事项
 
 1. **缓存驱动按需选择**：带缓存的方法默认走 `tp6/config/cache.php` 的默认驱动（`file`），单机无需强制配置 Redis；多实例共享缓存请切换为 `redis`。
-2. **读写方法保持成对**：`setKv()` 不清理缓存；若使用 `getKvWithCache()` 读取，写入时应配套使用 `setKvWithCache()` 或显式调用 `delKv()`。
+2. **读写与清缓存边界**：`setKv()` 不会更新或清理缓存；若使用 `getKvWithCache()` 读取，写入时应配套使用 `setKvWithCache()`。若仅需清理缓存而不删除数据库记录，请调用 `think\facade\Cache::delete($key)`；调用 `delKv($key)` 会同时删除数据库记录与缓存。
 3. **缓存键防冲突**：`KV` 缓存直接以 `$key` 作为 `Cache` 键名（未自动加独立前缀），建议使用 `业务:对象:ID:属性` 等具名格式避免与其他缓存键冲突。
 4. **文本存储与序列化**：数据库 `value` 为 `text NOT NULL`，存入数组、对象或 `null` 前请显式序列化（如 `json_encode`）或转为字符串。
 5. **主键唯一性与超时语义**：`addKv()` 依赖 `key` 主键唯一性实现单次插入（不具备自动过期释放能力）；`delExpiredKv()` 基于数据库 `update_time` 判断超时，而非缓存 TTL。
