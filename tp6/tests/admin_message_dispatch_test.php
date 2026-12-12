@@ -2,7 +2,7 @@
 
 use app\admin\controller\AdminMessage;
 use app\admin\service\AdminUserService;
-use app\common\middleware\AdminAuth;
+use app\admin\middleware\AdminAuth;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
@@ -219,13 +219,15 @@ try {
     ];
     $dispatch = function (Request $request, string $entry) use ($app, $controller) {
         $request->setController('AdminMessage')->setAction($entry)->setBaseUrl('/admin/AdminMessage/' . $entry);
+        $request->noNeedLogin = $controller->noNeedLogin;
+        $request->noNeedPermission = $controller->noNeedPermission;
         $app->instance('request', $request);
         return (new AdminAuth())->handle($request, function () use ($controller, $entry) {
             return $controller->{$entry}();
         });
     };
 
-    // 3. 逐一验证 index / noRead / system 三个入口的 _action 分发行为一致
+    // 3. 逐一验证 index / noRead / system 三个入口仅渲染 GET 页面，不再通过 _action 分发写操作，且前端复用独立接口
     $roleId = 2;
     foreach ($pages as $entryMethod => [$title, $filters]) {
         Db::name('role')->insert(['id' => $roleId]);
@@ -234,17 +236,27 @@ try {
         ]);
         Db::name('user')->where('id', 10)->update(['role_id' => $roleId]);
         $roleId++;
-        $request = (new Request())->withServer(['HTTP_HOST' => 'localhost']);
+        $request = (new Request())->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_HOST' => 'localhost']);
         $html = $dispatch($request, $entryMethod);
         assertAdminMessageDispatch(strpos($html, "<h3>{$title}</h3>") !== false, "{$entryMethod} 页面标题错误");
         assertAdminMessageDispatch(
             (strpos($html, '<pre>') !== false) === ($entryMethod === 'system'),
             '仅系统通知页面应展示类型说明'
         );
-        preg_match('/var messageUrl = (.+?);/', $html, $urlMatch);
+        preg_match('/var messageListUrl = (.+?);/', $html, $listUrlMatch);
+        preg_match('/var readMsgUrl = (.+?);/', $html, $readUrlMatch);
+        preg_match('/var readMsgAllUrl = (.+?);/', $html, $readAllUrlMatch);
         assertAdminMessageDispatch(
-            json_decode($urlMatch[1] ?? '', true) === api_url('/admin/AdminMessage/' . $entryMethod),
-            "{$entryMethod} 应使用自身权限入口"
+            json_decode($listUrlMatch[1] ?? '', true) === api_url('/admin/AdminMessage/getAdminMsgList'),
+            "{$entryMethod} 页面应复用 getAdminMsgList 独立接口"
+        );
+        assertAdminMessageDispatch(
+            json_decode($readUrlMatch[1] ?? '', true) === api_url('/admin/AdminMessage/readMsg'),
+            "{$entryMethod} 页面应复用 readMsg 独立接口"
+        );
+        assertAdminMessageDispatch(
+            json_decode($readAllUrlMatch[1] ?? '', true) === api_url('/admin/AdminMessage/readMsgAll'),
+            "{$entryMethod} 页面应复用 readMsgAll 独立接口"
         );
         preg_match('/where: (\{[^}]*\})/', $html, $queryMatch);
         $query = json_decode($queryMatch[1] ?? '', true);
@@ -254,98 +266,110 @@ try {
         );
         seedAdminMessageRows();
 
-        // 3.1 _action=getAdminMsgList
+        // 3.0 页面入口拒绝 POST 且忽略旧 _action 写分发
+        $reqLegacyPost = new Request();
+        $reqLegacyPost->withServer(['REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'localhost'])->withPost([
+            '_action' => 'readMsg',
+            'ids' => [1],
+        ]);
+        $legacyPostResp = $dispatch($reqLegacyPost, $entryMethod);
+        assertAdminMessageDispatch(
+            $legacyPostResp->getCode() === 405,
+            "{$entryMethod} 不再接受 POST 请求，应返回 405"
+        );
+        assertAdminMessageDispatch(
+            (int) Db::name('admin_message')->where('id', 1)->value('read_status') === 0,
+            "{$entryMethod} POST _action=readMsg 不应修改消息状态"
+        );
+
+        // 3.1 独立只读接口 GET getAdminMsgList
         $reqList = new Request();
-        $reqList->withServer(['REQUEST_METHOD' => 'GET'])->withGet([
-            '_action' => 'getAdminMsgList',
+        $reqList->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_HOST' => 'localhost'])->withGet([
             'page' => 1,
             'limit' => 15,
         ]);
-        $listRes = $dispatch($reqList, $entryMethod)->getData();
+        $listRes = $dispatch($reqList, 'getAdminMsgList')->getData();
         assertAdminMessageDispatch(
             ($listRes['status'] ?? false) === true && ($listRes['code'] ?? 0) === 200,
-            "{$entryMethod} _action=getAdminMsgList 应返回成功"
+            "{$entryMethod} 场景下 getAdminMsgList 应返回成功"
         );
         assertAdminMessageDispatch(
             ($listRes['data']['total_items'] ?? -1) === 3,
-            "{$entryMethod} 仅应返回当前管理员(10)的 3 条消息，实际：" . ($listRes['data']['total_items'] ?? 'null')
+            "{$entryMethod} 场景下仅应返回当前管理员(10)的 3 条消息，实际：" . ($listRes['data']['total_items'] ?? 'null')
         );
 
         Db::name('admin_message')->where('id', 3)->update(['read_status' => 1]);
         $reqPage = new Request();
-        $reqPage->withGet(array_merge($query, ['_action' => 'getAdminMsgList', 'page' => 2, 'limit' => 1]));
-        $page = $dispatch($reqPage, $entryMethod)->getData()['data'];
+        $reqPage->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_HOST' => 'localhost'])
+            ->withGet(array_merge($query, ['page' => 2, 'limit' => 1]));
+        $page = $dispatch($reqPage, 'getAdminMsgList')->getData()['data'];
         assertAdminMessageDispatch(
             (int) $page['total_items'] === ($entryMethod === 'index' ? 3 : 2)
             && array_map('intval', $page['items']->column('id')) === [$entryMethod === 'index' ? 2 : 1],
-            "{$entryMethod} 应按页面筛选条件返回第二页"
+            "{$entryMethod} 场景下 getAdminMsgList 应按页面筛选条件返回第二页"
         );
         Db::name('admin_message')->where('id', 3)->update(['read_status' => 0]);
 
-        // 3.2 _action=readMsg（携带他人消息 ID=4，验证越权消息不会被置为已读）
+        // 3.2 独立接口 POST readMsg（携带他人消息 ID=4，验证越权消息不会被置为已读）
         $reqRead = new Request();
-        $reqRead->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
-            '_action' => 'readMsg',
+        $reqRead->withServer(['REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'localhost'])->withPost([
             'ids' => [1, 4],
         ]);
-        $readRes = $dispatch($reqRead, $entryMethod)->getData();
+        $readRes = $dispatch($reqRead, 'readMsg')->getData();
         assertAdminMessageDispatch(
             ($readRes['status'] ?? false) === true,
-            "{$entryMethod} _action=readMsg 应返回成功"
+            "{$entryMethod} 场景下 POST readMsg 应返回成功"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 1)->value('read_status') === 1,
-            "{$entryMethod} _action=readMsg 应将 id=1 标记为已读"
+            "{$entryMethod} 场景下 readMsg 应将 id=1 标记为已读"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 2)->value('read_status') === 0,
-            "{$entryMethod} _action=readMsg 不应修改未指定的 id=2"
+            "{$entryMethod} 场景下 readMsg 不应修改未指定的 id=2"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 4)->value('read_status') === 0,
-            "{$entryMethod} _action=readMsg 不应修改他人消息 id=4"
+            "{$entryMethod} 场景下 readMsg 不应修改他人消息 id=4"
         );
 
-        // 3.3 _action=readMsgAll（先按 type=system 全部已读，再全量已读）
+        // 3.3 独立接口 POST readMsgAll（先按 type=system 全部已读，再全量已读）
         $reqReadAllSystem = new Request();
-        $reqReadAllSystem->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
-            '_action' => 'readMsgAll',
+        $reqReadAllSystem->withServer(['REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'localhost'])->withPost([
             'type' => 'system',
         ]);
-        $readAllSystemRes = $dispatch($reqReadAllSystem, $entryMethod)->getData();
+        $readAllSystemRes = $dispatch($reqReadAllSystem, 'readMsgAll')->getData();
         assertAdminMessageDispatch(
             ($readAllSystemRes['status'] ?? false) === true,
-            "{$entryMethod} _action=readMsgAll(type=system) 应返回成功"
+            "{$entryMethod} 场景下 POST readMsgAll(type=system) 应返回成功"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 3)->value('read_status') === 1,
-            "{$entryMethod} _action=readMsgAll(type=system) 应将 id=3 标记为已读"
+            "{$entryMethod} 场景下 readMsgAll(type=system) 应将 id=3 标记为已读"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 2)->value('read_status') === 0,
-            "{$entryMethod} _action=readMsgAll(type=system) 不应标记非 system 类型消息 id=2"
+            "{$entryMethod} 场景下 readMsgAll(type=system) 不应标记非 system 类型消息 id=2"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 4)->value('read_status') === 0,
-            "{$entryMethod} _action=readMsgAll(type=system) 不应标记他人消息 id=4"
+            "{$entryMethod} 场景下 readMsgAll(type=system) 不应标记他人消息 id=4"
         );
 
         $reqReadAll = new Request();
-        $reqReadAll->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
-            '_action' => 'readMsgAll',
-        ]);
-        $readAllRes = $dispatch($reqReadAll, $entryMethod)->getData();
+        $reqReadAll->withServer(['REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'localhost'])->withPost([]);
+        $readAllRes = $dispatch($reqReadAll, 'readMsgAll')->getData();
         assertAdminMessageDispatch(
             ($readAllRes['status'] ?? false) === true,
-            "{$entryMethod} _action=readMsgAll(全部) 应返回成功"
+            "{$entryMethod} 场景下 POST readMsgAll(全部) 应返回成功"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 2)->value('read_status') === 1,
-            "{$entryMethod} _action=readMsgAll(全部) 应将 id=2 标记为已读"
+            "{$entryMethod} 场景下 readMsgAll(全部) 应将 id=2 标记为已读"
         );
         assertAdminMessageDispatch(
             (int) Db::name('admin_message')->where('id', 4)->value('read_status') === 0,
-            "{$entryMethod} _action=readMsgAll(全部) 不应标记他人消息 id=4"
+            "{$entryMethod} 场景下 readMsgAll(全部) 不应标记他人消息 id=4"
         );
     }
 } catch (\Throwable $e) {

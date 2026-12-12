@@ -223,7 +223,7 @@ class CleanDataScript extends CronScript
 
 ### 控制器命名
 
-- 后台控制器放在 `controller/admin/` 或 `controller/` 下，继承 `app\common\controller\AdminController`
+- 后台控制器放在 `controller/admin/` 或 `controller/` 下，继承 `app\admin\controller\AdminController`（旧类名 `app\common\controller\AdminController` 仅保留过渡期薄兼容类，计划在下一主版本移除；第三方模块请将 `use app\common\controller\AdminController;` 替换为 `use app\admin\controller\AdminController;`，中间件 `app\common\middleware\AdminAuth` 同理替换为 `app\admin\middleware\AdminAuth`）
 - API 控制器继承 `app\api\controller\BaseApi`
 - 路由格式：`模块名/控制器/方法`，子目录用 `.` 分隔（如 `wechat/open.AuthorizerAdmin/list`）
 
@@ -235,7 +235,19 @@ class CleanDataScript extends CronScript
 
 ## 模块安装流程
 
-在后台通过 **模块管理 > 本地模块** 进行安装操作。
+支持通过后台页面或命令行安装模块：
+
+- **后台页面**：进入 **模块 → 本地模块**，选择未安装模块，点击「安装」。
+- **命令行（在 `tp6/` 目录下执行）**：
+
+```bash
+cd tp6
+# 查看本地模块及安装状态
+php think module:list
+
+# 安装指定模块
+php think module:install <module_name>
+```
 
 ### 安装步骤
 
@@ -264,10 +276,12 @@ class CleanDataScript extends CronScript
 
 ## 已安装模块菜单同步
 
-模块安装后修改 `install/Menu.php`，可以使用独立命令预览并同步安全变更：
+模块首次安装时由 `ModuleInstaller` 一次性读取 `install/Menu.php` 写入菜单与权限节点；模块已安装后若修改了 `install/Menu.php`，请在 `tp6/` 目录下使用独立命令预览并同步安全变更：
 
 ```bash
-# 只预览差异
+cd tp6
+
+# 只预览差异（不写数据库）
 php think module:menu-sync demo --dry-run
 
 # 展示差异并确认后同步
@@ -296,7 +310,19 @@ php think module:menu-sync demo --force
 
 ## 模块卸载流程
 
-在后台通过 **模块管理 > 已安装模块** 进行卸载操作。
+支持通过后台页面或命令行卸载模块：
+
+- **后台页面**：进入 **模块 → 本地模块**，选择已安装模块，点击「卸载」。
+- **命令行（在 `tp6/` 目录下执行）**：
+
+```bash
+cd tp6
+# 交互确认后卸载
+php think module:uninstall <module_name>
+
+# 跳过交互确认直接卸载
+php think module:uninstall <module_name> --force
+```
 
 ### 卸载步骤
 

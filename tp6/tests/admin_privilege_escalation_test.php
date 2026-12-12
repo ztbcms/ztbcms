@@ -451,15 +451,15 @@ try {
     assertAdminPrivilegeSame(true, $res['status'], '非超管删除下级空角色应成功: ' . $res['msg']);
 
     // ==================== 4. 控制器查询详情越权与授权 JSON 返回校验 ====================
-    setAdminPrivilegeRequest($app, 'GET', ['_action' => 'getDetail', 'id' => 1]);
+    setAdminPrivilegeRequest($app, 'GET', ['id' => 1]);
     $adminController = new AdminManager($app);
-    $resp = $adminController->managerEdit()->getData();
-    assertAdminPrivilegeSame(false, $resp['status'], '非超管通过 AdminManager::managerEdit getDetail 查看超管详情应被拒绝');
+    $resp = $adminController->managerDetail()->getData();
+    assertAdminPrivilegeSame(false, $resp['status'], '非超管通过 AdminManager::managerDetail 查看超管详情应被拒绝');
 
-    setAdminPrivilegeRequest($app, 'GET', ['_action' => 'getDetail', 'id' => 3]);
+    setAdminPrivilegeRequest($app, 'GET', ['id' => 3]);
     $adminController = new AdminManager($app);
-    $resp = $adminController->managerEdit()->getData();
-    assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 AdminManager::managerEdit getDetail 查看下级详情应成功');
+    $resp = $adminController->managerDetail()->getData();
+    assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 AdminManager::managerDetail 查看下级详情应成功');
 
     // AdminManager::myBasicsInfo POST 修改自己基本资料，试图携带 role_id 提权应无效
     setAdminPrivilegeRequest($app, 'POST', [], [
@@ -473,15 +473,15 @@ try {
     assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 AdminManager::myBasicsInfo 更新基本资料应成功');
     assertAdminPrivilegeSame(2, (int) Db::name('user')->where('id', 2)->value('role_id'), 'myBasicsInfo 不应被注入修改 role_id');
 
-    setAdminPrivilegeRequest($app, 'GET', ['_action' => 'getDetail', 'id' => 2]);
+    setAdminPrivilegeRequest($app, 'GET', ['id' => 2]);
     $roleController = new Role($app);
-    $resp = $roleController->roleEdit()->getData();
-    assertAdminPrivilegeSame(false, $resp['status'], '非超管通过 Role::roleEdit getDetail 查看自身角色详情应被拒绝');
+    $resp = $roleController->roleDetail()->getData();
+    assertAdminPrivilegeSame(false, $resp['status'], '非超管通过 Role::roleDetail 查看自身角色详情应被拒绝');
 
-    setAdminPrivilegeRequest($app, 'GET', ['_action' => 'getDetail', 'id' => 3]);
+    setAdminPrivilegeRequest($app, 'GET', ['id' => 3]);
     $roleController = new Role($app);
-    $resp = $roleController->roleEdit()->getData();
-    assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 Role::roleEdit getDetail 查看下级角色详情应成功');
+    $resp = $roleController->roleDetail()->getData();
+    assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 Role::roleDetail 查看下级角色详情应成功');
 
     setAdminPrivilegeRequest($app, 'GET', ['id' => 2]);
     $roleController = new Role($app);
@@ -493,28 +493,33 @@ try {
     $resp = $roleController->getAuthorizeList()->getData();
     assertAdminPrivilegeSame(true, $resp['status'], '非超管通过 Role::getAuthorizeList 查看下级角色授权树应成功');
 
-    // Role::authorize POST 应返回 Json 响应对象且拒绝越权
+    // Role::authorize 旧写入口 POST 应返回 405，独立写入口 Role::saveAuthorize 应返回 Json 响应对象且拒绝越权
+    setAdminPrivilegeRequest($app, 'POST', [], ['roleid' => 3, 'menuid' => '10,11']);
+    $roleController = new Role($app);
+    $legacyAuthResp = $roleController->authorize();
+    assertAdminPrivilegeSame(405, $legacyAuthResp->getCode(), '旧入口 POST Role::authorize 应返回 405');
+
     setAdminPrivilegeRequest($app, 'POST', [], ['roleid' => 2, 'menuid' => '10,11']);
     $roleController = new Role($app);
-    $jsonResp = $roleController->authorize();
-    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::authorize 应返回 Json 响应对象');
-    assertAdminPrivilegeSame(false, $jsonResp->getData()['status'], 'Role::authorize 应拒绝给自己授权');
-    assertAdminPrivilegeSame('当前登录用户无权限操作', $jsonResp->getData()['msg'], 'Role::authorize 应因层级校验拒绝给自己授权');
+    $jsonResp = $roleController->saveAuthorize();
+    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::saveAuthorize 应返回 Json 响应对象');
+    assertAdminPrivilegeSame(false, $jsonResp->getData()['status'], 'Role::saveAuthorize 应拒绝给自己授权');
+    assertAdminPrivilegeSame('当前登录用户无权限操作', $jsonResp->getData()['msg'], 'Role::saveAuthorize 应因层级校验拒绝给自己授权');
 
     setAdminPrivilegeRequest($app, 'POST', [], ['roleid' => 3, 'menuid' => '10,12']);
     $roleController = new Role($app);
-    $jsonResp = $roleController->authorize();
-    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::authorize 应返回 Json 响应对象');
-    assertAdminPrivilegeSame(false, $jsonResp->getData()['status'], 'Role::authorize 应拒绝越权授予超出当前角色的菜单');
-    assertAdminPrivilegeSame('不能授予超出当前角色权限范围的菜单', $jsonResp->getData()['msg'], 'Role::authorize 应提示权限子集校验失败');
+    $jsonResp = $roleController->saveAuthorize();
+    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::saveAuthorize 应返回 Json 响应对象');
+    assertAdminPrivilegeSame(false, $jsonResp->getData()['status'], 'Role::saveAuthorize 应拒绝越权授予超出当前角色的菜单');
+    assertAdminPrivilegeSame('不能授予超出当前角色权限范围的菜单', $jsonResp->getData()['msg'], 'Role::saveAuthorize 应提示权限子集校验失败');
 
     setAdminPrivilegeRequest($app, 'POST', [], ['roleid' => 3, 'menuid' => '10,11,']);
     $roleController = new Role($app);
-    $jsonResp = $roleController->authorize();
-    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::authorize 应返回 Json 响应对象');
-    assertAdminPrivilegeSame(true, $jsonResp->getData()['status'], 'Role::authorize 给下级授予合法子集应成功: ' . $jsonResp->getData()['msg']);
+    $jsonResp = $roleController->saveAuthorize();
+    assertAdminPrivilegeTrue($jsonResp instanceof \think\response\Json, 'Role::saveAuthorize 应返回 Json 响应对象');
+    assertAdminPrivilegeSame(true, $jsonResp->getData()['status'], 'Role::saveAuthorize 给下级授予合法子集应成功: ' . $jsonResp->getData()['msg']);
 
-    // AdminManager::managerAdd POST 试图越权创建超管应被拒绝
+    // AdminManager::createManager POST 试图越权创建超管应被拒绝（旧入口 POST managerAdd 返回 405）
     setAdminPrivilegeRequest($app, 'POST', [], [
         'username' => 'ctrl_bad',
         'nickname' => '非法管理员',
@@ -525,10 +530,11 @@ try {
         'status' => 1,
     ]);
     $adminController = new AdminManager($app);
-    $resp = $adminController->managerAdd()->getData();
-    assertAdminPrivilegeSame(false, $resp['status'], 'AdminManager::managerAdd 应拒绝非超管创建超管账号');
+    assertAdminPrivilegeSame(405, $adminController->managerAdd()->getCode(), '旧入口 POST AdminManager::managerAdd 应返回 405');
+    $resp = $adminController->createManager()->getData();
+    assertAdminPrivilegeSame(false, $resp['status'], 'AdminManager::createManager 应拒绝非超管创建超管账号');
 
-    // AdminManager::managerEdit POST 试图修改超管密码应被拒绝
+    // AdminManager::updateManager POST 试图修改超管密码应被拒绝（旧入口 POST managerEdit 返回 405）
     setAdminPrivilegeRequest($app, 'POST', [], [
         'id' => 1,
         'username' => 'admin',
@@ -540,8 +546,9 @@ try {
         'status' => 1,
     ]);
     $adminController = new AdminManager($app);
-    $resp = $adminController->managerEdit()->getData();
-    assertAdminPrivilegeSame(false, $resp['status'], 'AdminManager::managerEdit 应拒绝非超管编辑超管账号');
+    assertAdminPrivilegeSame(405, $adminController->managerEdit()->getCode(), '旧入口 POST AdminManager::managerEdit 应返回 405');
+    $resp = $adminController->updateManager()->getData();
+    assertAdminPrivilegeSame(false, $resp['status'], 'AdminManager::updateManager 应拒绝非超管编辑超管账号');
 
     // AdminManager::managerDelete 试图删除同级/其他分支管理员应被拒绝
     setAdminPrivilegeRequest($app, 'POST', [], ['id' => 5]);
@@ -582,7 +589,7 @@ try {
     $accessCheck = $rbacService->enableUserAccess(7, 'admin', 'AdminManager', 'managerEdit');
     assertAdminPrivilegeSame(true, $accessCheck['status'], '降权后 role_id=2 仍保留 managerEdit 接口菜单权限');
 
-    // 5.3 id=7 持旧 Session 通过 managerEdit POST 试图修改初始超管 id=1 的密码 -> 必须拦截
+    // 5.3 id=7 持旧 Session 通过 updateManager POST 试图修改初始超管 id=1 的密码 -> 必须拦截
     setAdminPrivilegeRequest($app, 'POST', [], [
         'id' => 1,
         'username' => 'admin',
@@ -594,7 +601,7 @@ try {
         'status' => 1,
     ]);
     $adminController = new AdminManager($app);
-    $resp = $adminController->managerEdit()->getData();
+    $resp = $adminController->updateManager()->getData();
     assertAdminPrivilegeSame(false, $resp['status'], '降权后持旧 Session 的 id=7 不应能编辑超管 id=1');
     assertAdminPrivilegeSame('hash1', Db::name('user')->where('id', 1)->value('password'), '超管 id=1 密码不得被已降权账号篡改');
 
@@ -606,8 +613,8 @@ try {
     Session::set(AdminUserService::KEY_USER_INFO, $staleSuperSession);
     $userProp->setValue(null, []);
 
-    setAdminPrivilegeRequest($app, 'GET', ['_action' => 'getDetail', 'id' => 1]);
-    $resp = (new AdminManager($app))->managerEdit()->getData();
+    setAdminPrivilegeRequest($app, 'GET', ['id' => 1]);
+    $resp = (new AdminManager($app))->managerDetail()->getData();
     assertAdminPrivilegeSame(false, $resp['status'], '降权后持旧 Session 不应能查看超管详情');
 
     $roleRes = $roleService->addOrEditRole([
@@ -643,7 +650,7 @@ try {
         'role_id' => 3,
         'status' => 1,
     ]);
-    $disabledResp = (new AdminManager($app))->managerEdit()->getData();
+    $disabledResp = (new AdminManager($app))->updateManager()->getData();
     assertAdminPrivilegeSame(false, $disabledResp['status'], '已禁用账号持旧 Session 不应能继续执行写操作');
 } finally {
     AdminUserService::getInstance()->logout();

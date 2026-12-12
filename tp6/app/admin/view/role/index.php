@@ -46,14 +46,14 @@
                 <template slot-scope="scope">
                         <span>
 
-                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'role', 'authorize')){ ?>
+                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'authorize')){ ?>
                             <el-button type="text" size="mini" @click="openAuth(scope.row.id)"
                                        :disabled="scope.row.id == 1">
                                 权限设置
                             </el-button>
                             <?php } ?>
 
-                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'role', 'roleEdit')){ ?>
+                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'roleEdit') && \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'roleDetail')){ ?>
                             <el-button type="text" size="mini" @click="roleEdit(scope.row.id)"
                                        :disabled="scope.row.id == 1">
                                 修改
@@ -139,7 +139,7 @@
                 getList: function () {
                     var that = this;
                     $.ajax({
-                        url: "{:api_url('/admin/Role/index')}?_action=getList",
+                        url: "{:api_url('/admin/Role/getRoleList')}",
                         type: "get",
                         dataType: "json",
                         success: function (res) {

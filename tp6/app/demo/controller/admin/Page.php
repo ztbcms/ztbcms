@@ -6,7 +6,7 @@
 
 namespace app\demo\controller\admin;
 
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use think\facade\View;
 
 /**

@@ -2,325 +2,214 @@
 
 ## 概述
 
-KV 组件是 ZTBCMS 框架提供的一个键值对存储组件，用于快速保存和获取键值对数据。与系统自带的 `cache()` 缓存功能相比，KV 组件提供了独立的键值存储功能，支持持久化存储到数据库，并可与 Redis 缓存结合使用，提供更高的性能和灵活性。
+KV 组件（`app\common\service\kv\KV`）是 ZTBCMS 框架提供的键值对持久化存储组件，基于数据库表保存数据，并可结合 ThinkPHP 默认缓存驱动（`think\facade\Cache`）加速读取。
 
 ## 功能特性
 
-- **键值对存储**：基于数据库表实现键值对的持久化存储
-- **缓存集成**：支持与 Redis 缓存无缝集成，自动管理缓存
-- **原子操作**：提供原子性的添加操作（addKv），确保并发安全
-- **超时管理**：支持基于更新时间的超时删除机制
-- **简单易用**：提供静态方法调用，使用方便快捷
+- **键值对持久化**：基于数据库表持久化保存键值数据
+- **缓存集成**：带缓存的读写方法直接调用框架默认缓存驱动（仓库默认 `file`，可按需切换为 `redis`）
+- **单次插入**：提供 `addKv()`，依赖数据库主键唯一约束防止并发重复写入
+- **超时清理**：支持基于 `update_time` 的超时删除方法 `delExpiredKv()`
+- **静态调用**：统一通过静态方法调用，使用简洁
 
 ## 环境要求
 
-- PHP 7.2+
-- MySQL 5.6+
-- Redis（可选，用于缓存功能）
+遵循框架统一环境要求，详见 [安装框架 — 环境要求](../get-started/GetStart.md#1-环境要求)。
+
+- Redis 为可选项：使用带缓存的方法时不强制依赖 Redis，默认复用框架 `file` 缓存驱动；多节点部署或高并发场景可按需切换为 Redis。
 
 ## 配置说明
 
-### 数据库配置
+### 数据库表结构
 
-KV 组件使用 `kv` 数据表存储键值对，表结构如下：
+KV 组件对应 `KvModel`（表名 `{前缀}kv`，开启 `$autoWriteTimestamp = true`），表结构由框架安装 SQL 统一定义，详见 [tp6/app/install/data/cms.sql](../../../tp6/app/install/data/cms.sql#L314-L322)（安装时自动替换 `cms_` 前缀）。
 
-```sql
-CREATE TABLE `kv` (
-  `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
-  `key` varchar(255) NOT NULL DEFAULT '',
-  `value` text,
-  `create_time` datetime DEFAULT NULL,
-  `update_time` datetime DEFAULT NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `key` (`key`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8;
-```
+核心字段说明：
 
-表结构说明：
-- `key`：键名，唯一索引，用于快速查找
-- `value`：值，使用 text 类型存储，支持大文本
-- `create_time`：创建时间
-- `update_time`：更新时间，用于超时判断
+- `key`：`varchar(255) NOT NULL`，**表主键（`PRIMARY KEY`）**，保证键名唯一及 `addKv()` 的单次插入语义
+- `value`：`text NOT NULL`，存储键值文本内容
+- `create_time`：`int(11) NOT NULL`，创建时间戳（整型）
+- `update_time`：`int(11) NOT NULL`，更新时间戳（整型），供 `delExpiredKv()` 判断超时
 
-### Redis 缓存配置
+### 缓存配置
 
-如需使用缓存功能，需要在 `tp6/config/cache.php` 中配置 Redis 缓存：
+`KV::setKvWithCache()`、`KV::getKvWithCache()` 与 `KV::delKv()` 直接调用 ThinkPHP 的 `think\facade\Cache` 默认缓存驱动。仓库配置文件 [tp6/config/cache.php](../../../tp6/config/cache.php) 默认使用 `file` 驱动：
 
 ```php
-return [
-    // 默认缓存驱动
-    'default' => env('cache.driver', 'redis'),
-    
-    // 缓存连接配置
-    'stores'  => [
-        'redis' => [
-            'type'       => 'redis',
-            'host'       => env('redis.host', '127.0.0.1'),
-            'port'       => env('redis.port', 6379),
-            'password'   => env('redis.password', ''),
-            'select'     => env('redis.database', 0),
-            'timeout'    => 0,
-            'expire'     => null,
-            'persistent' => false,
-            'prefix'     => '',
-        ],
-    ],
-];
+'default' => env('cache.driver', 'file'),
+```
+
+无需额外安装 Redis 即可直接使用带缓存的读写方法。如需切换为 Redis（例如多实例共享缓存或提升并发读取性能），可参考 [tp6/.env.example](../../../tp6/.env.example) 在 `tp6/.env` 中使用 ThinkPHP INI 分组配置（对应 `env('cache.driver')`、`env('redis.host')` 等读取键名）：
+
+```ini
+[cache]
+driver=redis
+
+[redis]
+host=127.0.0.1
+port=6379
+password=
+database=0
 ```
 
 ## API 接口说明
 
+实现类：`app\common\service\kv\KV`（[tp6/app/common/service/kv/KV.php](../../../tp6/app/common/service/kv/KV.php)）。
+
 ### 基础操作方法
 
-#### addKv($key, $value)
+#### `addKv($key, $value)`
 
-添加键值对（若已存在则失败）。
+添加键值对（若 `key` 已存在则返回 `false`）。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$value` (mixed): 值
+- **参数**：`$key` (`string`) 键名；`$value` (`string`) 值（复杂结构请先序列化）
+- **返回值**：`bool`（成功返回 `true`，已存在或写入失败返回 `false`）
+- **说明**：依赖 `key` 主键唯一约束保证并发下的单次插入语义
 
-**返回值：**
-- (bool): 成功返回 true，失败返回 false
-
-**特性：**
-- 原子性操作，确保并发安全
-- 如果 key 已存在，返回 false
-- 底层使用数据库唯一索引保证原子性
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 添加成功
+// 首次添加成功
 $result = KV::addKv('user:1:name', '张三'); // true
 
 // 重复添加失败
 $result = KV::addKv('user:1:name', '李四'); // false
 ```
 
-#### setKv($key, $value)
+#### `setKv($key, $value)`
 
-设置键值对（存在则覆盖）。
+设置键值对（不存在则创建，已存在则覆盖）。注意该方法只写数据库，不会更新或清理缓存。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$value` (mixed): 值
+- **参数**：`$key` (`string`) 键名；`$value` (`string`) 值
+- **返回值**：`bool`
 
-**返回值：**
-- (bool): 成功返回 true，失败返回 false
-
-**特性：**
-- 如果 key 不存在，自动创建
-- 如果 key 已存在，覆盖原有值
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 设置值
 KV::setKv('user:1:name', '张三');
-
-// 覆盖值
-KV::setKv('user:1:name', '李四'); // 成功覆盖
+KV::setKv('user:1:name', '李四'); // 覆盖原有值
 ```
 
-#### getKv($key, $defaultValue = null)
+#### `getKv($key, $defaultValue = null)`
 
-获取键对应的值。
+直接从数据库获取键对应的值。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$defaultValue` (mixed): 默认值（可选）
+- **参数**：`$key` (`string`) 键名；`$defaultValue` (`mixed`) 默认值（可选）
+- **返回值**：`mixed`（命中返回数据库值，未命中返回 `$defaultValue`）
 
-**返回值：**
-- (mixed): 成功返回值，失败返回默认值
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 获取存在的值
-$name = KV::getKv('user:1:name'); // 返回 '李四'
-
-// 获取不存在的值，返回默认值
-$age = KV::getKv('user:1:age', 18); // 返回 18
+$name = KV::getKv('user:1:name');      // 返回 '李四'
+$age  = KV::getKv('user:1:age', '18'); // 不存在时返回默认值 '18'
 ```
 
-#### delKv($key)
+#### `delKv($key)`
 
-删除键值对。
+删除键值对，同时删除数据库记录与默认缓存中的对应键。
 
-**参数说明：**
-- `$key` (string): 键名
+- **参数**：`$key` (`string`) 键名
+- **返回值**：`bool`（数据库实际删除了记录时返回 `true`，否则返回 `false`）
 
-**返回值：**
-- (bool): 成功返回 true，失败返回 false
-
-**特性：**
-- 同时删除数据库和缓存中的数据
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 删除键值对
 KV::delKv('user:1:name');
 ```
 
 ### 带缓存的操作方法
 
-#### setKvWithCache($key, $value, $ttl = 60)
+#### `setKvWithCache($key, $value, $ttl = 60)`
 
-设置键值对并添加缓存。
+先写入数据库，写入成功后同步写入默认缓存驱动。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$value` (mixed): 值
-- `$ttl` (int): 缓存时间（秒），默认 60 秒
+- **参数**：`$key` (`string`) 键名；`$value` (`string`) 值；`$ttl` (`int`) 缓存有效期（秒），默认 `60`
+- **返回值**：`bool`（返回数据库写入结果；数据库写入成功后尝试写入缓存，缓存写入的布尔结果不参与返回值判断）
 
-**返回值：**
-- (bool): 成功返回 true，失败返回 false
-
-**特性：**
-- 先写入数据库，成功后写入缓存
-- 提高后续读取性能
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 设置值并缓存 5 分钟
-KV::setKvWithCache('user:1:profile', $profileData, 300);
+// 写入数据库并缓存 5 分钟（复杂结构先 JSON 序列化）
+KV::setKvWithCache('user:1:profile', json_encode($profileData, JSON_UNESCAPED_UNICODE), 300);
 ```
 
-#### getKvWithCache($key, $defaultValue = null, $ttl = 60)
+#### `getKvWithCache($key, $defaultValue = null, $ttl = 60)`
 
-获取键对应的值（带缓存）。
+优先从默认缓存驱动读取；若缓存未命中，则回源数据库（未查到时取 `$defaultValue`）并将结果写入缓存。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$defaultValue` (mixed): 默认值（可选）
-- `$ttl` (int): 缓存时间（秒），默认 60 秒
+- **参数**：`$key` (`string`) 键名；`$defaultValue` (`mixed`) 默认值（可选）；`$ttl` (`int`) 缓存有效期（秒），默认 `60`
+- **返回值**：`mixed`
 
-**返回值：**
-- (mixed): 成功返回值，失败返回默认值
-
-**特性：**
-- 先尝试从缓存读取，缓存不存在则从数据库读取
-- 读取数据库成功后自动写入缓存
-- 大大提高读取性能
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 第一次读取：从数据库读取并写入缓存
-$profile = KV::getKvWithCache('user:1:profile', null, 300);
+// 若缓存未命中：查库并回填缓存
+$profileJson = KV::getKvWithCache('user:1:profile', '', 300);
 
-// 第二次读取：直接从缓存读取
-$profile = KV::getKvWithCache('user:1:profile', null, 300);
+// 缓存有效且存在时：直接返回缓存值
+$profileJson = KV::getKvWithCache('user:1:profile', '', 300);
 ```
 
 ### 超时管理方法
 
-#### delExpiredKv($key, $ttl)
+#### `delExpiredKv($key, $ttl)`
 
-删除超时的键值对。
+基于数据库记录的 `update_time` 判断是否超时；仅当 `time() - strtotime($model->update_time) > $ttl` 时调用 `delKv($key)` 删除记录和缓存。
 
-**参数说明：**
-- `$key` (string): 键名
-- `$ttl` (int): 超时时间（秒）
+- **参数**：`$key` (`string`) 键名；`$ttl` (`int`) 超时时长（秒）
+- **返回值**：`bool`（已删除返回 `true`，记录不存在或未超时返回 `false`）
 
-**返回值：**
-- (bool): 已删除返回 true，未删除返回 false
-
-**特性：**
-- 基于 `update_time` 字段判断超时
-- 仅当当前时间 - 更新时间 > ttl 时才删除
-- 用于实现锁的超时机制
-
-**示例：**
 ```php
 use app\common\service\kv\KV;
 
-// 删除 1 小时前的数据
-$deleted = KV::delExpiredKv('lock:task1', 3600);
+// 超过 1 小时未更新时删除
+$deleted = KV::delExpiredKv('task:sync:last_marker', 3600);
 ```
 
 ## 使用场景
 
-### 场景 1：配置存储
-
-存储系统配置，支持快速读取：
+### 场景 1：低频变更的配置或扩展元数据
 
 ```php
 use app\common\service\kv\KV;
 
-// 存储配置
-KV::setKvWithCache('config:site_name', '我的网站', 3600);
-KV::setKvWithCache('config:max_users', 1000, 3600);
+// 存储并缓存 1 小时
+KV::setKvWithCache('ext:feature_banner', '欢迎使用', 3600);
 
-// 读取配置
-$siteName = KV::getKvWithCache('config:site_name', '默认网站名');
-$maxUsers = KV::getKvWithCache('config:max_users', 500);
+// 优先走缓存读取
+$banner = KV::getKvWithCache('ext:feature_banner', '默认公告', 3600);
 ```
 
-### 场景 2：临时数据存储
-
-存储临时数据，如验证码、临时令牌等：
+### 场景 2：带过期清理的临时业务数据
 
 ```php
 use app\common\service\kv\KV;
 
-// 存储验证码（10分钟有效）
-KV::setKvWithCache('verify:code:' . $phone, $code, 600);
+$key = 'verify:code:' . $phone;
+KV::setKv($key, $code);
 
-// 验证验证码
-$inputCode = '123456';
-$storedCode = KV::getKv('verify:code:' . $phone);
-if ($inputCode === $storedCode) {
-    // 验证通过
-    KV::delKv('verify:code:' . $phone); // 使用后删除
+// 校验前可先清理超时记录（例如 10 分钟有效）
+KV::delExpiredKv($key, 600);
+
+$storedCode = KV::getKv($key);
+if ($storedCode !== null && hash_equals((string) $storedCode, (string) $inputCode)) {
+    KV::delKv($key); // 使用后立即删除
 }
 ```
 
-## 性能优化建议
-
-1. **优先使用缓存方法**：对于读取频繁的数据，优先使用 `getKvWithCache` 和 `setKvWithCache` 方法
-2. **合理设置 TTL**：根据业务需求设置合适的缓存时间，避免缓存雪崩
-3. **Key 命名规范**：使用有意义的 Key 命名，建议格式：`业务:对象:ID:属性`
-4. **批量操作**：如需批量操作，建议封装批量方法，减少数据库交互次数
-5. **监控和清理**：定期清理不再使用的 Key，避免数据无限增长
-
 ## 注意事项
 
-1. **Redis 依赖**：使用缓存功能需要配置 Redis，否则缓存方法会失效
-2. **唯一索引**：数据库表 `key` 字段必须有唯一索引，确保 `addKv` 的原子性
-3. **序列化**：存储复杂数据类型时，建议手动序列化（如 json_encode）
-4. **超时机制**：`delExpiredKv` 基于 `update_time` 判断，不是基于缓存 TTL
-5. **单次插入**：`addKv` 依赖数据库唯一键约束保证并发下的单次插入语义，键已存在时返回 `false`（不具备自动过期释放能力）
+1. **缓存驱动按需选择**：带缓存的方法默认走 `tp6/config/cache.php` 的默认驱动（`file`），单机无需强制配置 Redis；多实例共享缓存请切换为 `redis`。
+2. **读写与清缓存边界**：`setKv()` 不会更新或清理缓存；若使用 `getKvWithCache()` 读取，写入时应配套使用 `setKvWithCache()`。若仅需清理缓存而不删除数据库记录，请调用 `think\facade\Cache::delete($key)`；调用 `delKv($key)` 会同时删除数据库记录与缓存。
+3. **缓存键防冲突**：`KV` 缓存直接以 `$key` 作为 `Cache` 键名（未自动加独立前缀），建议使用 `业务:对象:ID:属性` 等具名格式避免与其他缓存键冲突。
+4. **文本存储与序列化**：数据库 `value` 为 `text NOT NULL`，存入数组、对象或 `null` 前请显式序列化（如 `json_encode`）或转为字符串。
+5. **主键唯一性与超时语义**：`addKv()` 依赖 `key` 主键唯一性实现单次插入（不具备自动过期释放能力）；`delExpiredKv()` 基于数据库 `update_time` 判断超时，而非缓存 TTL。
 
 ## 与其他存储方案对比
 
 | 特性 | KV 组件 | Cache 缓存 | Session | Cookie |
-|------|---------|------------|---------|--------|
-| 存储位置 | 数据库 + Redis | Redis/File | File/Redis | 客户端 |
-| 持久化 | 是 | 否（可配置） | 否 | 是 |
-| 跨服务器 | 是 | 是 | 否 | 是 |
-| 性能 | 高（有缓存） | 高 | 中 | 低 |
-| 适用场景 | 配置、临时数据 | 频繁读取数据 | 用户会话 | 客户端数据 |
-
-## 常见问题
-
-**Q: KV 组件和 Cache 组件有什么区别？**
-A: KV 组件数据持久化到数据库，即使 Redis 重启数据也不会丢失；Cache 组件数据通常只存储在内存中，重启后数据会丢失。
-
-**Q: 如何选择是否使用缓存方法？**
-A: 对于读取频率高、变化不频繁的数据，建议使用缓存方法；对于实时性要求高、变化频繁的数据，建议直接使用基础方法。
-
-**Q: Key 的命名有什么建议？**
-A: 建议使用 `业务:对象:ID:属性` 的格式，如 `user:1001:profile`，便于管理和维护。
-
-**Q: 如何处理缓存穿透问题？**
-A: 可以在 `getKvWithCache` 方法中设置合理的默认值，避免频繁查询数据库。
+|---|---|---|---|---|
+| 存储位置 | 数据库 + 默认缓存（File/Redis） | File / Redis | File / Redis | 客户端浏览器 |
+| 持久化 | 是（落库） | 否（受 TTL 与驱逐影响） | 否 | 可配置过期时间 |
+| 跨服务器共享 | 数据库共享（缓存视驱动而定） | Redis 驱动支持 | Redis 驱动支持 | 是 |
+| 适用场景 | 持久化键值、扩展元数据 | 高频热点缓存 | 用户登录会话 | 客户端轻量状态 |

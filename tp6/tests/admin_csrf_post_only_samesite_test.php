@@ -517,25 +517,25 @@ try {
 
     // ==================== 4. 其余 admin 写接口 POST 限制验证 ====================
 
-    // 4.1 Logs::adminOperationLogList（updateAdminOperationConfig 仅 POST，getList 保留 GET）
+    // 4.1 Logs::updateOperationConfig（仅 POST，旧入口 adminOperationLogList 保留 GET 只读）
     $reqUpdateGet = bindCsrfTestRequest(
         $app,
         'GET',
-        ['_action' => 'updateAdminOperationConfig', 'admin_operation_switch' => '0'],
+        ['admin_operation_switch' => '0'],
         [],
         [],
         'Logs',
-        'adminOperationLogList'
+        'updateOperationConfig'
     );
     $logsCtrl = new Logs($app);
-    assertMethodNotAllowedResponse($logsCtrl->adminOperationLogList($reqUpdateGet), 'GET updateAdminOperationConfig');
+    assertMethodNotAllowedResponse($logsCtrl->updateOperationConfig($reqUpdateGet), 'GET updateOperationConfig');
     assertCsrfFixSame(
         '1',
         Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
-        'GET updateAdminOperationConfig 不应修改开关配置'
+        'GET updateOperationConfig 不应修改开关配置'
     );
 
-    $reqUpdatePost = bindCsrfTestRequest(
+    $reqLegacyPost = bindCsrfTestRequest(
         $app,
         'POST',
         [],
@@ -545,12 +545,30 @@ try {
         'adminOperationLogList'
     );
     $logsCtrl = new Logs($app);
-    $updateConfigResp = $logsCtrl->adminOperationLogList($reqUpdatePost)->getData();
-    assertCsrfFixSame(true, $updateConfigResp['status'] ?? null, 'POST updateAdminOperationConfig 应成功');
+    $legacyResp = $logsCtrl->adminOperationLogList($reqLegacyPost);
+    assertCsrfFixSame(405, $legacyResp->getCode(), '旧入口 POST adminOperationLogList 应返回 405');
+    assertCsrfFixSame(
+        '1',
+        Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
+        '旧入口 POST adminOperationLogList 不应修改开关配置'
+    );
+
+    $reqUpdatePost = bindCsrfTestRequest(
+        $app,
+        'POST',
+        [],
+        ['admin_operation_switch' => '0'],
+        [],
+        'Logs',
+        'updateOperationConfig'
+    );
+    $logsCtrl = new Logs($app);
+    $updateConfigResp = $logsCtrl->updateOperationConfig($reqUpdatePost)->getData();
+    assertCsrfFixSame(true, $updateConfigResp['status'] ?? null, 'POST updateOperationConfig 应成功');
     assertCsrfFixSame(
         '0',
         Db::name('config')->where('varname', 'admin_operation_switch')->value('value'),
-        'POST updateAdminOperationConfig 应将开关更新为 0'
+        'POST updateOperationConfig 应将开关更新为 0'
     );
 
     $reqGetList = bindCsrfTestRequest($app, 'GET', ['_action' => 'getList'], [], [], 'Logs', 'adminOperationLogList');
@@ -595,28 +613,35 @@ try {
         }
     };
 
-    foreach (['site', 'template', 'logs', ['site']] as $badGetType) {
+    foreach (['site', 'template', 'logs', '', '   ', ['site']] as $badGetType) {
         bindCsrfTestRequest($app, 'GET', ['type' => $badGetType], [], [], 'Cache', 'cache');
         assertMethodNotAllowedResponse($isolatedCacheCtrl->cache(), 'GET Cache::cache type=' . var_export($badGetType, true));
+
+        bindCsrfTestRequest($app, 'GET', ['type' => $badGetType], [], [], 'Cache', 'clear');
+        assertMethodNotAllowedResponse($isolatedCacheCtrl->clear(), 'GET Cache::clear type=' . var_export($badGetType, true));
     }
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'GET 不应清理 cache 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'log/b.log'), 'GET 不应清理 log 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'GET 不应清理 temp 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'GET 不应清理应用 log 目录');
+    // 旧入口 POST Cache::cache 应返回 405 且不清理目录
+    bindCsrfTestRequest($app, 'POST', [], ['type' => 'site'], [], 'Cache', 'cache');
+    assertCsrfFixSame(405, $isolatedCacheCtrl->cache()->getCode(), '旧入口 POST Cache::cache 应返回 405');
+
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'GET/旧入口 POST 不应清理 cache 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'log/b.log'), 'GET/旧入口 POST 不应清理 log 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'GET/旧入口 POST 不应清理 temp 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'GET/旧入口 POST 不应清理应用 log 目录');
 
     // GET 不带 type 仍应正常渲染页面
     bindCsrfTestRequest($app, 'GET', [], [], [], 'Cache', 'cache');
     $cacheViewHtml = $isolatedCacheCtrl->cache();
     assertCsrfFixTrue(
-        is_string($cacheViewHtml) && strpos($cacheViewHtml, '缓存与日志维护') !== false,
-        'GET 无 type 访问 Cache::cache 应正常渲染视图页面'
+        is_string($cacheViewHtml) && strpos($cacheViewHtml, '缓存与日志维护') !== false && strpos($cacheViewHtml, '/admin/Cache/clear') !== false,
+        'GET 无 type 访问 Cache::cache 应正常渲染视图页面并指向 Cache/clear'
     );
 
-    // POST 清理各类型缓存与日志
+    // POST Cache::clear 清理各类型缓存与日志
     foreach (['site', 'template', 'logs'] as $postCacheType) {
-        bindCsrfTestRequest($app, 'POST', [], ['type' => $postCacheType], [], 'Cache', 'cache');
-        $cachePostResp = $isolatedCacheCtrl->cache()->getData();
-        assertCsrfFixSame(true, $cachePostResp['status'] ?? null, "POST Cache::cache type={$postCacheType} 应成功");
+        bindCsrfTestRequest($app, 'POST', [], ['type' => $postCacheType], [], 'Cache', 'clear');
+        $cachePostResp = $isolatedCacheCtrl->clear()->getData();
+        assertCsrfFixSame(true, $cachePostResp['status'] ?? null, "POST Cache::clear type={$postCacheType} 应成功");
     }
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'POST site 应清理临时 cache 目录文件');
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'POST template 应清理临时 temp 目录文件');
@@ -624,8 +649,8 @@ try {
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'POST logs 应清理临时应用 log 目录文件');
 
     // POST 非法 type 应返回 400 参数异常
-    bindCsrfTestRequest($app, 'POST', [], ['type' => 'invalid_type'], [], 'Cache', 'cache');
-    $cacheInvalidPostResp = $isolatedCacheCtrl->cache()->getData();
+    bindCsrfTestRequest($app, 'POST', [], ['type' => 'invalid_type'], [], 'Cache', 'clear');
+    $cacheInvalidPostResp = $isolatedCacheCtrl->clear()->getData();
     assertCsrfFixSame(false, $cacheInvalidPostResp['status'] ?? null, 'POST 非法 type 应失败');
     assertCsrfFixSame(400, $cacheInvalidPostResp['code'] ?? null, 'POST 非法 type code 应为 400');
     assertCsrfFixSame('参数异常', $cacheInvalidPostResp['msg'] ?? null, 'POST 非法 type 应返回「参数异常」');
@@ -683,6 +708,11 @@ try {
     assertMethodNotAllowedResponse($msgCtrl->readMsgAll(), 'GET AdminMessage::readMsgAll');
 
     foreach (['index', 'noRead', 'system'] as $msgEntry) {
+        bindCsrfTestRequest($app, 'POST', [], ['_action' => 'readMsg', 'ids' => [1]], [], 'AdminMessage', $msgEntry);
+        $msgCtrl = new AdminMessage($app);
+        $entryPostResp = $msgCtrl->{$msgEntry}();
+        assertCsrfFixSame(405, $entryPostResp->getCode(), "POST AdminMessage::{$msgEntry} 应返回 405");
+
         foreach (['readMsg', 'readMsgAll'] as $msgAction) {
             bindCsrfTestRequest(
                 $app,
@@ -694,17 +724,18 @@ try {
                 $msgEntry
             );
             $msgCtrl = new AdminMessage($app);
-            assertMethodNotAllowedResponse($msgCtrl->{$msgEntry}(), "GET AdminMessage::{$msgEntry}?_action={$msgAction}");
+            $entryGetHtml = $msgCtrl->{$msgEntry}();
+            assertCsrfFixTrue(is_string($entryGetHtml), "GET AdminMessage::{$msgEntry} 仅渲染页面，不应触发 _action={$msgAction}");
         }
     }
-    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), 'GET 不应将消息 1 标为已读');
-    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'GET 不应将消息 2 标为已读');
+    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), 'GET/页面入口不应将消息 1 标为已读');
+    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'GET/页面入口不应将消息 2 标为已读');
 
-    // GET _action=getAdminMsgList 仍应正常工作
-    bindCsrfTestRequest($app, 'GET', ['_action' => 'getAdminMsgList'], [], [], 'AdminMessage', 'index');
+    // GET getAdminMsgList 独立接口应正常工作，POST 应返回 405
+    bindCsrfTestRequest($app, 'GET', [], [], [], 'AdminMessage', 'getAdminMsgList');
     $msgCtrl = new AdminMessage($app);
-    $msgListResp = $msgCtrl->index()->getData();
-    assertCsrfFixSame(true, $msgListResp['status'] ?? null, 'GET AdminMessage::index?_action=getAdminMsgList 应保持正常');
+    $msgListResp = $msgCtrl->getAdminMsgList()->getData();
+    assertCsrfFixSame(true, $msgListResp['status'] ?? null, 'GET AdminMessage::getAdminMsgList 应保持正常');
 
     // POST 仅 Query 传 ids、POST body 为空时不应标记消息 1 已读
     bindCsrfTestRequest($app, 'POST', ['ids' => [1]], [], [], 'AdminMessage', 'readMsg');
@@ -726,22 +757,31 @@ try {
     assertCsrfFixSame(true, $readMsgAllResp['status'] ?? null, 'POST readMsgAll 应成功');
     assertCsrfFixSame(1, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'POST readMsgAll 应将消息 2 标为已读');
 
-    // AdminMessage::sendMessage
-    bindCsrfTestRequest($app, 'GET', ['_action' => 'createMessage', 'title' => 'GET注入'], [], [], 'AdminMessage', 'sendMessage');
+    // AdminMessage::sendMessage（仅 GET 页面）与 AdminMessage::createMessage（仅 POST 写入）
+    bindCsrfTestRequest($app, 'GET', ['title' => 'GET注入', 'content' => 'GET内容', 'receiver' => '1'], [], [], 'AdminMessage', 'createMessage');
     $msgCtrl = new AdminMessage($app);
-    assertMethodNotAllowedResponse($msgCtrl->sendMessage(), 'GET AdminMessage::sendMessage?_action=createMessage');
+    assertMethodNotAllowedResponse($msgCtrl->createMessage(), 'GET AdminMessage::createMessage');
     assertCsrfFixSame(2, Db::name('admin_message')->count(), 'GET createMessage 不得新增消息记录');
+
+    bindCsrfTestRequest($app, 'POST', [], [
+        '_action' => 'createMessage',
+        'title'   => '旧入口POST注入',
+        'content' => '内容',
+        'receiver' => '1',
+    ], [], 'AdminMessage', 'sendMessage');
+    $msgCtrl = new AdminMessage($app);
+    assertCsrfFixSame(405, $msgCtrl->sendMessage()->getCode(), '旧入口 POST AdminMessage::sendMessage 应返回 405');
+    assertCsrfFixSame(2, Db::name('admin_message')->count(), '旧入口 POST sendMessage 不得新增消息记录');
 
     bindCsrfTestRequest($app, 'GET', [], [], [], 'AdminMessage', 'sendMessage');
     $msgCtrl = new AdminMessage($app);
     $sendMsgViewHtml = $msgCtrl->sendMessage();
     assertCsrfFixTrue(
         is_string($sendMsgViewHtml) && strpos($sendMsgViewHtml, 'createMessage') !== false,
-        'GET 无 _action=createMessage 访问 sendMessage 应正常渲染视图页面'
+        'GET 访问 sendMessage 应正常渲染视图页面并指向 createMessage'
     );
 
     bindCsrfTestRequest($app, 'POST', [], [
-        '_action'       => 'createMessage',
         'title'         => 'POST通知',
         'content'       => 'POST消息内容',
         'receiver'      => '1',
@@ -751,11 +791,11 @@ try {
         'target_type'   => 'system',
         'receiver_type' => 'admin',
         'type'          => 'notice',
-    ], [], 'AdminMessage', 'sendMessage');
+    ], [], 'AdminMessage', 'createMessage');
     $msgCtrl = new AdminMessage($app);
-    $sendMsgPostResp = $msgCtrl->sendMessage()->getData();
-    assertCsrfFixSame(true, $sendMsgPostResp['status'] ?? null, 'POST sendMessage createMessage 应成功');
-    assertCsrfFixSame(3, Db::name('admin_message')->count(), 'POST sendMessage createMessage 应写入第 3 条消息');
+    $sendMsgPostResp = $msgCtrl->createMessage()->getData();
+    assertCsrfFixSame(true, $sendMsgPostResp['status'] ?? null, 'POST AdminMessage::createMessage 应成功');
+    assertCsrfFixSame(3, Db::name('admin_message')->count(), 'POST AdminMessage::createMessage 应写入第 3 条消息');
 
     // 4.6 Login::doLogin 与 Login::doLogout
     $validLoginForm = [

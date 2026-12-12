@@ -11,7 +11,6 @@ use app\common\libs\helper\MysqlHelper;
 use app\admin\model\AdminUserModel;
 use app\admin\model\LoginlogModel;
 use app\admin\model\OperationlogModel;
-use app\common\controller\AdminController;
 use think\facade\Config;
 use think\facade\View;
 
@@ -28,6 +27,9 @@ class Main extends AdminController
      */
     public function index()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         $_action = input('_action');
         if($_action == 'getMainInfo') {
             //服务器信息

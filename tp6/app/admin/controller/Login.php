@@ -10,7 +10,6 @@ use app\admin\model\AdminUserModel;
 use app\admin\model\LoginlogModel;
 use app\admin\service\AdminConfigService;
 use app\admin\service\AdminUserService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\ClientIpHelper;
 use think\facade\Config;
 use think\facade\Request;
@@ -32,8 +31,11 @@ class Login extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function index()
+    public function index()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         //如果已经登录，需实时校验账号仍然存在且处于启用状态
         $adminUserService = AdminUserService::getInstance();
         $userId = (int) $adminUserService->isLogin();
@@ -46,7 +48,7 @@ class Login extends AdminController
         }
 
         //安全码校验
-        $code = Request::param('code', ' ');
+        $code = Request::get('code', ' ');
         $ADMIN_PANEL_SECURITY_CODE = Config::get('admin.admin_panel_security_code');
         if (!empty($ADMIN_PANEL_SECURITY_CODE) && $code != $ADMIN_PANEL_SECURITY_CODE) {
             return View::fetch('common/404');
@@ -64,10 +66,10 @@ class Login extends AdminController
      *
      * @return \think\response\Json
      */
-    function doLogin()
+    public function doLogin()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         //获取受信任的客户端真实 IP（未配置受信代理时忽略 X-Forwarded-For 等伪造头）
         $ip = ClientIpHelper::getClientIp();
@@ -156,10 +158,10 @@ class Login extends AdminController
     /**
      * 注销登录
      */
-    function doLogout()
+    public function doLogout()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         AdminUserService::getInstance()->logout();
         return self::makeJsonReturn(true, [

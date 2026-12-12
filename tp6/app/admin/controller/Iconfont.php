@@ -6,7 +6,6 @@
 namespace app\admin\controller;
 
 
-use app\common\controller\AdminController;
 
 /**
  * iconfont 字体
@@ -18,8 +17,11 @@ class Iconfont extends AdminController
     public $noNeedPermission = ['index'];
 
     // 字体列表页
-    function index()
+    public function index()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         return view('index');
     }
 }

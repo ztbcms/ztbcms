@@ -11,6 +11,15 @@ return [
         "remark" => "",
         "child" => []
     ],
+    [
+        "parentid" => 0,
+        "name" => "执行清除缓存",
+        "route" => "admin/Cache/clear",
+        "type" => 1,
+        "status" => 0,
+        "remark" => "",
+        "child" => []
+    ],
     // 概览
     [
         "parentid" => 0,
@@ -52,6 +61,12 @@ return [
                 "type" => 1,
                 "status" => 1,
                 "name" => "发送后台消息",
+            ],
+            [
+                "route" => "admin/AdminMessage/createMessage",
+                "type" => 1,
+                "status" => 0,
+                "name" => "提交发送后台消息",
             ],
         ]
     ],
@@ -99,6 +114,18 @@ return [
                 "status" => 1,
                 "child" => [
                     [
+                        "route" => "admin/Menu/menuList",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "菜单列表查询",
+                    ],
+                    [
+                        "route" => "admin/Menu/updateSort",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "菜单排序",
+                    ],
+                    [
                         "route" => "admin/Menu/menuAdd",
                         "type" => 1,
                         "status" => 0,
@@ -139,10 +166,28 @@ return [
                         "name" => "添加管理员",
                     ],
                     [
+                        "route" => "admin/AdminManager/createManager",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交添加管理员",
+                    ],
+                    [
                         "route" => "admin/AdminManager/managerEdit",
                         "type" => 1,
                         "status" => 0,
                         "name" => "编辑管理员",
+                    ],
+                    [
+                        "route" => "admin/AdminManager/managerDetail",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "管理员详情查询",
+                    ],
+                    [
+                        "route" => "admin/AdminManager/updateManager",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交编辑管理员",
                     ],
                     [
                         "route" => "admin/AdminManager/managerDelete",
@@ -173,10 +218,28 @@ return [
                         "name" => "添加角色",
                     ],
                     [
+                        "route" => "admin/Role/createRole",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交添加角色",
+                    ],
+                    [
                         "route" => "admin/Role/roleEdit",
                         "type" => 1,
                         "status" => 0,
                         "name" => "编辑角色",
+                    ],
+                    [
+                        "route" => "admin/Role/roleDetail",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "角色详情查询",
+                    ],
+                    [
+                        "route" => "admin/Role/updateRole",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交编辑角色",
                     ],
                     [
                         "route" => "admin/Role/roleDelete",
@@ -189,6 +252,12 @@ return [
                         "type" => 1,
                         "status" => 0,
                         "name" => "权限设置",
+                    ],
+                    [
+                        "route" => "admin/Role/saveAuthorize",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存角色授权",
                     ],
                     [
                         "route" => "admin/AdminManager/index",
@@ -212,10 +281,22 @@ return [
                         "name" => "站点设置",
                     ],
                     [
+                        "route" => "admin/Config/save",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存站点设置",
+                    ],
+                    [
                         "route" => "admin/Config/extend",
                         "type" => 1,
                         "status" => 1,
                         "name" => "拓展配置",
+                    ],
+                    [
+                        "route" => "admin/Config/saveExtend",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存拓展配置",
                     ],
                     [
                         "route" => "admin/Config/editExtend",
@@ -257,6 +338,18 @@ return [
                         "name" => "后台操作日志",
                     ],
                     [
+                        "route" => "admin/Logs/setOperationLog",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "操作日志设置页",
+                    ],
+                    [
+                        "route" => "admin/Logs/updateOperationConfig",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "更新操作日志配置",
+                    ],
+                    [
                         "route" => "admin/Logs/deleteAdminOperationLog",
                         "type" => 1,
                         "status" => 0,
@@ -288,7 +381,25 @@ return [
                 "name" => "本地模块",
                 "remark" => "",
                 "child" => []
-            ]
+            ],
+            [
+                "route" => "admin/Module/install",
+                "type" => 1,
+                "status" => 0,
+                "name" => "模块安装详情页",
+            ],
+            [
+                "route" => "admin/Module/doInstallModule",
+                "type" => 1,
+                "status" => 0,
+                "name" => "安装模块",
+            ],
+            [
+                "route" => "admin/Module/doUninstallModule",
+                "type" => 1,
+                "status" => 0,
+                "name" => "卸载模块",
+            ],
         ]
     ],
 

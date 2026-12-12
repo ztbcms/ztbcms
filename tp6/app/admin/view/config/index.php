@@ -34,9 +34,11 @@
                                            :value="item.value" :disabled="item.disabled"></el-option>
                             </el-select>
                         </el-form-item>
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'save')){ ?>
                         <el-form-item size="large">
                             <el-button type="primary" @click="submitForm">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
                 </div>
             </template>
@@ -139,7 +141,7 @@
                     this.$refs['elForm'].validate(function(valid) {
                         if (!valid) return;
                         //  提交表单
-                        that.httpPost("{:api_url('/admin/Config/index')}", that.formData, function(res){
+                        that.httpPost("{:api_url('/admin/Config/save')}", that.formData, function(res){
                             layer.msg(res.msg)
                         })
                     })

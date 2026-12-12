@@ -16,7 +16,9 @@
             <el-table-column label="排序" width="80px" align="center">
                 <template slot-scope="{row}">
                     {{ row.listorder }}
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'menu', 'updateSort')){ ?>
                     <i @click="updateSort(row.id, row.listorder)" class="el-icon-edit update-sort"></i>
+                    <?php } ?>
                 </template>
             </el-table-column>
 
@@ -123,10 +125,7 @@
             methods: {
                 getList: function () {
                     var that = this;
-                    var data = that.listQuery;
-                    data._action = 'getMenuList';
-
-                    that.httpGet("{:api_url('/admin/Menu/index')}", data, function(res){
+                    that.httpGet("{:api_url('/admin/Menu/menuList')}", that.listQuery, function(res){
                         if (res.status) {
                             that.list = res.data;
                         }
@@ -163,7 +162,7 @@
                         closeOnClickModal: false,
                         beforeClose: function(action, instance, done){
                             if(action == 'confirm'){
-                                var url = '{:api_url("/admin/Menu/index")}?_action=updateSort';
+                                var url = '{:api_url("/admin/Menu/updateSort")}';
                                 var data = {
                                     id: id,
                                     listorder: instance.inputValue

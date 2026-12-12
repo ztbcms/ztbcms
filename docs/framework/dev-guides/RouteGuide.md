@@ -1,447 +1,107 @@
 # ZTBCMS 路由开发指南
 
-本文面向 ZTBCMS 开发人员，说明当前项目的路由结构、默认路由规则、应用级自定义路由、全局路由的作用范围，以及日常开发中的推荐做法。
+本文说明 ZTBCMS 多应用模式下的请求分发顺序、应用级自定义路由位置、默认路由与全局路由的关系，以及路由排查步骤。业务项目专属路由说明请按 [文档分工](../../README.md) 放在 `docs/project/`。
 
-## 目录
+## 1. 路由结构与核心配置
 
-- [一、项目当前路由结构](#一项目当前路由结构)
-- [二、请求是如何定位到应用的](#二请求是如何定位到应用的)
-- [三、默认路由规则](#三默认路由规则)
-- [四、应用级自定义路由](#四应用级自定义路由)
-- [五、全局路由](#五全局路由)
-- [六、为什么 `/hello` 要写到 `home` 应用路由里](#六为什么-hello-要写到-home-应用路由里)
-- [七、路由编写示例](#七路由编写示例)
-- [八、开发建议](#八开发建议)
-- [九、常见排查方法](#九常见排查方法)
+ZTBCMS 采用 ThinkPHP 6 多应用结构，本仓库已跟踪的应用位于 `tp6/app/` 下（`admin`、`api`、`common`、`demo`、`downloader`、`home`、`install`）。
 
-## 一、项目当前路由结构
+关键配置文件与目录：
 
-当前项目采用 ThinkPHP6 多应用结构，应用目录位于：
+- [tp6/config/app.php](../../../tp6/config/app.php)：控制多应用解析与回退行为：
+  - `'with_route' => true`：开启路由
+  - `'auto_multi_app' => true`：自动按 URL 首段匹配 `tp6/app/{应用名}/`
+  - `'app_express' => true`：URL 首段未命中有效应用目录时，自动回退到 `default_app`（`'home'`）
+  - `'deny_app_list' => demo_enabled() ? [] : ['demo']`：禁止 Web 直接访问的应用列表（默认关闭 `demo`）
+- [tp6/config/route.php](../../../tp6/config/route.php)：`'url_route_must' => false`，未命中自定义路由时允许继续按默认控制器规则 `/应用/控制器/操作` 解析
+- `tp6/app/{应用名}/route/*.php`：**应用级自定义路由目录**（主要编写位置，按平级 `*.php` 加载，不递归子目录）
+- `tp6/route/*.php`：根目录全局路由目录（仓库已移除 ThinkPHP 示例路由，多应用请求进入具体应用后会切换加载该应用自己的 `route/` 目录）
 
-```text
-tp6/app/
-```
+## 2. 请求分发与默认应用回退
 
-例如：
+当 HTTP 请求到达后，框架按 **“URL 首段 → 匹配应用目录（排除 `deny_app_list`）→ 加载该应用 `route/*.php` → 未命中显式路由时回退默认控制器解析”** 处理：
 
-- `tp6/app/home`
-- `tp6/app/admin`
-- `tp6/app/api`
-- `tp6/app/news`
-- `tp6/app/wechat`
+| 请求路径 | 命中应用 | 加载的路由文件 | 解析说明 |
+|---|---|---|---|
+| `POST /api/upload/file` | `api` | `tp6/app/api/route/*.php` | 首段 `api` 对应 `tp6/app/api/`，命中 `app.php` 中的 `Route::post('upload/file', 'Upload/upload')` |
+| `GET /admin/login/index` | `admin` | `tp6/app/admin/route/*.php`（若存在） | 首段 `admin` 对应 `tp6/app/admin/`，无显式路由时按默认路由解析到 `app\admin\controller\Login::index()` |
+| `GET /hello` | `home`（回退） | `tp6/app/home/route/*.php` | `tp6/app/hello/` 不存在且 `app_express = true`，自动回退至默认应用 `home` |
+| `GET /demo/...` | 被拦截（404） | 不加载 | 仅在 `APP_DEBUG=true` 且 `DEMO_ENABLED=true` 时允许访问，其他情况下 `demo` 位于 `deny_app_list` 中 |
 
-项目的路由配置和路由文件位置如下。
+### 默认应用回退实例（`/hello`）
 
-- `tp6/config/app.php` 负责应用层面的路由入口行为，例如默认应用、多应用、应用快速访问
-- `tp6/config/route.php` 负责框架通用路由设置
-- `tp6/app/{应用名}/route/*.php` 是当前项目最主要的自定义路由编写位置
-- `tp6/route/*.php` 是根目录全局路由目录
+若要让前台直接响应 `/hello` 与 `/hello/world`，因为 `tp6/app/hello/` 不存在且 `app_express = true`，请求会回退到默认应用 `home`，因此路由必须写在 `home` 应用目录而不是根目录 `tp6/route/`：
 
-## 二、请求是如何定位到应用的
-
-### 1. 关键配置
-
-当前项目在 `tp6/config/app.php` 中有如下关键配置：
-
-```php
-'with_route'     => true,
-'auto_multi_app' => true,
-'app_express'    => true,
-'default_app'    => 'home',
-```
-
-含义可以简单理解为：
-
-- 开启路由功能
-- 项目按多应用结构运行
-- 当 URL 第一段不是有效应用名时，自动回退到默认应用
-- 默认应用是 `home`
-
-### 2. 请求解析示例
-
-访问：
-
-```text
-/admin/login/index
-```
-
-处理过程：
-
-1. 第一段是 `admin`
-2. 系统发现 `tp6/app/admin/` 存在
-3. 当前应用切换为 `admin`
-4. 后续控制器、配置、路由都按 `admin` 应用处理
-
-访问：
-
-```text
-/news/content/index
-```
-
-处理过程：
-
-1. 第一段是 `news`
-2. 系统发现 `tp6/app/news/` 存在
-3. 当前应用切换为 `news`
-
-访问：
-
-```text
-/hello
-```
-
-处理过程：
-
-1. 第一段是 `hello`
-2. 系统发现 `tp6/app/hello/` 不存在
-3. 因为 `app_express=true`
-4. 自动回退到默认应用 `home`
-5. 后续应由 `home` 应用的控制器或 `home` 应用自己的路由处理
-
-### 3. 这会直接影响路由文件加载位置
-
-在当前项目配置下，框架通常会优先加载：
-
-```text
-tp6/app/{当前应用}/route/*.php
-```
-
-因此，日常业务开发时，应该优先把路由写到对应应用的 `route/` 目录，而不是直接写到根目录 `tp6/route/`。
-
-## 三、默认路由规则
-
-当前项目在 `tp6/config/route.php` 中配置了：
-
-```php
-'url_route_must' => false,
-```
-
-这表示项目没有强制要求“必须命中自定义路由”。
-
-也就是说，当请求没有匹配到显式定义的路由规则时，框架仍然会继续尝试按默认控制器路由解析。
-
-### 1. 默认路由格式
-
-默认情况下，可按以下格式访问：
-
-```text
-/应用/控制器/操作
-```
-
-示例：
-
-- `/home/index/index`
-- `/admin/login/index`
-- `/wechat/index/index`
-- `/crawl/article/index`
-
-### 2. 默认路由适用场景
-
-默认路由最适合以下场景：
-
-- 后台管理页面
-- 模块内部功能页
-- 调试接口
-- 临时开发阶段
-- 不要求对外 URL 固定的功能
-
-### 3. 默认路由的优点
-
-- 新增控制器后几乎可以直接访问
-- 与应用目录、控制器结构天然对应
-- 对模块化开发最省事
-- 维护成本低
-
-## 四、应用级自定义路由
-
-### 1. 推荐位置
-
-在当前项目中，自定义路由推荐写在：
-
-```text
-tp6/app/{应用名}/route/
-```
-
-例如：
-
-- `tp6/app/home/route/app.php`
-- `tp6/app/news/route/app.php`
-- `tp6/app/admin/route/app.php`
-
-### 2. 路由目录加载规则
-
-框架会加载当前应用 `route/` 目录下的所有 `*.php` 文件。
-
-因此：
-
-- 可以只有一个 `app.php`
-- 也可以拆成多个平级文件，例如 `api.php`、`admin.php`、`wechat.php`
-- 不建议放在更深层子目录，因为当前加载规则是按 `route/*.php` 读取，不是递归读取
-
-### 3. 新增应用级路由的步骤
-
-以 `news` 应用为例：
-
-1. 创建目录
-
-```text
-tp6/app/news/route/
-```
-
-2. 新建文件
-
-```text
-tp6/app/news/route/app.php
-```
-
-3. 编写路由
+1. 创建 `tp6/app/home/route/app.php`：
 
 ```php
 <?php
 
 use think\facade\Route;
 
-Route::get('article/:id', 'Content/detail');
-```
-
-4. 在对应控制器中补充方法
-
-```php
-<?php
-
-namespace app\news\controller;
-
-use app\BaseController;
-
-class Content extends BaseController
-{
-    public function detail($id)
-    {
-        return 'news article:' . $id;
-    }
-}
-```
-
-当请求命中 `news` 应用时，即可访问：
-
-```text
-/news/article/100
-```
-
-### 4. 应用级路由的目标写法
-
-推荐写法：
-
-```php
+// 目标为当前应用（home）下的控制器/方法，无需再写 home/ 前缀
 Route::get('hello/[:name]', 'Index/hello');
 ```
 
-这里的 `Index/hello` 是“当前应用下的控制器/方法”，不需要再写成完整的 `home/Index/hello`。
+2. 在 `tp6/app/home/controller/Index.php` 中补充 `hello()` 方法：
 
-因为当请求已经进入某个应用后，路由解析默认就是在当前应用上下文中进行。
-
-## 五、全局路由
-
-### 1. 全局路由位置
-
-根目录全局路由通常写在：
-
-```text
-tp6/route/*.php
+```php
+public function hello(string $name = 'ThinkPHP6')
+{
+    return 'hello, ' . $name . '!';
+}
 ```
 
-仓库已移除 ThinkPHP 的根目录示例路由。使用全局路由的入口仍可在上述目录创建 PHP 路由文件。
+## 3. 应用级自定义路由实践（以 `api` 应用为例）
 
-### 2. 全局路由的作用
-
-ThinkPHP 默认从根目录的 `route/` 加载全局路由。当前项目启用了多应用模式，请求进入具体应用后，框架会把路由加载目录切换为该应用的 `route/`。
-
-### 3. 当前项目中的建议
-
-前台和模块的业务路由应放在对应应用的目录中。以 `home` 应用为例，可以按需创建以下文件。
-
-```text
-tp6/app/home/route/app.php
-```
-
-如果属于 `news` 应用，则优先写到：
-
-```text
-tp6/app/news/route/app.php
-```
-
-## 六、为什么 `/hello` 要写到 `home` 应用路由里
-
-这是当前项目最容易踩坑的一个例子。
-
-访问：
-
-```text
-/hello
-```
-
-在本项目中的实际行为是：
-
-1. 系统先尝试把 `hello` 识别为应用名
-2. 发现 `tp6/app/hello/` 不存在
-3. 因为 `app_express=true`
-4. 自动回退到默认应用 `home`
-5. 请求进入 `home` 应用上下文
-6. 此时应加载 `tp6/app/home/route/*.php`
-
-要实现下面的 `/hello` 示例，先创建 `tp6/app/home/route/` 目录，再将路由定义写入以下文件。
-
-```text
-tp6/app/home/route/app.php
-```
-
-示例：
+仓库中 `api` 应用已使用显式路由集中管理公共上传接口，见 [tp6/app/api/route/app.php](../../../tp6/app/api/route/app.php)：
 
 ```php
 <?php
 
 use think\facade\Route;
 
-Route::get('hello/[:name]', 'Index/hello');
+Route::get('upload/config', 'Upload/getUploadConfig')->completeMatch();
+Route::post('upload/file', 'Upload/upload')->completeMatch();
+Route::post('upload/local-direct', 'Upload/uploadLocalDirect')->completeMatch();
+Route::get('upload/credential', 'Upload/getDirectUploadCredential')->completeMatch();
+Route::post('upload/record', 'Upload/saveDirectUploadRecord')->completeMatch();
+
+// 阻止未匹配的上传请求回退到自动控制器分发
+Route::any('upload/<path>', function () {
+    abort(404, '上传接口不存在');
+})->pattern(['path' => '.+']);
 ```
 
-将示例中的 `hello()` 方法加入已有的 `tp6/app/home/controller/Index.php` 控制器。
+常用路由语法速览：
 
 ```php
-<?php
-
-namespace app\home\controller;
-
-use app\BaseController;
-
-class Index extends BaseController
-{
-    public function hello(string $name = 'ThinkPHP6')
-    {
-        return 'hello,' . $name . '!';
-    }
-}
-```
-
-这样即可访问：
-
-- `/hello`
-- `/hello/唐老板`
-
-## 七、路由编写示例
-
-### 1. GET 路由
-
-```php
-Route::get('hello/[:name]', 'Index/hello');
-```
-
-### 2. POST 路由
-
-```php
-Route::post('user/login', 'User/login');
-```
-
-### 3. 同时支持多请求方法
-
-```php
+// 1. 多方法与参数约束
 Route::rule('profile', 'User/profile', 'GET|POST');
-```
-
-### 4. 带参数约束
-
-```php
 Route::get('article/:id', 'Content/detail')->pattern(['id' => '\d+']);
-```
 
-### 5. 路由分组
+// 2. 路由分组（注意分组前缀勿与已有 tp6/app/<其他应用名>/ 重名，以免被多应用提前截获）
+Route::group('v1', function () {
+    Route::get('ping', 'Common/ping');
+});
 
-```php
-Route::group('api', function () {
-    Route::get('config', 'Common/config');
-    Route::post('login', 'User/login');
+// 3. 简单闭包路由（仅建议用于兜底或轻量探针）
+Route::get('health', function () {
+    return 'ok';
 });
 ```
 
-如果写在 `home` 应用路由文件中，则可访问：
+### 路由分工与命名约定
 
-- `/api/config`
-- `/api/login`
+- **后台管理页 / 内部模块页**：默认路由 `/应用/控制器/操作` 即可（子目录控制器用 `.` 分隔，如 `/common/cron.dashboard/index`）。
+- **对外 API 与固定前台 URL**：在对应应用的 `tp6/app/{应用名}/route/*.php` 显式声明，必要时搭配 `->completeMatch()` 与兜底规则阻止未预期回退。
+- **URL 命名**：全小写、中划线分隔（如 `/api/upload/local-direct`），禁止大写与空格。
 
-### 6. 闭包路由
+## 4. 路由排查顺序
 
-```php
-Route::get('ping', function () {
-    return 'pong';
-});
-```
+当路由未按预期生效时，按以下顺序定位：
 
-闭包路由适合简单测试，不建议大量用于正式业务逻辑。
-
-## 八、开发建议
-
-### 1. 推荐分工
-
-- 后台、模块内部页：优先默认路由
-- 对外固定地址：优先应用级自定义路由
-- API 对外接口：建议统一在对应应用下集中定义自定义路由
-- 临时演示、调试地址：可以临时写简易路由，但上线前应整理
-
-### 2. 推荐路由存放方式
-
-建议按应用拆分：
-
-- `home` 应用写 `tp6/app/home/route/*.php`
-- `news` 应用写 `tp6/app/news/route/*.php`
-- `admin` 应用写 `tp6/app/admin/route/*.php`
-
-### 3. 推荐命名习惯
-
-- URL 使用小写
-- 多单词路径建议用中划线或清晰的层级结构
-- 控制器目标保持简洁，不要写过长的路由映射
-
-### 4. 当前项目最实用的原则
-
-优先按“应用边界”组织路由，不要把所有业务统一堆到根目录全局路由里。
-
-## 九、常见排查方法
-
-### 1. 路由写了但不生效
-
-先确认这次请求最终进入的是哪个应用。
-
-例如：
-
-- `/admin/login/index` 通常进入 `admin`
-- `/news/content/index` 通常进入 `news`
-- `/hello` 在当前配置下会进入 `home`
-
-路由要写在对应应用的 `route/` 目录里。
-
-### 2. 根目录路由没有命中
-
-先检查当前请求是不是已经被多应用机制切到了某个应用。如果是，则更应该去检查：
-
-```text
-tp6/app/{应用名}/route/*.php
-```
-
-### 3. 路由命中了但控制器报不存在
-
-重点检查：
-
-- 控制器命名空间是否正确
-- 控制器类名是否与文件名一致
-- 路由目标是否写成了当前应用可解析的控制器/方法
-- 方法名是否真实存在
-
-### 4. 明明是前台地址，为什么报某个应用下控制器不存在
-
-这通常意味着：
-
-- 当前 URL 已经被识别到了某个应用
-- 自定义路由没有命中
-- 框架继续回退到默认控制器路由解析
-
-此时应先确认应用归属，再决定是补应用级路由，还是直接按默认路由访问。
+1. **确认命中的应用**：检查 URL 首段是否对应 `tp6/app/` 下的某个目录（含已安装扩展模块）；若是，请求会进入该应用并忽略 `home` 与根目录路由；同时确认该应用不在 `deny_app_list` 中。
+2. **确认路由文件位置**：自定义路由是否放在命中应用的 `tp6/app/{应用名}/route/*.php` 顶层（非更深子目录）。
+3. **检查路由匹配与 HTTP 方法**：直接核对命中应用的 `route/*.php` 文件中的 HTTP 方法（`GET`/`POST`）、路由路径、参数正则 `pattern` 与 `completeMatch()`，并通过实际 HTTP 请求验证匹配结果（注意：当前版本的 `php think route:list` 默认仅扫描根目录 `tp6/route/`，不能直接用于列出多应用级路由）。
+4. **排查控制器解析失败**：确认控制器命名空间、文件名大小写、路由目标（无需重复写应用名前缀）及方法名存在；若仅想响应自定义路由，检查是否因 `url_route_must => false` 回退到了默认控制器分发。

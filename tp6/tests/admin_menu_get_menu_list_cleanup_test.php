@@ -1,10 +1,11 @@
 <?php
 
-use app\admin\controller\Menu;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
 use think\Request;
+
+use app\admin\controller\Menu;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -14,31 +15,14 @@ $app->initialize();
 error_reporting(E_ALL);
 
 set_error_handler(
-    /**
-     * 将 PHP 警告与提示转换为异常
-     *
-     * @param int $severity 错误级别
-     * @param string $message 错误信息
-     * @param string $file 错误文件
-     * @param int $line 错误行号
-     * @return bool
-     */
     function (int $severity, string $message, string $file, int $line): bool {
         if (!(error_reporting() & $severity)) {
             return false;
         }
-
         throw new ErrorException($message, 0, $severity, $file, $line);
     }
 );
 
-/**
- * 断言条件成立
- *
- * @param bool $condition 条件结果
- * @param string $message 失败提示
- * @return void
- */
 function assertMenuGetMenuListCleanup(bool $condition, string $message): void
 {
     if (!$condition) {
@@ -46,15 +30,22 @@ function assertMenuGetMenuListCleanup(bool $condition, string $message): void
     }
 }
 
-/**
- * 初始化测试内存数据库并执行单个 action 的 _action=getMenuList 断言
- *
- * @param App $app 应用实例
- * @param string $actionName 控制器方法名
- * @return void
- */
-function runSingleMenuActionCheck(App $app, string $actionName): void
-{
+$exitCode = 0;
+
+try {
+    // 1. 验证旧重复 action Menu::getMenuList 仍不存在，且已拆出独立的 menuList / updateSort
+    $ref = new ReflectionClass(Menu::class);
+    assertMenuGetMenuListCleanup(
+        !$ref->hasMethod('getMenuList'),
+        'Menu::getMenuList 旧 action 不应存在'
+    );
+    foreach (['index', 'menuList', 'updateSort', 'menuAdd', 'menuEdit', 'menuDelete'] as $method) {
+        assertMenuGetMenuListCleanup(
+            $ref->hasMethod($method),
+            "Menu::{$method} 应存在"
+        );
+    }
+
     Config::set([
         'default' => 'admin_menu_get_menu_list_cleanup_test',
         'auto_timestamp' => false,
@@ -89,58 +80,39 @@ function runSingleMenuActionCheck(App $app, string $actionName): void
         ['id' => 2, 'name' => '菜单管理', 'parentid' => 1, 'app' => 'Admin', 'controller' => 'Menu', 'action' => 'index', 'listorder' => 1],
     ]);
 
-    $ref = new ReflectionClass(Menu::class);
     /** @var Menu $controller */
     $controller = $ref->newInstanceWithoutConstructor();
 
-    $req = new Request();
-    $req->withServer(['REQUEST_METHOD' => 'GET'])->withGet(['_action' => 'getMenuList']);
-    $app->instance('request', $req);
+    // 2. 验证独立 GET /admin/Menu/menuList 返回层级列表
+    $reqGet = new Request();
+    $reqGet->withServer(['REQUEST_METHOD' => 'GET']);
+    $app->instance('request', $reqGet);
 
-    $res = $controller->{$actionName}()->getData();
+    $res = $controller->menuList()->getData();
     assertMenuGetMenuListCleanup(
         ($res['status'] ?? false) === true && is_array($res['data']) && count($res['data']) === 2,
-        "Menu::{$actionName} GET _action=getMenuList 应返回 2 条菜单数据，实际为 " . json_encode($res)
+        'Menu::menuList GET 应返回 2 条菜单数据，实际为 ' . json_encode($res)
     );
-}
 
-try {
-    $options = getopt('', ['action:']);
-    if (!empty($options['action'])) {
-        runSingleMenuActionCheck($app, (string) $options['action']);
-        exit(0);
-    }
+    // 3. 验证非 GET 请求访问 Menu::menuList 被 405 拦截
+    $reqPost = new Request();
+    $reqPost->withServer(['REQUEST_METHOD' => 'POST']);
+    $app->instance('request', $reqPost);
 
-    // 1. 验证独立 action Menu::getMenuList 已移除
-    $ref = new ReflectionClass(Menu::class);
+    $resp405 = $controller->menuList();
     assertMenuGetMenuListCleanup(
-        !$ref->hasMethod('getMenuList'),
-        'Menu::getMenuList action 应已移除'
+        $resp405->getCode() === 405 && $resp405->getHeader('Allow') === 'GET',
+        'Menu::menuList POST 应返回 HTTP 405 且 Allow: GET'
     );
-    foreach (['index', 'menuAdd', 'menuEdit', 'menuDelete'] as $method) {
-        assertMenuGetMenuListCleanup(
-            $ref->hasMethod($method),
-            "Menu::{$method} 应保留"
-        );
-    }
-
-    // 2. 在独立 PHP 进程中分别验证 index / menuAdd / menuEdit（避免 TreeHelper 静态缓存跨调用累加）
-    foreach (['index', 'menuAdd', 'menuEdit'] as $actionName) {
-        $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' --action=' . escapeshellarg($actionName) . ' 2>&1';
-        $output = [];
-        $exitCode = 0;
-        exec($cmd, $output, $exitCode);
-        assertMenuGetMenuListCleanup(
-            $exitCode === 0,
-            "Menu::{$actionName} 子进程校验失败（exit={$exitCode}）: " . implode("\n", $output)
-        );
-    }
 } catch (\Throwable $e) {
     fwrite(STDERR, $e->getMessage() . "\n");
-    restore_error_handler();
-    exit(1);
+    $exitCode = 1;
 } finally {
     restore_error_handler();
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
 }
 
 echo "admin_menu_get_menu_list_cleanup_test passed\n";

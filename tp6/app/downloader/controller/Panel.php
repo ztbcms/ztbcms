@@ -5,7 +5,7 @@
 
 namespace app\downloader\controller;
 
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\downloader\model\DownloaderModel;
 use app\downloader\service\DownloaderService;
 use think\Request;
