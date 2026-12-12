@@ -119,8 +119,23 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 说明：
 
-- 接口自动识别文件后缀并推断 `module`（image/video/file）。
-- 成功后会写入附件表并返回附件核心字段。
+- 接口自动识别文件后缀并推断 `module`（`image` / `video` / `file`）。
+- 成功后写入附件表，返回 `data` 包含附件核心字段：
+
+```json
+{
+    "status": true,
+    "code": 200,
+    "msg": "",
+    "data": {
+        "aid": 1,
+        "filename": "demo.jpg",
+        "module": "image",
+        "fileurl": "https://example.com/d/file/...",
+        "filethumb": "https://example.com/d/file/..."
+    }
+}
+```
 
 ### 3.3 本地直传（仅上传文件，不保存记录）
 
@@ -155,7 +170,6 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
   - `filepath`（必填）
   - `filename`（必填）
   - `filesize`（可选）
-  - `fileext`（可选）
   - `module`（可选）
   - `group_id`（可选）
   - `is_private`（可选）
@@ -163,6 +177,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 说明：
 
+- 文件后缀由服务端根据 `filepath` 与 `filename` 自动推断并校验，无需客户端传入。
 - 直传成功后应调用该接口入库。
 - 若检测到同用户/同驱动/同路径的附件记录，接口会直接返回已有记录，避免重复写入。
 

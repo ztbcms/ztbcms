@@ -147,21 +147,30 @@ submitForm: function () {
 后台页面优先复用内置的统一上传面板（支持图片、视频、文件及图库分组），通过 `layer.open` 打开面板并监听对应的 `window` 回调事件回填表单：
 
 ```js
-// 1. 监听上传面板回调（图片为 ZTBCMS_UPLOAD_IMAGE，视频/文件分别为 ZTBCMS_UPLOAD_VIDEO / ZTBCMS_UPLOAD_FILE）
-window.addEventListener('ZTBCMS_UPLOAD_IMAGE', function (event) {
-    var files = (event.detail && event.detail.files) || [];
-    if (files.length > 0) {
-        that.formData.cover = files[0].fileurl;
+// 在 Vue 实例中监听上传面板回调（图片为 ZTBCMS_UPLOAD_IMAGE，视频/文件分别为 ZTBCMS_UPLOAD_VIDEO / ZTBCMS_UPLOAD_FILE）
+mounted: function () {
+    this.handleUploadImage = (event) => {
+        var files = (event.detail && event.detail.files) || [];
+        if (files.length > 0) {
+            this.formData.cover = files[0].fileurl;
+        }
+    };
+    window.addEventListener('ZTBCMS_UPLOAD_IMAGE', this.handleUploadImage);
+},
+beforeDestroy: function () {
+    window.removeEventListener('ZTBCMS_UPLOAD_IMAGE', this.handleUploadImage);
+},
+methods: {
+    // 通过独立方法打开统一上传面板，避免重复注册监听器
+    openUploadPanel: function () {
+        layer.open({
+            type: 2,
+            title: '选择图片',
+            content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+            area: ['720px', '550px']
+        });
     }
-});
-
-// 2. 打开统一上传面板
-layer.open({
-    type: 2,
-    title: '选择图片',
-    content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
-    area: ['720px', '550px']
-});
+}
 ```
 
 页面层接入注意事项：
@@ -207,8 +216,12 @@ openTaskLog: function () {
 
 刷新页面与回刷父页推荐做法：
 
-- **刷新当前页签**：用户可在顶部页签栏右键点击「刷新」（调用主框架 `refreshTag` 重载对应 iframe），或在子页面内调用 `window.location.reload()` / 重新调用 `this.getList()`。
-- **弹窗操作后回刷父页列表**：使用 `layer.open` 的 `end` 回调触发父页面的 `that.getList()`，避免手写过时的自定义刷新事件。
+| 场景 | 实际调用 / 操作 | 说明 |
+| --- | --- | --- |
+| 主框架刷新指定页签 | 顶部页签栏右键「刷新」（触发主框架 Vue 实例的 `refreshTag(tempIndex)`） | `refreshTag` 属于 `dashboard/index.php` 主框架实例方法，子页面不直接调用 |
+| 子页面整页刷新 | `window.location.reload()` | 重新加载当前 iframe 页面 |
+| 子页面局部刷新数据 | `this.getList()` | 仅重拉列表数据；弹窗操作后可在 `layer.open` 的 `end` 回调触发父页 `that.getList()` |
+
 - 不再使用已废弃的 `Ztbcms.openNewIframeByRouter` 或手派底层 `adminOpenNewFrame` 事件。
 
 ### 2. 页内分类页签（`el-tabs`）
