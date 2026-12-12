@@ -613,28 +613,35 @@ try {
         }
     };
 
-    foreach (['site', 'template', 'logs', ['site']] as $badGetType) {
+    foreach (['site', 'template', 'logs', '', '   ', ['site']] as $badGetType) {
         bindCsrfTestRequest($app, 'GET', ['type' => $badGetType], [], [], 'Cache', 'cache');
         assertMethodNotAllowedResponse($isolatedCacheCtrl->cache(), 'GET Cache::cache type=' . var_export($badGetType, true));
+
+        bindCsrfTestRequest($app, 'GET', ['type' => $badGetType], [], [], 'Cache', 'clear');
+        assertMethodNotAllowedResponse($isolatedCacheCtrl->clear(), 'GET Cache::clear type=' . var_export($badGetType, true));
     }
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'GET 不应清理 cache 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'log/b.log'), 'GET 不应清理 log 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'GET 不应清理 temp 目录');
-    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'GET 不应清理应用 log 目录');
+    // 旧入口 POST Cache::cache 应返回 405 且不清理目录
+    bindCsrfTestRequest($app, 'POST', [], ['type' => 'site'], [], 'Cache', 'cache');
+    assertCsrfFixSame(405, $isolatedCacheCtrl->cache()->getCode(), '旧入口 POST Cache::cache 应返回 405');
+
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'GET/旧入口 POST 不应清理 cache 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'log/b.log'), 'GET/旧入口 POST 不应清理 log 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'GET/旧入口 POST 不应清理 temp 目录');
+    assertCsrfFixTrue(is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'GET/旧入口 POST 不应清理应用 log 目录');
 
     // GET 不带 type 仍应正常渲染页面
     bindCsrfTestRequest($app, 'GET', [], [], [], 'Cache', 'cache');
     $cacheViewHtml = $isolatedCacheCtrl->cache();
     assertCsrfFixTrue(
-        is_string($cacheViewHtml) && strpos($cacheViewHtml, '缓存与日志维护') !== false,
-        'GET 无 type 访问 Cache::cache 应正常渲染视图页面'
+        is_string($cacheViewHtml) && strpos($cacheViewHtml, '缓存与日志维护') !== false && strpos($cacheViewHtml, '/admin/Cache/clear') !== false,
+        'GET 无 type 访问 Cache::cache 应正常渲染视图页面并指向 Cache/clear'
     );
 
-    // POST 清理各类型缓存与日志
+    // POST Cache::clear 清理各类型缓存与日志
     foreach (['site', 'template', 'logs'] as $postCacheType) {
-        bindCsrfTestRequest($app, 'POST', [], ['type' => $postCacheType], [], 'Cache', 'cache');
-        $cachePostResp = $isolatedCacheCtrl->cache()->getData();
-        assertCsrfFixSame(true, $cachePostResp['status'] ?? null, "POST Cache::cache type={$postCacheType} 应成功");
+        bindCsrfTestRequest($app, 'POST', [], ['type' => $postCacheType], [], 'Cache', 'clear');
+        $cachePostResp = $isolatedCacheCtrl->clear()->getData();
+        assertCsrfFixSame(true, $cachePostResp['status'] ?? null, "POST Cache::clear type={$postCacheType} 应成功");
     }
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'cache/a.txt'), 'POST site 应清理临时 cache 目录文件');
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'admin/temp/c.php'), 'POST template 应清理临时 temp 目录文件');
@@ -642,8 +649,8 @@ try {
     assertCsrfFixTrue(!is_file($tmpCleanRuntimeDir . 'admin/log/d.log'), 'POST logs 应清理临时应用 log 目录文件');
 
     // POST 非法 type 应返回 400 参数异常
-    bindCsrfTestRequest($app, 'POST', [], ['type' => 'invalid_type'], [], 'Cache', 'cache');
-    $cacheInvalidPostResp = $isolatedCacheCtrl->cache()->getData();
+    bindCsrfTestRequest($app, 'POST', [], ['type' => 'invalid_type'], [], 'Cache', 'clear');
+    $cacheInvalidPostResp = $isolatedCacheCtrl->clear()->getData();
     assertCsrfFixSame(false, $cacheInvalidPostResp['status'] ?? null, 'POST 非法 type 应失败');
     assertCsrfFixSame(400, $cacheInvalidPostResp['code'] ?? null, 'POST 非法 type code 应为 400');
     assertCsrfFixSame('参数异常', $cacheInvalidPostResp['msg'] ?? null, 'POST 非法 type 应返回「参数异常」');

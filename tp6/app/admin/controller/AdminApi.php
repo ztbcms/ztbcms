@@ -22,14 +22,20 @@ class AdminApi extends AdminController
      * - 显示的权限菜单
      * - 所有权限列表
      */
-    function getPermissionInfo()
+    public function getPermissionInfo()
     {
-        $adminUserInfo = AdminUserService::getInstance()->getInfo();
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
+        if ($operatorRoleId <= 0) {
+            return self::makeJsonReturn(false, null, '当前登录用户无权限操作');
+        }
 
         $menuModel = new MenuModel();
-        $menuList = $menuModel->getAdminUserMenuTree($adminUserInfo['role_id']);
+        $menuList = $menuModel->getAdminUserMenuTree($operatorRoleId);
         $accessService = new AccessService();
-        $role_access_list = $accessService->getAccessListByRoleId($adminUserInfo['role_id'])['data'];
+        $role_access_list = $accessService->getAccessListByRoleId($operatorRoleId)['data'];
         $ret = [
             'menuList' => $menuList,
             'roleAccessList' => $role_access_list
@@ -42,6 +48,9 @@ class AdminApi extends AdminController
      */
     public function getAdminUserInfo()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         $userInfo = AdminUserService::getInstance()->getInfo();
         $adminUser = AdminUserModel::where(['id' => $userInfo['id']])->withoutField('password,verify')->findOrEmpty();
         if (!$adminUser->isEmpty()) {

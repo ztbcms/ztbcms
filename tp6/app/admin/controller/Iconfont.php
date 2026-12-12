@@ -17,8 +17,11 @@ class Iconfont extends AdminController
     public $noNeedPermission = ['index'];
 
     // 字体列表页
-    function index()
+    public function index()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         return view('index');
     }
 }

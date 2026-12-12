@@ -22,7 +22,11 @@ class Dashboard extends AdminController
      * 框架页
      * @return string
      */
-    function index(){
+    public function index()
+    {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         return View::fetch('index');
     }
 }

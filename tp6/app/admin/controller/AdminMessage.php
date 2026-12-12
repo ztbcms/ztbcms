@@ -137,9 +137,15 @@ class AdminMessage extends AdminController
         if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
-        // 消息类型
-        $rawType = Request::post('type', '');
-        $type = is_scalar($rawType) ? trim((string) $rawType) : '';
+        // 消息类型（仅接受未传或字符串，防止显式 null/数组等非法参数静默回退为空串扩大已读范围）
+        $post = Request::post();
+        $type = '';
+        if (is_array($post) && array_key_exists('type', $post)) {
+            if (!is_string($post['type'])) {
+                return self::returnErrorJson('消息类型参数格式错误');
+            }
+            $type = trim($post['type']);
+        }
         $userInfo = AdminUserService::getInstance()->getInfo();
         if (empty($userInfo['id'])) {
             return json(self::createReturn(false, null, '当前登录用户无权限操作'));

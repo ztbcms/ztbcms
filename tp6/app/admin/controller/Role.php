@@ -270,11 +270,14 @@ class Role extends AdminController
             return json(self::createReturn(false, '', '需要授权的角色不存在！'));
         }
 
-        // 严格解析并校验菜单 ID（支持一维正整数数组或逗号分隔字符串，兼容首尾空分隔符，拒绝非法元素）
+        // 严格解析并校验菜单 ID（仅支持连续索引一维 int/string 数组或逗号分隔正整数字符串，兼容首尾空分隔符，拒绝浮点数/关联数组/中间空项）
         $menuIdList = [];
         if (is_array($rawMenuId)) {
+            if (!empty($rawMenuId) && array_keys($rawMenuId) !== range(0, count($rawMenuId) - 1)) {
+                return json(self::createReturn(false, '', '菜单权限参数格式错误'));
+            }
             foreach ($rawMenuId as $item) {
-                if (!is_scalar($item)) {
+                if (!is_int($item) && !is_string($item)) {
                     return json(self::createReturn(false, '', '菜单权限参数格式错误'));
                 }
                 $token = trim((string) $item);
@@ -283,15 +286,12 @@ class Role extends AdminController
                 }
                 $menuIdList[] = (int) $token;
             }
-        } elseif (is_scalar($rawMenuId)) {
-            $rawStr = trim((string) $rawMenuId);
-            if ($rawStr !== '') {
-                foreach (explode(',', $rawStr) as $part) {
+        } elseif (is_int($rawMenuId) || is_string($rawMenuId)) {
+            $trimmed = trim((string) $rawMenuId, " \t\n\r\0\x0B,");
+            if ($trimmed !== '') {
+                foreach (explode(',', $trimmed) as $part) {
                     $token = trim($part);
-                    if ($token === '') {
-                        continue;
-                    }
-                    if (!ctype_digit($token) || (int) $token <= 0) {
+                    if ($token === '' || !ctype_digit($token) || (int) $token <= 0) {
                         return json(self::createReturn(false, '', '菜单权限参数格式错误'));
                     }
                     $menuIdList[] = (int) $token;

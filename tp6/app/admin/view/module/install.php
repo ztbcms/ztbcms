@@ -33,10 +33,14 @@
 
                 <el-form-item size="large">
                     <template v-if="moduleInfo.install_time === ''">
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Module', 'doInstallModule')) { ?>
                         <el-button type="primary" @click="submitForm('install')" size="mini" :disabled="disabled_install">确认安装</el-button>
+                        <?php } ?>
                     </template>
                     <template v-else>
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Module', 'doUninstallModule')) { ?>
                         <el-button type="danger" @click="submitForm('uninstall')" size="mini" :disabled="disabled_uninstall">确认卸载</el-button>
+                        <?php } ?>
                     </template>
                 </el-form-item>
             </el-form>

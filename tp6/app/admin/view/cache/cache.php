@@ -45,11 +45,13 @@
                         </div>
                     </div>
                 </div>
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Cache', 'clear')) { ?>
                 <div class="action-control">
                     <el-button type="primary" icon="el-icon-delete" @click="submit('site', '清理站点数据缓存')">
                         立即清理
                     </el-button>
                 </div>
+                <?php } ?>
             </section>
 
             <section class="action-card action-card--template">
@@ -71,11 +73,13 @@
                         </div>
                     </div>
                 </div>
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Cache', 'clear')) { ?>
                 <div class="action-control">
                     <el-button type="success" icon="el-icon-delete" @click="submit('template', '清理站点模板缓存')">
                         立即清理
                     </el-button>
                 </div>
+                <?php } ?>
             </section>
 
             <section class="action-card action-card--logs">
@@ -104,11 +108,13 @@
                         </div>
                     </div>
                 </div>
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Cache', 'clear')) { ?>
                 <div class="action-control">
                     <el-button type="danger" plain icon="el-icon-delete" @click="submit('logs', '清理网站运行日志')">
                         立即清理
                     </el-button>
                 </div>
+                <?php } ?>
             </section>
         </div>
     </el-card>
@@ -335,7 +341,7 @@
             methods: {
                 submit: function (type, actionName) {
                     var that = this;
-                    var url = '{:api_url("/admin/cache/cache")}';
+                    var url = '{:api_url("/admin/Cache/clear")}';
                     layer.confirm('将执行“' + actionName + '”，对应缓存或日志文件会被立即删除，是否继续？', {
                         title: '确认清理',
                         btn: ['确定', '取消']

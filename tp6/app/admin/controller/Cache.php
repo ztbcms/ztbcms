@@ -17,19 +17,31 @@ use app\common\libs\helper\FileHelper;
 class Cache extends AdminController
 {
     /**
-     * 显示缓存管理页面或执行缓存清理
+     * 显示缓存管理页面（仅限严格 GET）
      *
      * @return mixed
      */
     public function cache()
     {
-        if (!Request::isPost()) {
-            $typeParam = Request::param('type');
-            if ((is_string($typeParam) && trim($typeParam) !== '') || (!is_string($typeParam) && $typeParam !== null)) {
-                return self::returnMethodNotAllowedJson();
-            }
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        if (Request::has('type', 'get')) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
 
-            return View::fetch('cache');
+        return View::fetch('cache');
+    }
+
+    /**
+     * 执行缓存或运行日志清理（仅限严格 POST，独立 RBAC 写权限节点）
+     *
+     * @return \think\response\Json
+     */
+    public function clear()
+    {
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
 
         set_time_limit(0);
