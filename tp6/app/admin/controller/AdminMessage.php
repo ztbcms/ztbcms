@@ -8,7 +8,6 @@ namespace app\admin\controller;
 
 use app\admin\service\AdminMessageService;
 use app\admin\service\AdminUserService;
-use app\common\controller\AdminController;
 use think\facade\Request;
 use think\facade\View;
 

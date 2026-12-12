@@ -7,7 +7,7 @@ namespace app\common\controller\email;
 
 
 use app\admin\service\AdminConfigService;
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;
 use app\common\libs\helper\SqlHelper;
 use app\common\model\email\EmailSendLogModel;

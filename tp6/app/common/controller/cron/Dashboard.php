@@ -2,7 +2,7 @@
 
 namespace app\common\controller\cron;
 
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronLogModel;
 use app\common\model\cron\CronModel;

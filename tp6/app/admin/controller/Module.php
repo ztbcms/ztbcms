@@ -11,7 +11,6 @@ use app\admin\libs\module\ModuleInstaller;
 use app\admin\libs\module\ModuleUninstaller;
 use app\admin\service\ModuleService;
 use app\admin\service\UserOperateLogService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;
 use think\facade\Db;
 use think\facade\Request;

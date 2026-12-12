@@ -5,7 +5,7 @@
 
 namespace app\common\controller\queue;
 
-use app\common\controller\AdminController;
+use app\admin\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;
 use app\common\service\queue\QueueFailedJobService;
 use app\common\service\queue\QueueMonitorStatService;

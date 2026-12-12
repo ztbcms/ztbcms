@@ -8,7 +8,6 @@ use app\admin\model\OperationlogModel;
 use app\admin\service\AdminConfigService;
 use app\admin\service\AdminLogService;
 use app\admin\service\UserOperateLogService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;
 use app\common\libs\helper\SqlHelper;
 use app\common\service\BaseService;

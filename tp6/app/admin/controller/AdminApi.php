@@ -12,7 +12,6 @@ use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
 use app\admin\service\AccessService;
 use app\admin\service\AdminUserService;
-use app\common\controller\AdminController;
 
 class AdminApi extends AdminController
 {

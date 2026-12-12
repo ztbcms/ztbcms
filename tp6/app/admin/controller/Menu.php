@@ -9,7 +9,6 @@ namespace app\admin\controller;
 
 use app\admin\model\MenuModel;
 use app\admin\service\MenuService;
-use app\common\controller\AdminController;
 use think\facade\Request;
 
 /**

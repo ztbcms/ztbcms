@@ -9,7 +9,6 @@ namespace app\admin\controller;
 
 use think\facade\Request;
 use app\admin\service\AdminConfigService;
-use app\common\controller\AdminController;
 use app\common\libs\checkcode\Checkcode as CheckcodeGenerator;
 
 /**

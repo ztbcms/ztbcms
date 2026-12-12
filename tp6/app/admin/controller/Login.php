@@ -10,7 +10,6 @@ use app\admin\model\AdminUserModel;
 use app\admin\model\LoginlogModel;
 use app\admin\service\AdminConfigService;
 use app\admin\service\AdminUserService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\ClientIpHelper;
 use think\facade\Config;
 use think\facade\Request;

@@ -223,7 +223,7 @@ class CleanDataScript extends CronScript
 
 ### 控制器命名
 
-- 后台控制器放在 `controller/admin/` 或 `controller/` 下，继承 `app\common\controller\AdminController`
+- 后台控制器放在 `controller/admin/` 或 `controller/` 下，继承 `app\admin\controller\AdminController`（旧类名 `app\common\controller\AdminController` 仅保留过渡期薄兼容类，计划在下一主版本移除；第三方模块请将 `use app\common\controller\AdminController;` 替换为 `use app\admin\controller\AdminController;`，中间件 `app\common\middleware\AdminAuth` 同理替换为 `app\admin\middleware\AdminAuth`）
 - API 控制器继承 `app\api\controller\BaseApi`
 - 路由格式：`模块名/控制器/方法`，子目录用 `.` 分隔（如 `wechat/open.AuthorizerAdmin/list`）
 

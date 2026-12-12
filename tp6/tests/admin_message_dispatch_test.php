@@ -2,7 +2,7 @@
 
 use app\admin\controller\AdminMessage;
 use app\admin\service\AdminUserService;
-use app\common\middleware\AdminAuth;
+use app\admin\middleware\AdminAuth;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;

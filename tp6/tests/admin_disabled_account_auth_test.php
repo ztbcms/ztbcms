@@ -6,7 +6,7 @@ use app\admin\service\AdminConfigService;
 use app\admin\service\AdminUserService;
 use app\admin\service\RbacService;
 use app\common\libs\helper\PasswordHelper;
-use app\common\middleware\AdminAuth;
+use app\admin\middleware\AdminAuth;
 use think\App;
 use think\facade\Cache;
 use think\facade\Config;

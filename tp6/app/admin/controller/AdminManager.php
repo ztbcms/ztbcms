@@ -13,7 +13,6 @@ use app\admin\model\RoleModel;
 use app\admin\service\AdminManagerService;
 use app\admin\service\AdminUserService;
 use app\admin\service\RoleService;
-use app\common\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;
 use app\common\libs\helper\TreeHelper;
 use app\common\service\BaseService;
