@@ -26,8 +26,7 @@ class Cache extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        $typeParam = Request::get('type', null);
-        if ((is_string($typeParam) && trim($typeParam) !== '') || (!is_string($typeParam) && $typeParam !== null)) {
+        if (Request::has('type', 'get')) {
             return self::returnMethodNotAllowedJson('POST');
         }
 

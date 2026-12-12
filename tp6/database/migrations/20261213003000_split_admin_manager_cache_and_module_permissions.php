@@ -58,25 +58,25 @@ class SplitAdminManagerCacheAndModulePermissions extends Migrator
             $this->ensureMenuNode($mgrParentId, 'admin', 'AdminManager', 'updateManager', '提交编辑管理员');
         }
 
-        // 2. 注册 Cache 执行清理写操作节点（挂在 admin/Cache/cache 下）
+        // 2. 注册 Cache 执行清理写操作节点（与 admin/Cache/cache 平级，避免权限树级联误授）
         $cachePage = Db::name('menu')
             ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'cache' AND LOWER(action) = 'cache' AND type = 1")
             ->order('id', 'ASC')
             ->find();
         if (!empty($cachePage)) {
-            $this->ensureMenuNode((int) $cachePage['id'], 'admin', 'Cache', 'clear', '执行清除缓存');
+            $this->ensureMenuNode((int) $cachePage['parentid'], 'admin', 'Cache', 'clear', '执行清除缓存');
         }
 
-        // 3. 注册 Module 安装详情及安装/卸载写操作节点（挂在 admin/Module/index 下）
+        // 3. 注册 Module 安装详情及安装/卸载写操作节点（与 admin/Module/index 平级挂在模块目录下，避免权限树级联误授）
         $moduleIndex = Db::name('menu')
             ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'module' AND LOWER(action) = 'index' AND type = 1")
             ->order('id', 'ASC')
             ->find();
         if (!empty($moduleIndex)) {
-            $moduleId = (int) $moduleIndex['id'];
-            $this->ensureMenuNode($moduleId, 'admin', 'Module', 'install', '模块安装详情页');
-            $this->ensureMenuNode($moduleId, 'admin', 'Module', 'doInstallModule', '安装模块');
-            $this->ensureMenuNode($moduleId, 'admin', 'Module', 'doUninstallModule', '卸载模块');
+            $moduleParentId = (int) $moduleIndex['parentid'];
+            $this->ensureMenuNode($moduleParentId, 'admin', 'Module', 'install', '模块安装详情页');
+            $this->ensureMenuNode($moduleParentId, 'admin', 'Module', 'doInstallModule', '安装模块');
+            $this->ensureMenuNode($moduleParentId, 'admin', 'Module', 'doUninstallModule', '卸载模块');
         }
 
         // 4. 为既有拥有 admin/AdminManager/managerEdit 的普通角色补齐页面必需的只读查询权限 admin/AdminManager/managerDetail

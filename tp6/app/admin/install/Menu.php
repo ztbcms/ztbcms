@@ -9,14 +9,16 @@ return [
         "type" => 1, // 是否需要权限验证 0否 1是
         "status" => 0,// 是否在左侧栏中展示 0否 1是
         "remark" => "",
-        "child" => [
-            [
-                "route" => "admin/Cache/clear",
-                "type" => 1,
-                "status" => 0,
-                "name" => "执行清除缓存",
-            ],
-        ]
+        "child" => []
+    ],
+    [
+        "parentid" => 0,
+        "name" => "执行清除缓存",
+        "route" => "admin/Cache/clear",
+        "type" => 1,
+        "status" => 0,
+        "remark" => "",
+        "child" => []
     ],
     // 概览
     [
@@ -378,27 +380,26 @@ return [
                 "status" => 1,
                 "name" => "本地模块",
                 "remark" => "",
-                "child" => [
-                    [
-                        "route" => "admin/Module/install",
-                        "type" => 1,
-                        "status" => 0,
-                        "name" => "模块安装详情页",
-                    ],
-                    [
-                        "route" => "admin/Module/doInstallModule",
-                        "type" => 1,
-                        "status" => 0,
-                        "name" => "安装模块",
-                    ],
-                    [
-                        "route" => "admin/Module/doUninstallModule",
-                        "type" => 1,
-                        "status" => 0,
-                        "name" => "卸载模块",
-                    ],
-                ]
-            ]
+                "child" => []
+            ],
+            [
+                "route" => "admin/Module/install",
+                "type" => 1,
+                "status" => 0,
+                "name" => "模块安装详情页",
+            ],
+            [
+                "route" => "admin/Module/doInstallModule",
+                "type" => 1,
+                "status" => 0,
+                "name" => "安装模块",
+            ],
+            [
+                "route" => "admin/Module/doUninstallModule",
+                "type" => 1,
+                "status" => 0,
+                "name" => "卸载模块",
+            ],
         ]
     ],
 

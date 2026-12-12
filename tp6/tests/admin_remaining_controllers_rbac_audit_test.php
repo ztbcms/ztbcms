@@ -353,9 +353,10 @@ try {
         ['id' => 3, 'name' => '添加管理员', 'parentid' => 1, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'managerAdd', 'parameter' => '', 'type' => 1, 'status' => 1, 'remark' => '', 'listorder' => 0, 'icon' => ''],
         ['id' => 4, 'name' => '编辑管理员', 'parentid' => 1, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'managerEdit', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => '', 'listorder' => 0, 'icon' => ''],
         ['id' => 5, 'name' => '清除缓存', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Cache', 'action' => 'cache', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => '', 'listorder' => 0, 'icon' => ''],
-        ['id' => 6, 'name' => '本地模块', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Module', 'action' => 'index', 'parameter' => '', 'type' => 1, 'status' => 1, 'remark' => '', 'listorder' => 0, 'icon' => ''],
+        ['id' => 10, 'name' => '模块', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Module', 'action' => 'index', 'parameter' => '', 'type' => 0, 'status' => 1, 'remark' => '', 'listorder' => 0, 'icon' => ''],
+        ['id' => 6, 'name' => '本地模块', 'parentid' => 10, 'app' => 'admin', 'controller' => 'Module', 'action' => 'index', 'parameter' => '', 'type' => 1, 'status' => 1, 'remark' => '', 'listorder' => 0, 'icon' => ''],
         ['id' => 7, 'name' => '手工目录占位', 'parentid' => 1, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'createManager', 'parameter' => '', 'type' => 0, 'status' => 0, 'remark' => 'dir_placeholder', 'listorder' => 0, 'icon' => ''],
-        ['id' => 8, 'name' => '手工预置清理节点', 'parentid' => 5, 'app' => 'admin', 'controller' => 'Cache', 'action' => 'clear', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => 'custom_cache_clear', 'listorder' => 0, 'icon' => ''],
+        ['id' => 8, 'name' => '手工预置清理节点', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Cache', 'action' => 'clear', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => 'custom_cache_clear', 'listorder' => 0, 'icon' => ''],
         ['id' => 9, 'name' => '同标记无关菜单', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Keep', 'action' => 'me', 'parameter' => '', 'type' => 1, 'status' => 0, 'remark' => SplitAdminManagerCacheAndModulePermissions::MIGRATION_REMARK_TAG, 'listorder' => 0, 'icon' => ''],
     ]);
 
@@ -367,11 +368,13 @@ try {
         status INTEGER NOT NULL DEFAULT 1
     )');
     Db::name('access')->insertAll([
-        // 角色2：只读页面角色（含 managerEdit -> 迁移自动补齐 managerDetail；含 Cache/cache & Module/index -> 不自动授写权限）
+        // 角色2：只读页面角色（含目录授权与 managerEdit -> 迁移自动补齐 managerDetail；含 Cache/cache & Module/index -> 不自动授写权限）
+        ['role_id' => 2, 'app' => 'admin', 'controller' => 'AdminManager1', 'action' => 'index1', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'managerAdd', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'managerEdit', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'Cache', 'action' => 'cache', 'status' => 1],
+        ['role_id' => 2, 'app' => 'admin', 'controller' => 'Module10', 'action' => 'index10', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'Module', 'action' => 'index', 'status' => 1],
         // 角色4：单项写角色（拥有 updateManager & Cache/clear，不含 createManager）
         ['role_id' => 4, 'app' => 'admin', 'controller' => 'AdminManager', 'action' => 'index', 'status' => 1],
@@ -602,6 +605,8 @@ try {
         ['AdminManager', 'updateManager', 'GET', ['id' => 3], []],
         ['AdminManager', 'managerDelete', 'GET', ['id' => 3], []],
         ['Cache', 'cache', 'POST', [], ['type' => 'site']],
+        ['Cache', 'cache', 'GET', ['type' => ''], []],
+        ['Cache', 'cache', 'GET', ['type' => '   '], []],
         ['Cache', 'clear', 'GET', ['type' => 'site'], []],
         ['Module', 'index', 'POST', [], []],
         ['Module', 'install', 'POST', [], ['module' => 'demo']],
@@ -612,11 +617,76 @@ try {
         ['AdminApi', 'getAdminUserInfo', 'POST', [], []],
         ['Dashboard', 'index', 'POST', [], []],
         ['Iconfont', 'index', 'POST', [], []],
+        ['Login', 'index', 'POST', [], []],
         ['Login', 'doLogin', 'GET', [], []],
         ['Login', 'doLogout', 'GET', [], []],
     ] as [$c, $a, $m, $g, $p]) {
         $resp = dispatchAuditRequest($app, $c, $a, $m, $g, $p, true, [], $isolatedCacheTargetDir);
         assertAuditSame(405, $resp->getCode(), "{$m} {$c}/{$a} 应返回 405");
+    }
+
+    // 6.1b 权限树平级结构与“打开授权页 → 不修改 → 保存”往返回归测试（P1-1）
+    // 验证 Cache/clear 与 Cache/cache 平级（parentid=0），Module 新增节点与 Module/index 平级（parentid=10）
+    assertAuditSame(0, (int) Db::name('menu')->where(['controller' => 'Cache', 'action' => 'clear', 'type' => 1])->value('parentid'), 'Cache/clear 必须与 Cache/cache 平级(parentid=0)');
+    foreach (['install', 'doInstallModule', 'doUninstallModule'] as $modAct) {
+        assertAuditSame(10, (int) Db::name('menu')->where(['controller' => 'Module', 'action' => $modAct, 'type' => 1])->value('parentid'), "Module/{$modAct} 必须与 Module/index 平级挂在模块目录(id=10)下");
+    }
+    $authListRes = dispatchAuditRequest($app, 'Role', 'getAuthorizeList', 'GET', ['id' => 2])->getData();
+    assertAuditSame(true, $authListRes['status'], '超管读取角色2授权树应成功');
+    $selectedIds = array_map('intval', $authListRes['data']['select_menu_id']);
+    // 校验所有被默认选中的节点在树中均为叶子节点（children 为空），确保 el-tree 级联绝不会误勾选新增写节点
+    $nodeMap = [];
+    $indexTree = function (array $nodes) use (&$indexTree, &$nodeMap): void {
+        foreach ($nodes as $n) {
+            $nodeMap[(int) $n['id']] = $n;
+            if (!empty($n['children'])) {
+                $indexTree($n['children']);
+            }
+        }
+    };
+    $indexTree($authListRes['data']['list']);
+    foreach ($selectedIds as $selId) {
+        assertAuditSame([], $nodeMap[$selId]['children'] ?? [], "默认勾选节点 id={$selId} 必须为叶子节点，防止 el-tree 级联误授子写权限");
+    }
+    // 模拟 el-tree 收集选中叶子 + 半选目录 [1, 10] 原样提交保存
+    $roundTripKeys = array_merge($selectedIds, [1, 10]);
+    $roundTripResp = dispatchAuditRequest($app, 'Role', 'saveAuthorize', 'POST', [], [
+        'roleid' => 2,
+        'menuid' => implode(',', $roundTripKeys),
+    ])->getData();
+    assertAuditSame(true, $roundTripResp['status'], '只读角色授权页不修改原样保存应成功');
+    foreach ([
+        ['Cache', 'clear'],
+        ['Module', 'install'],
+        ['Module', 'doInstallModule'],
+        ['Module', 'doUninstallModule'],
+        ['AdminManager', 'createManager'],
+        ['AdminManager', 'updateManager'],
+    ] as [$c, $a]) {
+        assertAuditSame(false, $rbacService->enableRoleAccess(2, 'admin', $c, $a)['status'], "授权页往返保存后，只读角色2绝不得被误授 {$c}/{$a}");
+    }
+
+    // 6.1c 验证 P2-3 / P2-5 / P3-1：changePassword 拒绝空/缺失/数组新密码；createManager 拒绝 "0" 密码；managerEdit 拒绝非法/数组 ID
+    foreach ([
+        ['password' => 'oldpass', 'new_password' => '', 'new_pwdconfirm' => ''],
+        ['password' => 'oldpass'],
+        ['password' => 'oldpass', 'new_password' => ['x'], 'new_pwdconfirm' => ['x']],
+        ['password' => 'oldpass', 'new_password' => '0', 'new_pwdconfirm' => '0'],
+        ['password' => 'oldpass', 'new_password' => 'NewPass1', 'new_pwdconfirm' => 'NewPass2'],
+    ] as $badPwdPost) {
+        $pwdRes = dispatchAuditRequest($app, 'AdminManager', 'changePassword', 'POST', [], $badPwdPost)->getData();
+        assertAuditSame(false, $pwdRes['status'], 'changePassword 应拒绝非法新密码: ' . var_export($badPwdPost, true));
+    }
+    $zeroPwdCreate = dispatchAuditRequest($app, 'AdminManager', 'createManager', 'POST', [], [
+        'username' => 'zero_pwd_u', 'nickname' => '零密码', 'email' => 'zero@t.com',
+        'role_id' => 3, 'password' => '0', 'pwdconfirm' => '0', 'status' => 1,
+    ])->getData();
+    assertAuditSame(false, $zeroPwdCreate['status'], 'createManager 应与服务层一致拒绝 "0" 密码');
+    assertAuditTrue(empty(Db::name('user')->where('username', 'zero_pwd_u')->find()), 'createManager 拒绝 "0" 密码后不得写入用户');
+
+    foreach ([['id' => ['1']], ['id' => '0'], ['id' => 'abc'], []] as $badEditGet) {
+        $badEditRes = dispatchAuditRequest($app, 'AdminManager', 'managerEdit', 'GET', $badEditGet)->getData();
+        assertAuditSame(false, $badEditRes['status'], 'managerEdit 收到非法 ID 时应返回业务错误而非新增页');
     }
 
     // POST _method=GET 与 Header Override 拦截
@@ -634,11 +704,21 @@ try {
         assertAuditSame($beforeRole3Access, Db::name('access')->where('role_id', 3)->order('controller,action')->select()->toArray(), 'saveAuthorize 拒绝后不得篡改原有授权');
     }
 
-    // 6.3 AdminMessage::readMsgAll 拒绝非字符串 type，消息状态不变
-    $badReadAll = dispatchAuditRequest($app, 'AdminMessage', 'readMsgAll', 'POST', [], ['type' => ['system']])->getData();
-    assertAuditSame(false, $badReadAll['status'], 'readMsgAll 传入数组 type 应拒绝');
+    // 6.3 AdminMessage::readMsgAll 拒绝数组/显式 null type，并支持 type='0' 精确筛选
+    Db::name('admin_message')->insert(['id' => 3, 'title' => '零类型消息', 'content' => 'c3', 'receiver' => '1', 'type' => '0', 'read_status' => 0, 'create_time' => time()]);
+    foreach ([['type' => ['system']], ['type' => null]] as $badReadPost) {
+        $badReadAll = dispatchAuditRequest($app, 'AdminMessage', 'readMsgAll', 'POST', [], $badReadPost)->getData();
+        assertAuditSame(false, $badReadAll['status'], 'readMsgAll 传入非法 type 应拒绝: ' . var_export($badReadPost, true));
+    }
     assertAuditSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), '拒绝后消息 1 不应被标已读');
     assertAuditSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), '拒绝后消息 2 不应被标已读');
+    assertAuditSame(0, (int) Db::name('admin_message')->where('id', 3)->value('read_status'), '拒绝后消息 3 不应被标已读');
+
+    $zeroTypeRes = dispatchAuditRequest($app, 'AdminMessage', 'readMsgAll', 'POST', [], ['type' => '0'])->getData();
+    assertAuditSame(true, $zeroTypeRes['status'], 'readMsgAll 传入 type="0" 应成功');
+    assertAuditSame(1, (int) Db::name('admin_message')->where('id', 3)->value('read_status'), 'type="0" 应仅标记 type="0" 消息 3 为已读');
+    assertAuditSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), 'type="0" 不得扩大标记 system 消息 1');
+    assertAuditSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'type="0" 不得扩大标记 notice 消息 2');
 
     // ==================== 7. 匿名与禁用账号边界 + 迁移 down() 安全回滚 ====================
     setAuditUser(null);

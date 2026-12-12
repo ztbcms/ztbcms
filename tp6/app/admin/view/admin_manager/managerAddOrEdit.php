@@ -144,7 +144,7 @@
                         dataType: "json",
                         data: {id: id},
                         success: function (res) {
-                            if (res && res.status && res.data) {
+                            if (res && res.status && res.data && String(res.data.id) === String(id)) {
                                 that.form = $.extend({
                                     id: id,
                                     username: '',

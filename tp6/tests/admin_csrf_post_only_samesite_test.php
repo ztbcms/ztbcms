@@ -613,7 +613,7 @@ try {
         }
     };
 
-    foreach (['site', 'template', 'logs', ['site']] as $badGetType) {
+    foreach (['site', 'template', 'logs', '', '   ', ['site']] as $badGetType) {
         bindCsrfTestRequest($app, 'GET', ['type' => $badGetType], [], [], 'Cache', 'cache');
         assertMethodNotAllowedResponse($isolatedCacheCtrl->cache(), 'GET Cache::cache type=' . var_export($badGetType, true));
 

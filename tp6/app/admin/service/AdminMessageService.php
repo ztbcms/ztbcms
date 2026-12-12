@@ -235,7 +235,7 @@ class AdminMessageService extends BaseService
             ['receiver', '=', $receiver],
             ['read_status', '=', AdminMessageModel::READ_STATUS_UNREAD]
         ];
-        if (!empty($type)) {
+        if ($type !== '' && $type !== null) {
             $where [] = ['type', '=', $type];
         }
         $res = Db::name('admin_message')->where($where)->update([

@@ -70,7 +70,11 @@ class AdminManager extends AdminController
                 return json(self::createReturn(false, null, '请输入旧密码'));
             }
 
-            if ($newPass != $new_pwdconfirm) {
+            if (empty($newPass)) {
+                return json(self::createReturn(false, null, '请输入新密码'));
+            }
+
+            if ($newPass !== $new_pwdconfirm) {
                 return json(self::createReturn(false, null, '两次密码不相同'));
             }
 
@@ -155,7 +159,7 @@ class AdminManager extends AdminController
         if ($email === '') {
             return json(self::createReturn(false, null, '邮箱不能为空'));
         }
-        if ($password === '' || $password !== $pwdconfirm) {
+        if (empty($password) || $password !== $pwdconfirm) {
             return json(self::createReturn(false, null, '密码不一致'));
         }
 
@@ -181,9 +185,12 @@ class AdminManager extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        $id = Request::get('id', 0, 'intval');
+        $id = $this->parsePositiveIntId(Request::get('id', null));
+        if ($id <= 0) {
+            return self::returnErrorJson('请指定要编辑的管理员');
+        }
         return view('managerAddOrEdit', [
-            'id' => $id > 0 ? (string) $id : ''
+            'id' => (string) $id
         ]);
     }
 
@@ -197,14 +204,13 @@ class AdminManager extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        $rawId = Request::get('id', '');
-        $id = is_scalar($rawId) ? trim((string) $rawId) : '';
-        if ($id === '' || !ctype_digit($id) || (int) $id <= 0) {
+        $id = $this->parsePositiveIntId(Request::get('id', null));
+        if ($id <= 0) {
             return json(self::createReturn(false, null, '该管理员不存在'));
         }
 
         $AdminUserModel = new AdminUserModel();
-        $res = $AdminUserModel->where(['id' => (int) $id])->withoutField('create_time,update_time,verify,password')->find();
+        $res = $AdminUserModel->where(['id' => $id])->withoutField('create_time,update_time,verify,password')->find();
         if ($res) {
             $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
             $roleCheck = (new RoleService())->canManageRole(
@@ -232,9 +238,8 @@ class AdminManager extends AdminController
         if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
-        $rawId = Request::post('id', '');
-        $id = is_scalar($rawId) ? trim((string) $rawId) : '';
-        if ($id === '' || !ctype_digit($id) || (int) $id <= 0) {
+        $id = $this->parsePositiveIntId(Request::post('id', null));
+        if ($id <= 0) {
             return json(self::createReturn(false, null, '请指定要编辑的管理员'));
         }
 
@@ -258,11 +263,13 @@ class AdminManager extends AdminController
         if ($email === '') {
             return json(self::createReturn(false, null, '邮箱不能为空'));
         }
-        if ($password !== '' && $password !== $pwdconfirm) {
-            return json(self::createReturn(false, null, '密码不一致'));
+        if ($password !== '') {
+            if (empty($password) || $password !== $pwdconfirm) {
+                return json(self::createReturn(false, null, '密码不一致'));
+            }
         }
 
-        $data['id'] = (int) $id;
+        $data['id'] = $id;
         $data['username'] = $username;
         $data['nickname'] = $nickname;
         $data['role_id'] = (int) $roleId;
@@ -357,16 +364,38 @@ class AdminManager extends AdminController
         if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
-        $rawId = Request::post('id', '');
-        $id = is_scalar($rawId) ? trim((string) $rawId) : '';
+        $id = $this->parsePositiveIntId(Request::post('id', null));
+        if ($id <= 0) {
+            return json(self::createReturn(false, null, '该管理员不存在'));
+        }
         $userInfo = AdminUserService::getInstance()->getRealtimeOperatorInfo();
-        if ($id !== '' && (int) $id === (int) ($userInfo['id'] ?? 0)) {
+        if ($id === (int) ($userInfo['id'] ?? 0)) {
             return json(self::createReturn(false, [], '不能删除自己'));
         }
 
         $adminManagerService = new AdminManagerService();
         $res = $adminManagerService->deleteAdminManager($id);
         return json($res);
+    }
+
+    /**
+     * 严格解析正整数 ID，拒绝数组、布尔值、浮点数、零及负数
+     *
+     * @param mixed $raw 原始输入
+     * @return int 合法正整数 ID，非法时返回 0
+     */
+    private function parsePositiveIntId($raw): int
+    {
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : 0;
+        }
+        if (is_string($raw)) {
+            $trimmed = trim($raw);
+            if ($trimmed !== '' && ctype_digit($trimmed) && (int) $trimmed > 0) {
+                return (int) $trimmed;
+            }
+        }
+        return 0;
     }
 
     /**
