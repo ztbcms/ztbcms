@@ -4,48 +4,46 @@
 
 - **PHP 版本**：`>= 7.4 < 8.4`（推荐 PHP 8.3）
 - **数据库依赖**：MySQL 5.6+ / MariaDB（安装建库时需要）
+- **依赖管理**：Composer（用于安装 `tp6/vendor` 依赖）
 
-## 2. 伪静态配置 (URL 重写)
+## 2. 快速开始（本地首次运行）
 
-为确保框架的路由解析正常，请根据您的 Web 服务器环境配置相应的伪静态规则：
+从干净检出的仓库根目录出发，按以下顺序完成依赖安装、环境检测、系统安装与本地启动（ThinkPHP 命令行入口 `think` 位于 `tp6/` 目录下）：
 
-### Nginx
-低版本的 Nginx 默认可能不支持 `PATHINFO`，您可以通过在 `nginx.conf`（或对应的站点 vhost 配置文件）中添加以下转发规则来实现：
-
-```nginx
-location / { 
-    # ... 省略部分原有配置 ...
-    if (!-e $request_filename) {
-        rewrite ^(.*)$ /index.php/$1 last;
-        break;
-    }
-}
-```
-
-### Apache
-1. 确保在 `httpd.conf` 配置文件中已开放并加载了 `mod_rewrite.so` 模块。
-2. 将站点的目录权限控制项 `AllowOverride None` 更改为 `AllowOverride All`。
-3. 拷贝下方代码，将其保存为 `.htaccess` 文件，放置于框架的应用入口文件同级目录下（即 `tp6/public/` 目录下）：
-
-```apache
-<IfModule mod_rewrite.c>
-    RewriteEngine on
-    RewriteCond %{REQUEST_FILENAME} !-d
-    RewriteCond %{REQUEST_FILENAME} !-f
-    RewriteRule ^(.*)$ index.php/$1 [QSA,PT,L]
-</IfModule>
-```
-
-## 3. 安装方式
-
-系统提供两种方式进行自动化安装，请根据您的使用场景进行选择：
-
-- **1.网页控制台安装**：
-  配置好运行目录指向 `tp6/public/` 并在浏览器直接访问：`http://{您的域名}/install/index/index`，依照页面提示下一步即可。
-
-- **2.命令行 CLI 安装**（推荐）：
-  在项目根目录下进入终端，执行指令：
 ```bash
+# 1. 进入框架源码目录并安装依赖
+cd tp6
+composer install
+
+# 2. 执行安装前环境检测（不修改数据库与配置）
+php think ztbcms:install --checkEnv
+
+# 3. 交互式命令行安装（按提示输入数据库与管理员信息）
+php think ztbcms:install
+```
+
+安装完成后，回到仓库根目录启动本地内置服务：
+
+```bash
+cd ..
+make serve
+# 等价于：php -S 127.0.0.1:8081 -t ./tp6/public/
+```
+
+启动后访问 `http://localhost:8081/`（后台入口默认访问 `http://localhost:8081/admin/`）。
+
+## 3. 其他安装方式
+
+### 3.1 网页控制台安装
+
+配置 Web 服务运行目录（Document Root）指向 `tp6/public/`（或通过 `make serve` 启动本地服务），在浏览器访问 `http://{您的域名}/install/index/index`，按向导步骤完成安装即可。
+
+### 3.2 命令行静默安装（CI/CD 与自动化部署）
+
+在 `tp6/` 目录下使用 `--force`（或 `-f`）执行无交互静默安装。注意：`-f` 除了跳过交互提问、未传可选参数使用默认值外，还会在环境检测未通过时强制继续执行；若目标系统已存在安装标记（`install.lock` 或 `.env` 安装配置），重新覆盖安装需另行显式传入 `--overwrite`（会清空同前缀数据表并覆写安装配置，请先备份）。
+
+```bash
+cd tp6
 php think ztbcms:install -f \
   --db_host 127.0.0.1 \
   --db_port 3306 \
@@ -56,4 +54,30 @@ php think ztbcms:install -f \
   --manager_pwd admin_password
 ```
 
-> **进阶参考**：关于一键静默安装参数和防重复安装机制，请详细查阅 [系统安装向导](../../../tp6/app/install/README.md)
+> **进阶参考**：关于完整参数说明、防重复安装机制及重装指南，请查阅 [系统安装向导](../../../tp6/app/install/README.md)。
+
+## 4. 生产环境伪静态配置 (URL 重写)
+
+使用 Nginx 或 Apache 部署时，请先将站点根目录（Document Root）指向 `tp6/public/`，再按对应 Web 服务器启用 URL 重写：
+
+### Nginx
+
+在对应站点 `vhost` 配置中添加如下转发规则：
+
+```nginx
+location / {
+    # ... 省略部分原有配置 ...
+    if (!-e $request_filename) {
+        rewrite ^(.*)$ /index.php/$1 last;
+        break;
+    }
+}
+```
+
+### Apache
+
+仓库已内置现成的重写规则文件 [tp6/public/.htaccess](../../../tp6/public/.htaccess)，无需手工重新创建，只需满足以下启用条件：
+
+1. 站点 `DocumentRoot` 指向 `tp6/public/`。
+2. 在 `httpd.conf` 中已加载 `mod_rewrite.so` 模块。
+3. 对应目录配置将 `AllowOverride None` 调整为 `AllowOverride All`，使 `tp6/public/.htaccess` 生效。
