@@ -54,6 +54,44 @@ class MenuService extends BaseService
     }
 
     /**
+     * 更新菜单排序
+     *
+     * @param mixed $id        菜单 ID
+     * @param mixed $listorder 排序值（非负整数，上限 65535）
+     * @return array
+     */
+    static function updateSort($id, $listorder): array
+    {
+        $idStr = is_int($id) || is_string($id) ? trim((string) $id) : '';
+        $orderStr = is_int($listorder) || is_string($listorder) ? trim((string) $listorder) : '';
+        if ($idStr === '' || !preg_match('/^[1-9]\d*$/', $idStr)) {
+            return self::createReturn(false, null, '参数异常');
+        }
+        if ($orderStr === '' || !preg_match('/^\d+$/', $orderStr)) {
+            return self::createReturn(false, null, '参数异常');
+        }
+
+        $menuId = (int) $idStr;
+        $sortValue = (int) $orderStr;
+        if ($sortValue < 0 || $sortValue > 65535) {
+            return self::createReturn(false, null, '参数异常');
+        }
+
+        $menuModel = new MenuModel();
+        $exists = $menuModel->where('id', $menuId)->findOrEmpty();
+        if ($exists->isEmpty()) {
+            return self::createReturn(false, null, '菜单不存在');
+        }
+
+        $res = $menuModel->where('id', $menuId)->save(['listorder' => $sortValue]);
+        if ($res === false) {
+            return self::createReturn(false, null, '更新失败');
+        }
+
+        return self::createReturn(true, null, '更新成功');
+    }
+
+    /**
      * 删除菜单详情
      * @param $id
      * @return array

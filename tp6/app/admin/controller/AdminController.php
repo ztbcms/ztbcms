@@ -57,14 +57,16 @@ class AdminController extends BaseController
     }
 
     /**
-     * 返回仅允许 POST 请求的 JSON 错误响应
+     * 返回不允许当前 HTTP 方法的 JSON 错误响应
      *
+     * @param string $allowedMethod 允许的 HTTP 方法（默认 POST）
      * @return Json
      */
-    protected static function returnMethodNotAllowedJson(): Json
+    protected static function returnMethodNotAllowedJson(string $allowedMethod = 'POST'): Json
     {
-        return self::makeJsonReturn(false, null, '仅支持 POST 请求', 405)
+        $method = strtoupper(trim($allowedMethod)) ?: 'POST';
+        return self::makeJsonReturn(false, null, '仅支持 ' . $method . ' 请求', 405)
             ->code(405)
-            ->header(['Allow' => 'POST']);
+            ->header(['Allow' => $method]);
     }
 }

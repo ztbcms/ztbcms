@@ -7,9 +7,9 @@
 
 namespace app\admin\controller;
 
-use app\admin\model\MenuModel;
-use app\admin\service\MenuService;
 use think\facade\Request;
+
+use app\admin\service\MenuService;
 
 /**
  * 菜单
@@ -18,29 +18,45 @@ use think\facade\Request;
  */
 class Menu extends AdminController
 {
-
     /**
-     * 菜单列表
+     * 菜单管理页面（仅限只读 GET）
      *
-     * @return string
+     * @return \think\response\Json|\think\response\View
      */
-    function index()
+    public function index()
     {
-        $_action = input('_action');
-        if (Request::isGet() && $_action == 'getMenuList') {
-            return json(MenuService::getMenuList());
-        }
-        if (Request::isPost() && $_action == 'updateSort') {
-            $id = Request::post('id');
-            $listorder = Request::post('listorder', 0);
-            if(empty($id) || $listorder < 0){
-                return json(self::createReturn(false, null, '参数异常'));
-            }
-            $MenuModel = new MenuModel();
-            $MenuModel->where('id', $id)->save(['listorder' => $listorder]);
-            return json(self::createReturn(true, null, '更新成功'));
+        if (!Request::isGet()) {
+            return self::returnMethodNotAllowedJson('GET');
         }
         return view();
+    }
+
+    /**
+     * 菜单列表数据查询（独立只读 GET 接口）
+     *
+     * @return \think\response\Json
+     */
+    public function menuList()
+    {
+        if (!Request::isGet()) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        return json(MenuService::getMenuList());
+    }
+
+    /**
+     * 更新菜单排序（独立写操作 POST 接口）
+     *
+     * @return \think\response\Json
+     */
+    public function updateSort()
+    {
+        if (!Request::isPost()) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        $id = Request::post('id');
+        $listorder = Request::post('listorder', '');
+        return json(MenuService::updateSort($id, $listorder));
     }
 
     /**
@@ -48,12 +64,8 @@ class Menu extends AdminController
      *
      * @return \think\response\Json|\think\response\View
      */
-    function menuAdd()
+    public function menuAdd()
     {
-        $_action = input('_action');
-        if (Request::isGet() && $_action == 'getMenuList') {
-            return json(MenuService::getMenuList());
-        }
         if (Request::isPost()) {
             $data = input('post.');
             return json(MenuService::addEditDetails($data));
@@ -66,12 +78,9 @@ class Menu extends AdminController
      *
      * @return \think\response\Json|\think\response\View
      */
-    function menuEdit()
+    public function menuEdit()
     {
         $_action = input('_action');
-        if (Request::isGet() && $_action == 'getMenuList') {
-            return json(MenuService::getMenuList());
-        }
         if (Request::isGet() && $_action == 'getDetail') {
             $id = Request::param('id', '', 'trim');
             $res = MenuService::getDetails($id);
@@ -89,13 +98,12 @@ class Menu extends AdminController
      *
      * @return \think\response\Json
      */
-    function menuDelete()
+    public function menuDelete()
     {
         if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $id = Request::post('id', '', 'trim'); //字段
+        $id = Request::post('id', '', 'trim');
         return json(MenuService::doDelete($id));
     }
 }
-
