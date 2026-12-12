@@ -121,13 +121,29 @@ class TreeHelper
      */
     static function arrayToTreeList(array $array, $pid, $config = [], $level = 0)
     {
-        static $result_list = [];
         $curConfig = [
             'idKey'       => isset($config['idKey']) ? $config['idKey'] : 'id',// 节点的ID字段名
             'parentKey'   => isset($config['parentKey']) ? $config['parentKey'] : 'pid', // 父节点的ID字段名
             'maxLevel'    => isset($config['maxLevel']) ? $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
             'levelKey'    => isset($config['levelKey']) ? $config['levelKey'] : 'level',// 层级的key名，按从0开始
         ];
+        $result_list = [];
+        self::buildTreeList($array, $pid, $curConfig, $level, $result_list);
+        return $result_list;
+    }
+
+    /**
+     * 递归组装扁平层级列表，避免静态变量在多次调用间串用状态。
+     *
+     * @param array $array 原始节点列表
+     * @param mixed $pid 父节点 ID
+     * @param array $curConfig 归一化配置
+     * @param int   $level 当前层级
+     * @param array $result_list 输出列表引用
+     * @return void
+     */
+    private static function buildTreeList(array $array, $pid, array $curConfig, int $level, array &$result_list): void
+    {
         foreach ($array as $index => $item) {
             if ($item[$curConfig['parentKey']] == $pid) {
                 // 寻找下一级
@@ -135,13 +151,12 @@ class TreeHelper
                     if (!empty($curConfig['levelKey'])) {
                         $item[$curConfig['levelKey']] = $level;
                     }
-                    $result_list [] = $item;
+                    $result_list[] = $item;
                     unset($array[$index]);
-                    self::arrayToTreeList($array, $item[$curConfig['idKey']], $config, $level + 1);
+                    self::buildTreeList($array, $item[$curConfig['idKey']], $curConfig, $level + 1, $result_list);
                 }
             }
         }
-        return $result_list;
     }
 
     /**

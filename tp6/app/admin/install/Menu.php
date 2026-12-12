@@ -53,6 +53,12 @@ return [
                 "status" => 1,
                 "name" => "发送后台消息",
             ],
+            [
+                "route" => "admin/AdminMessage/createMessage",
+                "type" => 1,
+                "status" => 0,
+                "name" => "提交发送后台消息",
+            ],
         ]
     ],
 
@@ -185,10 +191,28 @@ return [
                         "name" => "添加角色",
                     ],
                     [
+                        "route" => "admin/Role/createRole",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交添加角色",
+                    ],
+                    [
                         "route" => "admin/Role/roleEdit",
                         "type" => 1,
                         "status" => 0,
                         "name" => "编辑角色",
+                    ],
+                    [
+                        "route" => "admin/Role/roleDetail",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "角色详情查询",
+                    ],
+                    [
+                        "route" => "admin/Role/updateRole",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交编辑角色",
                     ],
                     [
                         "route" => "admin/Role/roleDelete",
@@ -201,6 +225,12 @@ return [
                         "type" => 1,
                         "status" => 0,
                         "name" => "权限设置",
+                    ],
+                    [
+                        "route" => "admin/Role/saveAuthorize",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存角色授权",
                     ],
                     [
                         "route" => "admin/AdminManager/index",

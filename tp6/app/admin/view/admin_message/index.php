@@ -70,7 +70,9 @@
 
 <script>
     $(document).ready(function () {
-        var messageUrl = {:json_encode($messageUrl, JSON_HEX_TAG)};
+        var messageListUrl = {:json_encode($messageListUrl, JSON_HEX_TAG)};
+        var readMsgUrl = {:json_encode($readMsgUrl, JSON_HEX_TAG)};
+        var readMsgAllUrl = {:json_encode($readMsgAllUrl, JSON_HEX_TAG)};
         new Vue({
             el: '#app',
             data: {
@@ -96,8 +98,8 @@
                 getList: function () {
                     var that = this;
                     $.ajax({
-                        url: messageUrl,
-                        data: $.extend({_action: 'getAdminMsgList'}, that.where),
+                        url: messageListUrl,
+                        data: that.where,
                         type: 'get',
                         dataType: 'json',
                         success: function (res) {
@@ -113,10 +115,9 @@
                 read:function(id){
                     var that = this;
                     $.ajax({
-                        url: messageUrl,
+                        url: readMsgUrl,
                         data: {
-                            'ids': [id],
-                            '_action' : 'readMsg'
+                            'ids': [id]
                         },
                         type: 'post',
                         dataType: 'json',
@@ -138,10 +139,8 @@
                 doReadAll:function(){
                     var that = this;
                     $.ajax({
-                        url: messageUrl,
-                        data: {
-                            '_action' : 'readMsgAll'
-                        },
+                        url: readMsgAllUrl,
+                        data: {},
                         type: 'post',
                         dataType: 'json',
                         success: function (res) {
@@ -167,10 +166,9 @@
                         ids.push(that.tableData[item]['id']);
                     }
                     $.ajax({
-                        url: messageUrl,
+                        url: readMsgUrl,
                         data: {
-                            ids : ids,
-                            '_action' : 'readMsg'
+                            ids : ids
                         },
                         type: 'post',
                         dataType: 'json',

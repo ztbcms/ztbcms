@@ -151,12 +151,25 @@ try {
         'RbacService::enableRoleAccess 传入字符串角色 ID "1" 时超管应直接通过鉴权'
     );
 
-    // 2. Role::roleAdd / roleAddEdit：字符串与整型角色 ID 混用判断
+    // 2. Role::createRole / updateRole：字符串与整型角色 ID 混用判断（旧入口 roleAdd 仅 GET）
     /** @var Role $roleController */
     $roleController = (new ReflectionClass(Role::class))->newInstanceWithoutConstructor();
 
-    // 2a. 编辑超管角色 id='1' 必须被拦截
+    // 2a. 编辑超管角色 id='1' 必须被拦截（且旧入口 POST roleAdd 返回 405）
     setTestAdminUserInfo(['id' => 1, 'role_id' => '1']);
+    $reqLegacyAddPost = new Request();
+    $reqLegacyAddPost->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
+        'id' => '1',
+        'name' => '篡改超管',
+        'parentid' => '0',
+        'status' => '1',
+    ]);
+    $app->instance('request', $reqLegacyAddPost);
+    assertRoleIdComparison(
+        $roleController->roleAdd()->getCode() === 405,
+        '旧入口 POST Role::roleAdd 应返回 405'
+    );
+
     $reqEditSuper = new Request();
     $reqEditSuper->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
         'id' => '1',
@@ -165,7 +178,7 @@ try {
         'status' => '1',
     ]);
     $app->instance('request', $reqEditSuper);
-    $editSuperRes = $roleController->roleAdd()->getData();
+    $editSuperRes = $roleController->updateRole()->getData();
     assertRoleIdComparison(
         ($editSuperRes['status'] ?? true) === false && ($editSuperRes['msg'] ?? '') === '超级管理员角色不能被修改',
         '编辑超管角色时应拦截并返回「超级管理员角色不能被修改」'
@@ -181,7 +194,7 @@ try {
         'status' => '1',
     ]);
     $app->instance('request', $reqAddTop);
-    $addTopRes = $roleController->roleAdd()->getData();
+    $addTopRes = $roleController->createRole()->getData();
     assertRoleIdComparison(($addTopRes['status'] ?? false) === true, '超管新增顶级角色应成功');
     $topRole = Db::name('role')->where('name', '顶级部门')->find();
     assertRoleIdComparison(
@@ -199,7 +212,7 @@ try {
         'status' => '1',
     ]);
     $app->instance('request', $reqAddSub);
-    $addSubRes = $roleController->roleAdd()->getData();
+    $addSubRes = $roleController->createRole()->getData();
     assertRoleIdComparison(($addSubRes['status'] ?? false) === true, '非超管新增角色应成功');
     $subRole = Db::name('role')->where('name', '下级组员')->find();
     assertRoleIdComparison(
