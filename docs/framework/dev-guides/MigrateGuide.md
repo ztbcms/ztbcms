@@ -15,12 +15,14 @@
 
 ### 步骤 1：创建迁移文件
 
+新增迁移时使用唯一的大驼峰类名（仓库中已存在的 `WidenCronLogCronIdUnsigned` 无需重复创建，同名会触发类名已存在异常）：
+
 ```bash
 cd tp6
-php think migrate:create WidenCronLogCronIdUnsigned
+php think migrate:create YourUniqueMigrationName
 ```
 
-命令会在 `tp6/database/migrations/` 下生成带 14 位时间戳前缀的迁移类文件（如 `20261203000000_widen_cron_log_cron_id_unsigned.php`）。
+命令会在 `tp6/database/migrations/` 下生成带 14 位时间戳前缀的迁移类文件（以仓库已有示例 `20261203000000_widen_cron_log_cron_id_unsigned.php` 为参考格式）。
 
 ### 步骤 2：编写迁移逻辑
 
@@ -73,24 +75,28 @@ class WidenCronLogCronIdUnsigned extends Migrator
 
 ### 步骤 3：查看状态与执行迁移
 
+在独立测试数据库中（假设当前最新已执行版本早于示例版本，例如停留在前序版本 `20261128000000`），可按目标版本执行到示例迁移并核对状态：
+
 ```bash
 # 查看待执行（down）与已执行（up）的迁移列表
 php think migrate:status
 
-# 执行所有未运行的迁移（也可通过 -t <版本号> 或 -d <日期> 迁移到指定点）
-php think migrate:run
+# 迁移到示例版本 20261203000000（日常发布全量迁移直接执行 php think migrate:run）
+php think migrate:run -t 20261203000000
 
-# 再次核对状态，确认目标版本已变为 up
+# 再次核对状态，确认 20261203000000 已变为 up
 php think migrate:status
 ```
 
 ### 步骤 4：按需回滚并复核
 
+当 `20261203000000` 为当前最高已执行版本时，无参数回滚会撤销该版本：
+
 ```bash
-# 仅回滚最近一次已执行迁移
+# 回滚最近一次已执行迁移（若已执行更高版本如 20261203010000，则默认回滚最高版本）
 php think migrate:rollback
 
-# 核对目标版本已回到 down
+# 核对 20261203000000 已回到 down
 php think migrate:status
 ```
 
@@ -102,14 +108,17 @@ php think migrate:status
 |---|---|
 | `php think migrate:rollback` | 仅回滚**最近一次**已执行迁移 |
 | `php think migrate:rollback -t 20261203000000` | 回滚所有**晚于** `20261203000000` 的已执行迁移，**保留**该版本及其之前的迁移处于 `up` 状态 |
-| `php think migrate:rollback -t 0` | 目标版本早于第一条已执行迁移时，回滚**全部**已执行迁移 |
+| `php think migrate:rollback -t 0` | 回滚**全部**已执行迁移（受断点保护，除非附加 `-f`） |
+
+源码校验顺序注意（`Rollback.php`）：
 
 - 若 `-t` 等于当前最新已执行版本，命令会提示 `No migrations to rollback` 并退出。
-- 若 `-t` 既非 `0` 又不在当前迁移文件列表中，命令会报错 `Target version (...) not found` 并中止。
+- 若 `-t` **早于首个已执行迁移版本**（哪怕该版本号并不存在于迁移文件中，如首个版本为 `20261105000000` 时传入 `20260101000000`），组件会先将其归为 `0`，在无断点拦截时触发**全部回滚**。
+- 仅当 `-t` 非 `0`、不早于首个已执行版本且不在迁移文件列表中时，命令才会报错 `Target version (...) not found` 并中止。
 
 ### 断点保护行为
 
-生产发布关键版本后，可设置断点防止误操作将历史变更一并回滚：
+生产发布关键版本后，可设置断点防止 `migrate:rollback` 误操作将历史变更一并回滚：
 
 ```bash
 # 对指定已执行版本切换断点（再次执行同一版本即取消断点；不传 -t 默认针对最近一次已执行版本）
@@ -121,7 +130,8 @@ php think migrate:breakpoint -r
 
 - 不能对未执行（`down`）的迁移设置断点。
 - `migrate:rollback` 逆序执行回滚时，一旦遇到设置了断点的版本，会输出 `Breakpoint reached. Further rollbacks inhibited.` 并**停止回滚**（不会回滚该断点版本及更早版本）。
-- 仅在显式传入 `-f` / `--force`（如 `php think migrate:rollback -t 20261128000000 -f`）时，才会忽略断点继续向前回滚。
+- 仅在 `migrate:rollback` 显式传入 `-f` / `--force`（如 `php think migrate:rollback -t 20261128000000 -f`）时，才会忽略断点继续向前回滚。
+- **注意**：断点保护仅对 `migrate:rollback` 生效；若对 `migrate:run -t <更早版本>` 指定低于当前已执行版本的目标，组件会直接执行降级且**不检查断点**，请勿使用 `migrate:run -t` 替代 `migrate:rollback`。
 
 ## 4. 状态排查要点
 

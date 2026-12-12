@@ -62,7 +62,7 @@
 | `php think queue:work` | 以常驻进程（daemon）模式持续监听并消费队列任务 |
 | `php think queue:work --once` | 仅处理队列中的下一个任务后即退出 |
 | `php think queue:listen` | 以监听模式持续拉起子进程处理队列任务 |
-| `php think queue:restart` | 通知常驻队列 worker 在当前任务结束后重启 |
+| `php think queue:restart` | 通知常驻队列 worker 在当前任务结束后退出（由进程管理器如 Supervisor 重新拉起） |
 | `php think queue:failed` | 列出所有失败的队列任务 |
 | `php think queue:retry <id>` | 重试指定的失败任务 |
 | `php think queue:flush` | 清空所有失败的队列任务 |
