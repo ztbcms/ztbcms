@@ -207,14 +207,8 @@
                 //获取菜单列表
                 getMenuList: function() {
                     var that = this;
-                    var url = "{:api_url('/admin/Menu/menuAdd')}"
-                    if (that.formData.id) {
-                        url = "{:api_url('/admin/Menu/menuEdit')}"
-                    }
-                    var data = {
-                        '_action': 'getMenuList'
-                    }
-                    this.httpGet(url, data, function (res) {
+                    var url = "{:api_url('/admin/Menu/menuList')}"
+                    this.httpGet(url, {}, function (res) {
                         if (res.status) {
                             that.parentidOptions = res.data;
                         }

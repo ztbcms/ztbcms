@@ -1,10 +1,11 @@
 <?php
 
-use app\admin\controller\Menu;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
 use think\Request;
+
+use app\admin\controller\Menu;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
@@ -14,31 +15,14 @@ $app->initialize();
 error_reporting(E_ALL);
 
 set_error_handler(
-    /**
-     * 将 PHP 警告与提示转换为异常
-     *
-     * @param int $severity 错误级别
-     * @param string $message 错误信息
-     * @param string $file 错误文件
-     * @param int $line 错误行号
-     * @return bool
-     */
     function (int $severity, string $message, string $file, int $line): bool {
         if (!(error_reporting() & $severity)) {
             return false;
         }
-
         throw new ErrorException($message, 0, $severity, $file, $line);
     }
 );
 
-/**
- * 断言条件成立
- *
- * @param bool $condition 条件结果
- * @param string $message 失败提示
- * @return void
- */
 function assertMenuUpdateTableCleanup(bool $condition, string $message): void
 {
     if (!$condition) {
@@ -46,17 +30,19 @@ function assertMenuUpdateTableCleanup(bool $condition, string $message): void
     }
 }
 
+$exitCode = 0;
+
 try {
-    // 1. 验证 Menu::updateTable 已移除
+    // 1. 验证 Menu::updateTable 已移除，且保留核心方法与拆出的 updateSort / menuList
     $ref = new ReflectionClass(Menu::class);
     assertMenuUpdateTableCleanup(
         !$ref->hasMethod('updateTable'),
         'Menu::updateTable 应已移除'
     );
-    foreach (['index', 'menuAdd', 'menuEdit', 'menuDelete'] as $method) {
+    foreach (['index', 'menuList', 'updateSort', 'menuAdd', 'menuEdit', 'menuDelete'] as $method) {
         assertMenuUpdateTableCleanup(
             $ref->hasMethod($method),
-            "Menu::{$method} 应保留"
+            "Menu::{$method} 应存在"
         );
     }
 
@@ -102,19 +88,37 @@ try {
     /** @var Menu $controller */
     $controller = $ref->newInstanceWithoutConstructor();
 
-    // 2. 验证正常更新排序
+    // 2. 验证旧入口 POST Menu::index?_action=updateSort 已退役（返回 405 且数据不变）
+    $reqLegacy = new Request();
+    $reqLegacy->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
+        '_action' => 'updateSort',
+        'id' => 1,
+        'listorder' => 99,
+    ]);
+    $app->instance('request', $reqLegacy);
+
+    $resLegacy = $controller->index();
+    assertMenuUpdateTableCleanup(
+        $resLegacy->getCode() === 405,
+        '旧写入口 Menu::index POST 应返回 HTTP 405'
+    );
+    assertMenuUpdateTableCleanup(
+        (int) Db::name('menu')->where('id', 1)->value('listorder') === 0,
+        '旧写入口被拒后排序值应保持 0'
+    );
+
+    // 3. 验证独立 POST Menu::updateSort 正常更新排序
     $reqSuccess = new Request();
     $reqSuccess->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
-        '_action' => 'updateSort',
         'id' => 1,
         'listorder' => 88,
     ]);
     $app->instance('request', $reqSuccess);
 
-    $resSuccess = $controller->index()->getData();
+    $resSuccess = $controller->updateSort()->getData();
     assertMenuUpdateTableCleanup(
         ($resSuccess['status'] ?? false) === true,
-        'Menu::index POST _action=updateSort 应返回成功'
+        'Menu::updateSort POST 应返回成功'
     );
     $updatedOrder = Db::name('menu')->where('id', 1)->value('listorder');
     assertMenuUpdateTableCleanup(
@@ -122,22 +126,28 @@ try {
         '菜单排序值应已更新为 88，实际为 ' . var_export($updatedOrder, true)
     );
 
-    // 3. 验证非法排序参数拦截
+    // 4. 验证非法排序参数拦截
     $reqInvalid = new Request();
     $reqInvalid->withServer(['REQUEST_METHOD' => 'POST'])->withPost([
-        '_action' => 'updateSort',
         'id' => 1,
         'listorder' => -1,
     ]);
     $app->instance('request', $reqInvalid);
 
-    $resInvalid = $controller->index()->getData();
+    $resInvalid = $controller->updateSort()->getData();
     assertMenuUpdateTableCleanup(
         ($resInvalid['status'] ?? true) === false && ($resInvalid['msg'] ?? '') === '参数异常',
         'listorder < 0 时应拦截并返回「参数异常」'
     );
+} catch (\Throwable $e) {
+    fwrite(STDERR, $e->getMessage() . "\n");
+    $exitCode = 1;
 } finally {
     restore_error_handler();
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
 }
 
 echo "admin_menu_update_table_cleanup_test passed\n";

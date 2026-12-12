@@ -99,6 +99,18 @@ return [
                 "status" => 1,
                 "child" => [
                     [
+                        "route" => "admin/Menu/menuList",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "菜单列表查询",
+                    ],
+                    [
+                        "route" => "admin/Menu/updateSort",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "菜单排序",
+                    ],
+                    [
                         "route" => "admin/Menu/menuAdd",
                         "type" => 1,
                         "status" => 0,

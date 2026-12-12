@@ -54,6 +54,44 @@ class MenuService extends BaseService
     }
 
     /**
+     * 更新菜单排序
+     *
+     * @param mixed $id        菜单 ID（1~65535）
+     * @param mixed $listorder 排序值（0~65535）
+     * @return array
+     */
+    static function updateSort($id, $listorder): array
+    {
+        $idStr = is_int($id) || is_string($id) ? trim((string) $id) : '';
+        $orderStr = is_int($listorder) || is_string($listorder) ? trim((string) $listorder) : '';
+        if ($idStr === '' || strlen($idStr) > 5 || !preg_match('/^[1-9]\d*$/', $idStr)) {
+            return self::createReturn(false, null, '参数异常');
+        }
+        if ($orderStr === '' || strlen($orderStr) > 5 || !preg_match('/^\d+$/', $orderStr)) {
+            return self::createReturn(false, null, '参数异常');
+        }
+
+        $menuId = (int) $idStr;
+        $sortValue = (int) $orderStr;
+        if ($menuId < 1 || $menuId > 65535 || $sortValue < 0 || $sortValue > 65535) {
+            return self::createReturn(false, null, '参数异常');
+        }
+
+        $menuModel = new MenuModel();
+        $exists = $menuModel->where('id', $menuId)->findOrEmpty();
+        if ($exists->isEmpty()) {
+            return self::createReturn(false, null, '菜单不存在');
+        }
+
+        $res = $menuModel->where('id', $menuId)->save(['listorder' => $sortValue]);
+        if ($res === false) {
+            return self::createReturn(false, null, '更新失败');
+        }
+
+        return self::createReturn(true, null, '更新成功');
+    }
+
+    /**
      * 删除菜单详情
      * @param $id
      * @return array
@@ -73,12 +111,21 @@ class MenuService extends BaseService
     }
 
     /**
-     * 添加或者编辑菜单
+     * 添加或者编辑菜单（排除 listorder 字段，排序统一走独立 updateSort 接口）
      * @param  array  $posts
      * @return array
      */
     static function addEditDetails($posts = []){
         $MenuModel = new MenuModel();
+
+        $allowedFields = ['id', 'parentid', 'name', 'app', 'controller', 'action', 'parameter', 'status', 'type', 'remark', 'icon'];
+        $filtered = [];
+        foreach ($allowedFields as $field) {
+            if (array_key_exists($field, $posts)) {
+                $filtered[$field] = $posts[$field];
+            }
+        }
+        $posts = $filtered;
 
         if (array_key_exists('icon', $posts) && is_string($posts['icon'])) {
             // 仅剥离首尾普通空格，保留控制字符交由验证器拦截
@@ -91,16 +138,16 @@ class MenuService extends BaseService
                 $posts['icon'] = '';
             }
             if (!empty($posts['id'])) {
+                $menuId = (int) $posts['id'];
+                unset($posts['id']);
                 //编辑菜单
-                if ($MenuModel->where('id', $posts['id'])->save($posts) !== false) {
+                if ($MenuModel->where('id', $menuId)->save($posts) !== false) {
                     return self::createReturn(true,'','操作成功');
                 } else {
                     return self::createReturn(false,'',$MenuModel->getError());
                 }
             } else {
-                if (array_key_exists('id', $posts) && empty($posts['id'])) {
-                    unset($posts['id']);
-                }
+                unset($posts['id']);
                 //添加菜单
                 if($MenuModel->create($posts)) {
                     return self::createReturn(true,'','操作成功');
