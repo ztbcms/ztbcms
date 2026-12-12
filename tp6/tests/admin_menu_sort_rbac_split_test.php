@@ -106,7 +106,8 @@ function dispatchMenuAction(
     array $get = [],
     array $post = [],
     bool $isAjax = true,
-    ?int $loginUserId = null
+    ?int $loginUserId = null,
+    array $extraServer = []
 ): Response {
     resetMenuSplitAuthState();
     resetTreeHelperCache();
@@ -115,12 +116,12 @@ function dispatchMenuAction(
     }
 
     $baseUrl = '/admin/Menu/' . $action;
-    $server = [
+    $server = array_merge([
         'REQUEST_METHOD' => strtoupper($method),
         'REMOTE_ADDR' => '127.0.0.1',
         'HTTP_HOST' => 'localhost',
         'REQUEST_URI' => $baseUrl,
-    ];
+    ], $extraServer);
     if ($isAjax) {
         $server['HTTP_X_REQUESTED_WITH'] = 'XMLHttpRequest';
     }
@@ -129,7 +130,6 @@ function dispatchMenuAction(
     $request->withServer($server)
         ->withGet($get)
         ->withPost($post);
-    $request->setMethod(strtoupper($method));
     $request->setController('Menu');
     $request->setAction($action);
     $request->setBaseUrl($baseUrl);
@@ -249,6 +249,7 @@ try {
         ['id' => 3, 'name' => '菜单排序授权角色', 'parentid' => 1, 'status' => 1],
         ['id' => 4, 'name' => '菜单通配授权角色', 'parentid' => 1, 'status' => 1],
         ['id' => 5, 'name' => '仅新增菜单角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 6, 'name' => '仅编辑菜单角色', 'parentid' => 1, 'status' => 1],
     ]);
     Db::name('user')->insertAll([
         ['id' => 1, 'username' => 'super', 'nickname' => '超管', 'role_id' => 1, 'status' => AdminUserModel::STATUS_ENABLE],
@@ -257,6 +258,7 @@ try {
         ['id' => 4, 'username' => 'wildcard', 'nickname' => '通配员', 'role_id' => 4, 'status' => AdminUserModel::STATUS_ENABLE],
         ['id' => 5, 'username' => 'disabled', 'nickname' => '禁用员', 'role_id' => 3, 'status' => AdminUserModel::STATUS_DISABLE],
         ['id' => 6, 'username' => 'adder', 'nickname' => '新增员', 'role_id' => 5, 'status' => AdminUserModel::STATUS_ENABLE],
+        ['id' => 7, 'username' => 'editor', 'nickname' => '编辑员', 'role_id' => 6, 'status' => AdminUserModel::STATUS_ENABLE],
     ]);
     Db::name('menu')->insertAll([
         ['id' => 10, 'name' => '设置', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Setting', 'action' => 'index', 'type' => 0, 'status' => 1, 'listorder' => 1],
@@ -272,6 +274,8 @@ try {
         ['role_id' => 4, 'app' => 'admin', 'controller' => 'Menu', 'action' => '%', 'status' => 1],
         // 角色 5：升级前仅拥有 admin/Menu/menuAdd
         ['role_id' => 5, 'app' => 'admin', 'controller' => 'Menu', 'action' => 'menuAdd', 'status' => 1],
+        // 角色 6：升级前仅拥有 admin/Menu/menuEdit
+        ['role_id' => 6, 'app' => 'admin', 'controller' => 'Menu', 'action' => 'menuEdit', 'status' => 1],
     ]);
 
     // ==================== 1. 验证新安装菜单定义包含 menuList 与 updateSort ====================
@@ -295,7 +299,11 @@ try {
     assertMenuSplitSame(1, $foundRoutes['admin/Menu/updateSort']['type'] ?? null, 'admin/Menu/updateSort 应需鉴权 type=1');
     assertMenuSplitSame(0, $foundRoutes['admin/Menu/updateSort']['status'] ?? null, 'admin/Menu/updateSort 应隐藏展示 status=0');
 
-    // ==================== 2. 验证升级迁移幂等执行与精确授权映射 ====================
+    // ==================== 2. 验证升级迁移幂等执行、精确授权映射与 RBAC 缓存自动失效 ====================
+    // 先预热角色 2 和角色 6 的 RBAC 缓存（升级前两者尚无 menuList 权限）
+    assertMenuSplitSame(403, dispatchMenuAction($app, 'GET', 'menuList', [], [], true, 2)->getData()['code'] ?? null, '升级前角色 2 访问 menuList 应为 403 并写入 RBAC 缓存');
+    assertMenuSplitSame(403, dispatchMenuAction($app, 'GET', 'menuList', [], [], true, 7)->getData()['code'] ?? null, '升级前角色 6 访问 menuList 应为 403 并写入 RBAC 缓存');
+
     $migration = new TestableSplitAdminMenuSortPermissions('test', 20261213000000);
     $migration->up();
     // 再次执行验证幂等（无重复节点或重复授权）
@@ -304,11 +312,15 @@ try {
     assertMenuSplitSame(1, Db::name('menu')->where('action', 'menuList')->count(), '迁移后 menuList 节点应唯一存在');
     assertMenuSplitSame(1, Db::name('menu')->where('action', 'updateSort')->count(), '迁移后 updateSort 节点应唯一存在');
 
-    // 角色 2、3、5 均自动补授 menuList，且均未自动授予 updateSort
-    foreach ([2, 3, 5] as $rid) {
+    // 角色 2、3、5、6 均自动补授 menuList，且均未自动授予 updateSort
+    foreach ([2, 3, 5, 6] as $rid) {
         assertMenuSplitSame(1, Db::name('access')->where(['role_id' => $rid, 'action' => 'menuList'])->count(), "角色 {$rid} 应自动补授 admin/Menu/menuList");
         assertMenuSplitSame(0, Db::name('access')->where(['role_id' => $rid, 'action' => 'updateSort'])->count(), "角色 {$rid} 绝不能自动授予写权限 admin/Menu/updateSort");
     }
+
+    // 不手动清缓存，直接验证迁移自身清理 RBAC 缓存后角色 2 与角色 6 立即生效
+    assertMenuSplitSame(true, dispatchMenuAction($app, 'GET', 'menuList', [], [], true, 2)->getData()['status'] ?? null, '迁移清缓存后角色 2 应立刻可访问 menuList');
+    assertMenuSplitSame(true, dispatchMenuAction($app, 'GET', 'menuList', [], [], true, 7)->getData()['status'] ?? null, '迁移清缓存后仅具 menuEdit 的角色 6 应立刻可访问 menuList');
 
     // 管理员显式为角色 3 授予 updateSort 写权限并清 RBAC 缓存
     Db::name('access')->insert([
@@ -338,11 +350,20 @@ try {
     $resAdderList = dispatchMenuAction($app, 'GET', 'menuList', [], [], true, 6);
     assertMenuSplitSame(true, $resAdderList->getData()['status'] ?? null, '仅具备 menuAdd 的存量角色升级后应可查询 menuList');
 
-    // ==================== 4. 具排序权限角色（用户 3）：POST 成功，GET 与旧入口均无法写入 ====================
+    // ==================== 4. 具排序权限角色（用户 3）：POST 成功，GET/方法覆盖与旧入口均无法写入 ====================
     $resWrongMethod = dispatchMenuAction($app, 'GET', 'updateSort', ['id' => 11, 'listorder' => 77], [], true, 3);
     assertMenuSplitSame(405, $resWrongMethod->getCode(), '错误方法 GET /admin/Menu/updateSort 应返回 HTTP 405');
     assertMenuSplitSame('POST', $resWrongMethod->getHeader('Allow'), 'GET /admin/Menu/updateSort 应返回 Allow: POST');
     assertMenuSplitSame(10, (int) Db::name('menu')->where('id', 11)->value('listorder'), 'GET 错误方法不得修改数据库排序值');
+
+    // 伪造方法覆盖：原始 GET + X-HTTP-Method-Override: POST 或 _method=POST 必须被拒绝
+    $resOverrideHeader = dispatchMenuAction($app, 'GET', 'updateSort', [], ['id' => 11, 'listorder' => 88], true, 3, ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST']);
+    assertMenuSplitSame(405, $resOverrideHeader->getCode(), 'GET + X-HTTP-Method-Override: POST 必须被严格拦截返回 405');
+    assertMenuSplitSame(10, (int) Db::name('menu')->where('id', 11)->value('listorder'), '方法覆盖被拒后排序值应保持 10');
+
+    $resOverrideParam = dispatchMenuAction($app, 'PUT', 'updateSort', [], ['_method' => 'POST', 'id' => 11, 'listorder' => 88], true, 3);
+    assertMenuSplitSame(405, $resOverrideParam->getCode(), 'PUT + _method=POST 必须被严格拦截返回 405');
+    assertMenuSplitSame(10, (int) Db::name('menu')->where('id', 11)->value('listorder'), 'PUT 方法覆盖被拒后排序值应保持 10');
 
     $resLegacySortAuth = dispatchMenuAction($app, 'POST', 'index', ['_action' => 'updateSort'], ['id' => 11, 'listorder' => 77], true, 3);
     assertMenuSplitSame(405, $resLegacySortAuth->getCode(), '有权限角色访问旧写入口 POST /admin/Menu/index?_action=updateSort 亦应被 405 拒绝');
@@ -352,10 +373,46 @@ try {
     assertMenuSplitSame(true, $resSortOk->getData()['status'] ?? null, '具排序权限角色 POST /admin/Menu/updateSort 应成功');
     assertMenuSplitSame(55, (int) Db::name('menu')->where('id', 11)->value('listorder'), '排序成功后数据库应更新为 55');
 
-    // 模拟 OperationLog::end 审计写入
+    // 模拟 OperationLog::end 审计写入并校验关键字段
     $opLog = new OperationLog();
     $opLog->end($resSortOk);
-    assertMenuSplitTrue(Db::name('operation_log')->count() >= 1, 'POST /admin/Menu/updateSort 应正常记录操作审计日志');
+    $lastLog = Db::name('operation_log')->order('id', 'DESC')->find();
+    assertMenuSplitTrue(!empty($lastLog), 'POST /admin/Menu/updateSort 应正常记录操作审计日志');
+    assertMenuSplitSame(3, (int) ($lastLog['uid'] ?? 0), '操作日志 uid 应记录为操作人 3');
+    assertMenuSplitSame('POST', $lastLog['method'] ?? '', '操作日志 method 应记录为 POST');
+    assertMenuSplitSame(1, (int) ($lastLog['status'] ?? 0), '操作日志 status 应记录为成功 1');
+    assertMenuSplitTrue(strpos((string) ($lastLog['url'] ?? ''), '/admin/Menu/updateSort') !== false, '操作日志 url 应包含 /admin/Menu/updateSort');
+
+    // ==================== 4.5 隔离验证：仅 menuAdd / 仅 menuEdit 角色不得通过新增/编辑篡改排序 ====================
+    $resAddTamper = dispatchMenuAction($app, 'POST', 'menuAdd', [], [
+        'id' => 11,
+        'parentid' => 10,
+        'name' => '企图篡改菜单11',
+        'app' => 'admin',
+        'controller' => 'Menu',
+        'action' => 'customAdded',
+        'status' => 1,
+        'type' => 1,
+        'listorder' => 999,
+    ], true, 6);
+    assertMenuSplitSame(true, $resAddTamper->getData()['status'] ?? null, 'menuAdd 应按新增分支执行');
+    assertMenuSplitSame(55, (int) Db::name('menu')->where('id', 11)->value('listorder'), 'menuAdd 传入已有 id 与 listorder 不得篡改菜单 11 的排序');
+    assertMenuSplitSame('菜单管理', Db::name('menu')->where('id', 11)->value('name'), 'menuAdd 传入已有 id 不得覆盖菜单 11 名称');
+
+    $resEditTamper = dispatchMenuAction($app, 'POST', 'menuEdit', [], [
+        'id' => 11,
+        'parentid' => 10,
+        'name' => '菜单管理（已编辑）',
+        'app' => 'admin',
+        'controller' => 'Menu',
+        'action' => 'index',
+        'status' => 1,
+        'type' => 1,
+        'listorder' => 888,
+    ], true, 7);
+    assertMenuSplitSame(true, $resEditTamper->getData()['status'] ?? null, '仅具 menuEdit 的角色编辑菜单基础信息应成功');
+    assertMenuSplitSame('菜单管理（已编辑）', Db::name('menu')->where('id', 11)->value('name'), 'menuEdit 应正常更新菜单名称');
+    assertMenuSplitSame(55, (int) Db::name('menu')->where('id', 11)->value('listorder'), 'menuEdit 即使提交 listorder 也绝不能覆写已有排序值');
 
     // ==================== 5. 通配角色（用户 4）、超管（用户 1）、匿名、禁用账号验证 ====================
     $resWildcard = dispatchMenuAction($app, 'POST', 'updateSort', [], ['id' => 11, 'listorder' => 66], true, 4);
@@ -374,12 +431,25 @@ try {
     assertMenuSplitSame(403, $resDisabled->getData()['code'] ?? null, '禁用账号应返回 403');
     assertMenuSplitSame(77, (int) Db::name('menu')->where('id', 11)->value('listorder'), '禁用账号不得修改数据');
 
-    // ==================== 6. Service 参数校验边界 ====================
+    // ==================== 6. Service 参数校验与上下界边界 ====================
+    assertMenuSplitSame(true, MenuService::updateSort(11, 0)['status'], '排序下界 0 应允许');
+    assertMenuSplitSame(0, (int) Db::name('menu')->where('id', 11)->value('listorder'), '排序应更新为下界 0');
+    assertMenuSplitSame(true, MenuService::updateSort(11, 65535)['status'], '排序上界 65535 应允许');
+    assertMenuSplitSame(65535, (int) Db::name('menu')->where('id', 11)->value('listorder'), '排序应更新为上界 65535');
+    assertMenuSplitSame(true, MenuService::updateSort(11, 77)['status'], '恢复排序为 77 应成功');
+
     assertMenuSplitSame(false, MenuService::updateSort('', 10)['status'], '空 ID 应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(65536, 10)['status'], '超过 smallint 上限 65535 的 ID 应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort('99999999999999999999999', 10)['status'], '超长数字串 ID 应拦截防止整数饱和');
+    assertMenuSplitSame(false, MenuService::updateSort([11], 10)['status'], '数组 ID 应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(true, 10)['status'], '布尔 ID 应拦截');
     assertMenuSplitSame(false, MenuService::updateSort(11, -1)['status'], '负数排序应拦截');
     assertMenuSplitSame(false, MenuService::updateSort(11, 'abc')['status'], '非数字排序应拦截');
-    assertMenuSplitSame(false, MenuService::updateSort(11, 70000)['status'], '超过 smallint 上限 65535 应拦截');
-    assertMenuSplitSame(false, MenuService::updateSort(99999, 10)['status'], '不存在菜单 ID 应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(11, 65536)['status'], '超过 smallint 上限 65535 排序应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(11, '99999999999999999999999')['status'], '超长数字串排序应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(11, [10])['status'], '数组排序应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(11, false)['status'], '布尔排序应拦截');
+    assertMenuSplitSame(false, MenuService::updateSort(65535, 10)['status'], '不存在但范围内的菜单 ID 应返回菜单不存在');
     assertMenuSplitSame(77, (int) Db::name('menu')->where('id', 11)->value('listorder'), '非法参数后原值应保持 77');
 
     // ==================== 7. 验证迁移回滚 down() 清理干净 ====================

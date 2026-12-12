@@ -124,7 +124,10 @@ class SplitAdminMenuSortPermissions extends Migrator
     {
         try {
             Cache::tag(RbacService::CacheTagName)->clear();
-        } catch (\Throwable $ignored) {
+        } catch (\Throwable $e) {
+            if (property_exists($this, 'output') && $this->output !== null) {
+                $this->output->writeln('<comment>RBAC 缓存清理失败（请手工执行 php think clear）：' . $e->getMessage() . '</comment>');
+            }
         }
     }
 }

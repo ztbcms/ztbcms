@@ -25,7 +25,7 @@ class Menu extends AdminController
      */
     public function index()
     {
-        if (!Request::isGet()) {
+        if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
         return view();
@@ -38,7 +38,7 @@ class Menu extends AdminController
      */
     public function menuList()
     {
-        if (!Request::isGet()) {
+        if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
         return json(MenuService::getMenuList());
@@ -51,7 +51,7 @@ class Menu extends AdminController
      */
     public function updateSort()
     {
-        if (!Request::isPost()) {
+        if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
         $id = Request::post('id');
@@ -66,9 +66,14 @@ class Menu extends AdminController
      */
     public function menuAdd()
     {
-        if (Request::isPost()) {
+        if (self::isStrictHttpMethod('POST')) {
             $data = input('post.');
+            // 禁止新增接口通过传入已有 id 进入更新分支，且禁止借新增篡改排序
+            unset($data['id'], $data['listorder']);
             return json(MenuService::addEditDetails($data));
+        }
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         return view('menuAddOrEdit');
     }
@@ -81,14 +86,23 @@ class Menu extends AdminController
     public function menuEdit()
     {
         $_action = input('_action');
-        if (Request::isGet() && $_action == 'getDetail') {
+        if (self::isStrictHttpMethod('GET') && $_action == 'getDetail') {
             $id = Request::param('id', '', 'trim');
             $res = MenuService::getDetails($id);
             return json($res);
         }
-        if (Request::isPost()) {
+        if (self::isStrictHttpMethod('POST')) {
             $data = input('post.');
+            $idStr = isset($data['id']) && (is_int($data['id']) || is_string($data['id'])) ? trim((string) $data['id']) : '';
+            if ($idStr === '' || strlen($idStr) > 5 || !preg_match('/^[1-9]\d*$/', $idStr) || (int) $idStr > 65535) {
+                return json(self::createReturn(false, null, '参数异常'));
+            }
+            // 编辑接口不允许覆盖排序值，排序统一经由独立 updateSort 权限节点
+            unset($data['listorder']);
             return json(MenuService::addEditDetails($data));
+        }
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         return view('menuAddOrEdit');
     }
@@ -100,7 +114,7 @@ class Menu extends AdminController
      */
     public function menuDelete()
     {
-        if (!Request::isPost()) {
+        if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
         $id = Request::post('id', '', 'trim');
