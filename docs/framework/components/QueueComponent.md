@@ -17,7 +17,7 @@
 
 ## 概述
 
-ZTBCMS 基于 ThinkPHP 6.0 的 `think-queue` 组件实现队列功能，任务类统一继承 `app\common\libs\queue\BaseQueueJob`。
+ZTBCMS 基于 ThinkPHP 6 的 `think-queue` 组件实现队列功能，任务类统一继承 `app\common\libs\queue\BaseQueueJob`。
 
 ### 支持的驱动
 
@@ -107,10 +107,10 @@ class YourJob extends BaseQueueJob
     // 队列名称（建议使用常量定义）
     public const QUEUE_NAME = 'YourQueueName';
 
-    // 最大重试次数
-    private const MAX_ATTEMPTS = 3;
+    // 默认最大尝试次数（含首次执行；MonitorDatabase 会自动注入 payload['maxTries']）
+    public const MAX_TRIES = 3;
 
-    // 重试延迟时间（秒）
+    // 异常延迟重试秒数
     private const RETRY_DELAY = 5;
 
     /**
@@ -126,26 +126,18 @@ class YourJob extends BaseQueueJob
             $job->delete();
         } catch (\Throwable $e) {
             Log::error('任务执行异常: ' . $e->getMessage());
-            $this->retry($job);
+
+            // 未达尝试上限时按需延迟释放，并重新抛出异常以触发队列监控与最终失败处理
+            $maxTries = $job->maxTries();
+            if ($maxTries !== null && intval($maxTries) > 0 && $job->attempts() < intval($maxTries)) {
+                $job->release(self::RETRY_DELAY);
+            }
+            throw $e;
         }
     }
 
     /**
-     * 重试逻辑
-     */
-    private function retry(Job $job)
-    {
-        if ($job->attempts() >= self::MAX_ATTEMPTS) {
-            $job->delete();
-            return;
-        }
-
-        // 延迟重试
-        $job->release(self::RETRY_DELAY);
-    }
-
-    /**
-     * 任务最终失败回调
+     * 任务最终失败回调（达到最大尝试次数并抛出异常后由框架触发）
      */
     public function failed($data)
     {
@@ -234,7 +226,7 @@ abstract class BaseQueueJob
 | 任务类 | [tp6/app/downloader/job/ImplementDownloaderTaskJob.php](../../../tp6/app/downloader/job/ImplementDownloaderTaskJob.php) |
 | 队列名 | `downloader` |
 | 触发入口 | `tp6/app/downloader/service/DownloaderService.php` |
-| 重试策略 | 默认最大重试 `3` 次（`MAX_TRIES = 3`）；成功调用 `$job->delete()`，异常时在未达上限前延迟 `5` 秒（`RETRY_DELAY = 5`）重新入队并抛出异常，超过上限后由 `failed()` 回调将任务标记为失败 |
+| 重试策略 | 默认 `database` 驱动下最多尝试 `3` 次（`MAX_TRIES = 3`，含首次执行），异常时最多延迟重试 `2` 次、每次间隔 `5` 秒（`RETRY_DELAY = 5`）；第 3 次仍抛出异常时由框架记录失败任务并触发 `failed()` 回调 |
 
 启动命令（在 `tp6/` 目录下执行）：
 

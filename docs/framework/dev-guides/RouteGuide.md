@@ -26,7 +26,7 @@ ZTBCMS 采用 ThinkPHP 6 多应用结构，本仓库已跟踪的应用位于 `tp
 | `POST /api/upload/file` | `api` | `tp6/app/api/route/*.php` | 首段 `api` 对应 `tp6/app/api/`，命中 `app.php` 中的 `Route::post('upload/file', 'Upload/upload')` |
 | `GET /admin/login/index` | `admin` | `tp6/app/admin/route/*.php`（若存在） | 首段 `admin` 对应 `tp6/app/admin/`，无显式路由时按默认路由解析到 `app\admin\controller\Login::index()` |
 | `GET /hello` | `home`（回退） | `tp6/app/home/route/*.php` | `tp6/app/hello/` 不存在且 `app_express = true`，自动回退至默认应用 `home` |
-| `GET /demo/...` | 被拦截（404） | 不加载 | 未开启 `DEMO_ENABLED=true` 时，`demo` 位于 `deny_app_list` 中 |
+| `GET /demo/...` | 被拦截（404） | 不加载 | 仅在 `APP_DEBUG=true` 且 `DEMO_ENABLED=true` 时允许访问，其他情况下 `demo` 位于 `deny_app_list` 中 |
 
 ### 默认应用回退实例（`/hello`）
 
@@ -103,5 +103,5 @@ Route::get('health', function () {
 
 1. **确认命中的应用**：检查 URL 首段是否对应 `tp6/app/` 下的某个目录（含已安装扩展模块）；若是，请求会进入该应用并忽略 `home` 与根目录路由；同时确认该应用不在 `deny_app_list` 中。
 2. **确认路由文件位置**：自定义路由是否放在命中应用的 `tp6/app/{应用名}/route/*.php` 顶层（非更深子目录）。
-3. **检查路由匹配与 HTTP 方法**：在 `tp6/` 目录执行 `php think route:list`（或检查请求方法 `GET`/`POST`、参数正则 `pattern` 与 `completeMatch()`）。
+3. **检查路由匹配与 HTTP 方法**：直接核对命中应用的 `route/*.php` 文件中的 HTTP 方法（`GET`/`POST`）、路由路径、参数正则 `pattern` 与 `completeMatch()`，并通过实际 HTTP 请求验证匹配结果（注意：当前版本的 `php think route:list` 默认仅扫描根目录 `tp6/route/`，不能直接用于列出多应用级路由）。
 4. **排查控制器解析失败**：确认控制器命名空间、文件名大小写、路由目标（无需重复写应用名前缀）及方法名存在；若仅想响应自定义路由，检查是否因 `url_route_must => false` 回退到了默认控制器分发。
