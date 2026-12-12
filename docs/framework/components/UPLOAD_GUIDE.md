@@ -1,6 +1,6 @@
 # ZTBCMS 上传组件使用教程
 
-本文档基于当前代码实现（`tp6/app/common/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/common/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
+本文档基于当前代码实现（`tp6/app/api/controller/Upload.php`、`tp6/app/api/route/app.php`、`tp6/app/common/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/common/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
 
 ## 1. 能力概览
 
@@ -221,11 +221,11 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 以前端/小程序为例，推荐流程：
 
-1. 调用 `getDirectUploadCredential` 获取凭证。
+1. 调用 `GET /api/upload/credential` 获取直传凭证。
 2. 根据 `driver` 分支上传：
-   - `Local`：调用 `uploadLocalDirect` 上传文件。
+   - `Local`：调用 `POST /api/upload/local-direct` 上传文件。
    - `Aliyun`/`Qiniu`：直接上传到云端。
-3. 上传成功后调用 `saveDirectUploadRecord` 写入附件表。
+3. 上传成功后调用 `POST /api/upload/record` 写入附件表。
 4. 使用返回的 `aid/fileurl/filethumb` 进行业务绑定。
 
 ## 7. 返回结构与错误处理
@@ -246,7 +246,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 - JWT 缺失或过期（401）。
 - 文件过大或后缀不合法。
 - 驱动不支持直传（例如阿里云未配置 `STS RoleArn`）。
-- 直传完成但未调用 `saveDirectUploadRecord`，导致附件库无记录。
+- 直传完成但未调用 `POST /api/upload/record`，导致附件库无记录。
 
 
 ## 旧客户端迁移

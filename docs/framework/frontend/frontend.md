@@ -144,50 +144,30 @@ submitForm: function () {
 
 ## 4.6 上传场景
 
-### 常见场景
-
-项目里已有上传面板、图库分组、上传设置、前台上传接口，不要重复造轮子。
-
-常见上传类型：
-
-- 单图上传
-- 多图上传
-- 附件上传
-- 富文本图片上传
-
-### 组件写法
-
-最小上传示例：
-
-```html
-<el-upload
-    :action="uploadConfig.uploadUrl"
-    :accept="uploadConfig.accept"
-    :on-success="handleUploadSuccess"
-    :on-error="handleUploadError"
-    :show-file-list="false">
-    <el-button type="primary" size="small">点击上传</el-button>
-</el-upload>
-```
-
-成功处理建议：
+后台页面优先复用内置的统一上传面板（支持图片、视频、文件及图库分组），通过 `layer.open` 打开面板并监听对应的 `window` 回调事件回填表单：
 
 ```js
-handleUploadSuccess: function (res) {
-    if (res.status) {
-        this.$message.success('上传成功');
-    } else {
-        this.$message.error(res.msg || '上传失败');
+// 1. 监听上传面板回调（图片为 ZTBCMS_UPLOAD_IMAGE，视频/文件分别为 ZTBCMS_UPLOAD_VIDEO / ZTBCMS_UPLOAD_FILE）
+window.addEventListener('ZTBCMS_UPLOAD_IMAGE', function (event) {
+    var files = (event.detail && event.detail.files) || [];
+    if (files.length > 0) {
+        that.formData.cover = files[0].fileurl;
     }
-}
+});
+
+// 2. 打开统一上传面板
+layer.open({
+    type: 2,
+    title: '选择图片',
+    content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+    area: ['720px', '550px']
+});
 ```
 
-### 上传注意事项
+页面层接入注意事项：
 
-- 上传前先确认允许的类型、大小、数量
-- 页面真正要展示的是访问地址，不是内部保存路径
-- 上传完成后要把结果写回表单或列表，不要只提示成功
-- 多图场景要处理好新增、删除、排序、回显
+- 仅需在表单内直接上传时，可使用 Element UI 的 `el-upload`；上传至同源后台接口时需传入 `:headers="csrfHeaders"`（参见 [后端开发手册 — 后台 CSRF 校验](../dev-guides/backend.md#后台-csrf-校验)），并在 `on-success` 回调中把返回的访问地址（`fileurl`）回填到表单或列表。
+- 上传面板可选参数、API 接口协议、返回字段、直传流程及旧客户端迁移映射，请统一查阅 [上传组件使用教程](../components/UPLOAD_GUIDE.md)。
 
 ## 4.7 权限按钮
 
@@ -211,22 +191,13 @@ handleUploadSuccess: function (res) {
 - 行内操作按钮也要单独判断
 - 删除、导出、审核这类高风险操作不要漏权限控制
 
-## 4.8 页签与页面跳转
+## 4.8 页签与页面切换
 
-### 推荐用法
+后台页签分为两类：**框架级多页面页签（iframe）**与**页面内分类页签（`el-tabs`）**。
 
-本项目后台打开新页签，优先使用：
+### 1. 打开与刷新后台新页签
 
-```js
-Ztbcms.openNewIframeByUrl('标题', url);
-```
-
-说明：
-
-- 在后台框架内会打开新页签
-- 脱离后台框架时会直接跳转当前页面
-
-### 打开新页签示例
+在后台主框架内打开新页签，统一调用 `Ztbcms.openNewIframeByUrl('标题', url)`（引入 `vue-common.js` 后也可直接调用 `this.openNewIframeByUrl('标题', url)`）；当页面脱离后台框架独立访问时，该方法会自动降级为当前窗口跳转：
 
 ```js
 openTaskLog: function () {
@@ -234,55 +205,28 @@ openTaskLog: function () {
 }
 ```
 
-### 刷新指定页面
+刷新页面与回刷父页推荐做法：
 
-需要刷新指定页签时，可继续使用现有事件方式：
+- **刷新当前页签**：用户可在顶部页签栏右键点击「刷新」（调用主框架 `refreshTag` 重载对应 iframe），或在子页面内调用 `window.location.reload()` / 重新调用 `this.getList()`。
+- **弹窗操作后回刷父页列表**：使用 `layer.open` 的 `end` 回调触发父页面的 `that.getList()`，避免手写过时的自定义刷新事件。
+- 不再使用已废弃的 `Ztbcms.openNewIframeByRouter` 或手派底层 `adminOpenNewFrame` 事件。
 
-```js
-var event = new CustomEvent('adminRefreshFrame', {
-    detail: {
-        refreshView: {
-            name: '路由的name',
-            meta: {
-                url: '/index.php?g=Admin&m=Adminmanage&a=chanpass&menuid=6'
-            }
-        }
-    }
-});
-window.parent.dispatchEvent(event);
-```
+### 2. 页内分类页签（`el-tabs`）
 
-### 使用建议
-
-- 新增、编辑、日志、详情等独立页面，优先开新页签
-- 简单录入、短表单优先弹窗
-- 不再推荐继续新增底层事件式打开方式，能用 `Ztbcms.openNewIframeByUrl` 就直接用
-
-## 4.9 页签场景
-
-页面需要按分类、状态、资源类型切换内容时，可使用 `el-tabs`。
-
-最小示例：
+同一页面需要按分类、状态或资源类型切换视图时，使用 `el-tabs`：
 
 ```html
-<el-tabs value="1">
+<el-tabs v-model="activeTab" @tab-click="handleTabChange">
     <el-tab-pane :label="'Redis 链接（' + total + '）'" name="1"></el-tab-pane>
 </el-tabs>
 ```
 
-适用场景：
-
-- 附件管理中区分图片、视频、文件
-- 概览页切不同资源类型
-- 详情页切基础信息、日志、配置
-
 使用建议：
 
-- 页签名称要让人一眼知道内容差异
-- 切换页签时统一重新加载当前页签数据
-- 不要把互不相关的功能硬塞进同一组页签
+- 新增、编辑、日志、详情等独立页面优先开新页签，短表单与轻量操作优先弹窗；
+- 页内切换 `el-tabs` 时重新拉取当前页签数据，避免把互不相关的功能硬塞进同一组页签。
 
-## 4.10 常见页面组合
+## 4.9 常见页面组合
 
 ### 列表 + 弹窗编辑
 
@@ -302,7 +246,7 @@ window.parent.dispatchEvent(event);
 - 内容长、结构复杂，用新页签
 - 同一个对象下多块内容切换，用页签
 
-## 4.11 图标配置
+## 4.10 图标配置
 
 图标配置仍沿用现有做法：
 
@@ -312,10 +256,10 @@ window.parent.dispatchEvent(event);
 
 补充说明：
 
-- ztbcms 默认后台图标已内置，可查看 `/statics/css/iconfont/demo_index.html`
+- ztbcms 默认后台图标已内置，可查看 `/statics/admin/ztbcms/iconfont/demo_index.html`
 - 替换 icon 后，请同步检查 `/admin/Iconfont/index` 页面内容
 
-## 4.12 开发检查清单
+## 4.11 开发检查清单
 
 页面完成前，至少逐项检查：
 
