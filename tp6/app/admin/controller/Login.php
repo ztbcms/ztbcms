@@ -63,10 +63,10 @@ class Login extends AdminController
      *
      * @return \think\response\Json
      */
-    function doLogin()
+    public function doLogin()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         //获取受信任的客户端真实 IP（未配置受信代理时忽略 X-Forwarded-For 等伪造头）
         $ip = ClientIpHelper::getClientIp();
@@ -155,10 +155,10 @@ class Login extends AdminController
     /**
      * 注销登录
      */
-    function doLogout()
+    public function doLogout()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         AdminUserService::getInstance()->logout();
         return self::makeJsonReturn(true, [

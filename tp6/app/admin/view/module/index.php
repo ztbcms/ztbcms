@@ -48,13 +48,17 @@
 
             <el-table-column label="操作" align="center" width="230" class-name="small-padding fixed-width">
                 <template slot-scope="scope">
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Module', 'install')) { ?>
                     <template v-if="scope.row.install_time === ''">
                         <el-button type="text" size="mini" @click="toInstall(scope.row)">安装</el-button>
                     </template>
                     <template v-else>
                         <el-button type="text" size="mini" style="color: #F56C6C"  @click="toInstall(scope.row)">卸载</el-button>
                     </template>
+                    <?php } ?>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Logs', 'userOperateLog')) { ?>
                     <el-button type="text" size="mini" @click="toOperateLog(scope.row)">操作日志</el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>

@@ -25,10 +25,13 @@ class Module extends AdminController
     /**
      * 模块列表
      */
-    function index()
+    public function index()
     {
-        $action = input('_action');
-        if ($this->request->isGet() && $action == 'getModuleList') {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $action = Request::get('_action', '', 'trim');
+        if ($action === 'getModuleList') {
             return $this->_getModuleList();
         }
         return view('index');
@@ -64,11 +67,15 @@ class Module extends AdminController
     /**
      * 模块安装页面
      */
-    function install()
+    public function install()
     {
-        $module = input('module', '');
-        $action = input('_action', '');
-        if (Request::isGet() && $action == 'getDetail') {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $rawModule = Request::get('module', '');
+        $module = is_scalar($rawModule) ? trim((string) $rawModule) : '';
+        $action = Request::get('_action', '', 'trim');
+        if ($action === 'getDetail') {
             if (empty($module)) {
                 return self::makeJsonReturn(false, null, '请指定模块');
             }
@@ -80,13 +87,18 @@ class Module extends AdminController
         return view('install');
     }
 
-    // 安装
-    function doInstallModule()
+    /**
+     * 安装模块
+     *
+     * @return \think\response\Json
+     */
+    public function doInstallModule()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $moduleName = Request::post('module', '', 'strtolower');
+        $rawModule = Request::post('module', '');
+        $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
         if (empty($moduleName)) {
             return self::makeJsonReturn(false, null, '参数异常');
         }
@@ -100,13 +112,18 @@ class Module extends AdminController
         return json($res);
     }
 
-    // 卸载
-    function doUninstallModule()
+    /**
+     * 卸载模块
+     *
+     * @return \think\response\Json
+     */
+    public function doUninstallModule()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $moduleName = Request::post('module', '', 'strtolower');
+        $rawModule = Request::post('module', '');
+        $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
         if (empty($moduleName)) {
             return self::makeJsonReturn(false, null, '参数异常');
         }

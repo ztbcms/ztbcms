@@ -113,13 +113,13 @@ Session::set(AdminUserService::KEY_USER_INFO, ['id' => 1, 'role_id' => 1]);
 /** @var AdminManager $controller */
 $controller = (new ReflectionClass(AdminManager::class))->newInstanceWithoutConstructor();
 
-// 1. 查询存在的管理员详情
+// 1. 查询存在的管理员详情（已独立为 AdminManager::managerDetail）
 $existingReq = new Request();
 $existingReq->withServer(['REQUEST_METHOD' => 'GET'])
-    ->withGet(['_action' => 'getDetail', 'id' => 1]);
+    ->withGet(['id' => 1]);
 $app->instance('request', $existingReq);
 
-$existingResp = $controller->managerEdit()->getData();
+$existingResp = $controller->managerDetail()->getData();
 assertAdminManagerGetDetail(($existingResp['status'] ?? false) === true, '查询存在管理员应返回成功');
 $detail = is_object($existingResp['data']) ? $existingResp['data']->toArray() : $existingResp['data'];
 assertAdminManagerGetDetail((int) ($detail['id'] ?? 0) === 1, '返回的管理员 ID 不匹配');
@@ -131,10 +131,10 @@ foreach (['password', 'verify', 'create_time', 'update_time'] as $hiddenField) {
 // 2. 查询不存在的管理员详情
 $missingReq = new Request();
 $missingReq->withServer(['REQUEST_METHOD' => 'GET'])
-    ->withGet(['_action' => 'getDetail', 'id' => 9999]);
+    ->withGet(['id' => 9999]);
 $app->instance('request', $missingReq);
 
-$missingResp = $controller->managerEdit()->getData();
+$missingResp = $controller->managerDetail()->getData();
 assertAdminManagerGetDetail(($missingResp['status'] ?? true) === false, '管理员不存在时 status 应为 false');
 assertAdminManagerGetDetail(array_key_exists('data', $missingResp) && $missingResp['data'] === null, '管理员不存在时 data 应为 null');
 assertAdminManagerGetDetail(($missingResp['msg'] ?? '') === '该管理员不存在', '管理员不存在时提示信息不匹配');

@@ -46,9 +46,18 @@
                                 <el-radio label="0">关闭</el-radio>
                             </el-radio-group>
                         </el-form-item>
+                        <?php
+                        $isEditMode = !empty($id);
+                        $adminUserService = \app\admin\service\AdminUserService::getInstance();
+                        $canSubmitManager = $isEditMode
+                            ? ($adminUserService->hasPermission('admin', 'AdminManager', 'managerDetail') && $adminUserService->hasPermission('admin', 'AdminManager', 'updateManager'))
+                            : $adminUserService->hasPermission('admin', 'AdminManager', 'createManager');
+                        ?>
+                        <?php if ($canSubmitManager) { ?>
                         <el-form-item>
-                            <el-button type="primary" @click="onSubmit">保存</el-button>
+                            <el-button type="primary" :disabled="!detailLoaded" @click="onSubmit">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
                 </div>
             </el-col>
@@ -80,6 +89,8 @@
                     status: '1',
                 },
                 loading: false,
+                detailLoaded: {:empty($id) ? 'true' : 'false'},
+                detailLoadError: '',
                 role_list:[]
             },
             watch: {},
@@ -93,9 +104,13 @@
             methods: {
                 onSubmit: function() {
                     var that = this;
-                    var url = "{:api_url('/admin/AdminManager/managerAdd')}"
+                    if (this.form.id && !this.detailLoaded) {
+                        that.$message.error(that.detailLoadError || '管理员详情未加载完成，禁止保存');
+                        return;
+                    }
+                    var url = "{:api_url('/admin/AdminManager/createManager')}"
                     if(this.form.id){
-                        url = "{:api_url('/admin/AdminManager/managerEdit')}"
+                        url = "{:api_url('/admin/AdminManager/updateManager')}"
                     }
                     this.httpPost(url, that.form, function (res){
                         if(res.status){
@@ -119,14 +134,44 @@
                 },
                 //获取管理员信息
                 getManagerById:function (id) {
-                    var that = this
-                    this.loading = true
-                    this.httpGet("{:api_url('/admin/AdminManager/managerEdit')}", {'_action': 'getDetail', id: id}, function(res){
-                        if(res.status){
-                            that.form = res.data
+                    var that = this;
+                    that.loading = true;
+                    that.detailLoaded = false;
+                    that.detailLoadError = '';
+                    $.ajax({
+                        url: "{:api_url('/admin/AdminManager/managerDetail')}",
+                        type: "get",
+                        dataType: "json",
+                        data: {id: id},
+                        success: function (res) {
+                            if (res && res.status && res.data) {
+                                that.form = $.extend({
+                                    id: id,
+                                    username: '',
+                                    password: '',
+                                    pwdconfirm: '',
+                                    email: '',
+                                    nickname: '',
+                                    remark: '',
+                                    role_id: '',
+                                    status: '1'
+                                }, res.data);
+                                that.form.status = that.form.status + '';
+                                that.detailLoaded = true;
+                            } else {
+                                that.detailLoaded = false;
+                                that.detailLoadError = (res && res.msg) ? res.msg : '管理员详情加载失败，禁止保存';
+                                that.$message.error(that.detailLoadError);
+                            }
+                            that.loading = false;
+                        },
+                        error: function () {
+                            that.detailLoaded = false;
+                            that.detailLoadError = '管理员详情加载失败，请刷新后重试';
+                            that.$message.error(that.detailLoadError);
+                            that.loading = false;
                         }
-                        that.loading = false
-                    })
+                    });
                 }
             },
             mounted: function () {

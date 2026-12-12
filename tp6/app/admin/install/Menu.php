@@ -9,7 +9,14 @@ return [
         "type" => 1, // 是否需要权限验证 0否 1是
         "status" => 0,// 是否在左侧栏中展示 0否 1是
         "remark" => "",
-        "child" => []
+        "child" => [
+            [
+                "route" => "admin/Cache/clear",
+                "type" => 1,
+                "status" => 0,
+                "name" => "执行清除缓存",
+            ],
+        ]
     ],
     // 概览
     [
@@ -157,10 +164,28 @@ return [
                         "name" => "添加管理员",
                     ],
                     [
+                        "route" => "admin/AdminManager/createManager",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交添加管理员",
+                    ],
+                    [
                         "route" => "admin/AdminManager/managerEdit",
                         "type" => 1,
                         "status" => 0,
                         "name" => "编辑管理员",
+                    ],
+                    [
+                        "route" => "admin/AdminManager/managerDetail",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "管理员详情查询",
+                    ],
+                    [
+                        "route" => "admin/AdminManager/updateManager",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "提交编辑管理员",
                     ],
                     [
                         "route" => "admin/AdminManager/managerDelete",
@@ -353,7 +378,26 @@ return [
                 "status" => 1,
                 "name" => "本地模块",
                 "remark" => "",
-                "child" => []
+                "child" => [
+                    [
+                        "route" => "admin/Module/install",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "模块安装详情页",
+                    ],
+                    [
+                        "route" => "admin/Module/doInstallModule",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "安装模块",
+                    ],
+                    [
+                        "route" => "admin/Module/doUninstallModule",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "卸载模块",
+                    ],
+                ]
             ]
         ]
     ],

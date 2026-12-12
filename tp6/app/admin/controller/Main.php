@@ -27,6 +27,9 @@ class Main extends AdminController
      */
     public function index()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         $_action = input('_action');
         if($_action == 'getMainInfo') {
             //服务器信息
