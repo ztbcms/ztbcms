@@ -165,7 +165,7 @@ try {
         varname VARCHAR(64) NOT NULL DEFAULT "",
         info VARCHAR(128) NOT NULL DEFAULT "",
         groupid INTEGER NOT NULL DEFAULT 1,
-        value TEXT NOT NULL DEFAULT ""
+        value TEXT NULL
     )');
     Db::execute('CREATE TABLE config_field (
         fid INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,11 +259,13 @@ try {
         ['id' => 5, 'username' => 'disabled', 'nickname' => '禁用', 'role_id' => 3, 'status' => AdminUserModel::STATUS_DISABLE],
     ]);
     Db::name('menu')->insertAll([
-        ['id' => 20, 'name' => '设置', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Config', 'action' => 'index', 'type' => 0, 'status' => 1],
-        ['id' => 21, 'name' => '站点设置', 'parentid' => 20, 'app' => 'admin', 'controller' => 'Config', 'action' => 'index', 'type' => 1, 'status' => 1],
-        ['id' => 22, 'name' => '拓展配置', 'parentid' => 20, 'app' => 'admin', 'controller' => 'Config', 'action' => 'extend', 'type' => 1, 'status' => 1],
-        ['id' => 30, 'name' => '日志管理', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Logs', 'action' => 'loginLogList', 'type' => 0, 'status' => 1],
-        ['id' => 31, 'name' => '后台操作日志', 'parentid' => 30, 'app' => 'admin', 'controller' => 'Logs', 'action' => 'adminOperationLogList', 'type' => 1, 'status' => 1],
+        ['id' => 20, 'name' => '设置', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Config', 'action' => 'index', 'type' => 0, 'status' => 1, 'remark' => ''],
+        ['id' => 21, 'name' => '站点设置', 'parentid' => 20, 'app' => 'admin', 'controller' => 'Config', 'action' => 'index', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 22, 'name' => '拓展配置', 'parentid' => 20, 'app' => 'admin', 'controller' => 'Config', 'action' => 'extend', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 30, 'name' => '日志管理', 'parentid' => 0, 'app' => 'admin', 'controller' => 'Logs', 'action' => 'loginLogList', 'type' => 0, 'status' => 1, 'remark' => ''],
+        ['id' => 31, 'name' => '后台操作日志', 'parentid' => 30, 'app' => 'admin', 'controller' => 'Logs', 'action' => 'adminOperationLogList', 'type' => 1, 'status' => 1, 'remark' => ''],
+        // 模拟存量站点升级前已手工注册过的 setOperationLog 菜单节点
+        ['id' => 32, 'name' => '自定义操作日志设置页', 'parentid' => 30, 'app' => 'admin', 'controller' => 'Logs', 'action' => 'setOperationLog', 'type' => 1, 'status' => 0, 'remark' => 'legacy_custom'],
     ]);
     Db::name('access')->insertAll([
         // 角色 2：只读
@@ -343,11 +345,15 @@ try {
     assertCfgLogsSame('1', Db::name('config')->where('varname', 'admin_operation_switch')->value('value'), '只读拒绝后 admin_operation_switch 应保持原值');
 
     // ==================== 3. 写权限角色（用户 3）：严格 POST 成功、非 POST/覆盖方法 405、白名单保护 ====================
-    // 错误 HTTP 方法与方法覆盖均被 405 拦截
+    // 错误 HTTP 方法与双向方法覆盖均被 405 拦截
     assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'GET', 'save', ['sitename' => 'BAD'], [], 3)->getCode(), 'GET Config/save 应返回 405');
     assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'GET', 'save', [], ['sitename' => 'BAD'], 3, ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'POST'])->getCode(), 'GET+Override Config/save 应返回 405');
-    assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'PUT', 'saveExtend', [], ['_method' => 'POST', 'ext_custom_flag' => 'BAD'], 3)->getCode(), 'PUT+_method Config/saveExtend 应返回 405');
+    assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'save', [], ['_method' => 'PUT', 'sitename' => 'BAD'], 3)->getCode(), 'POST+_method=PUT Config/save 应返回 405');
+    assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'save', [], ['sitename' => 'BAD'], 3, ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'DELETE'])->getCode(), 'POST+Override=DELETE Config/save 应返回 405');
+    assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'PUT', 'saveExtend', [], ['_method' => 'POST', 'ext_custom_flag' => 'BAD'], 3)->getCode(), 'PUT+_method=POST Config/saveExtend 应返回 405');
+    assertCfgLogsSame(405, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], ['_method' => 'GET', 'ext_custom_flag' => 'BAD'], 3)->getCode(), 'POST+_method=GET Config/saveExtend 应返回 405');
     assertCfgLogsSame(405, dispatchCfgLogsAction($app, LogsController::class, 'Logs', 'GET', 'updateOperationConfig', ['admin_operation_switch' => '0'], [], 3)->getCode(), 'GET Logs/updateOperationConfig 应返回 405');
+    assertCfgLogsSame(405, dispatchCfgLogsAction($app, LogsController::class, 'Logs', 'POST', 'updateOperationConfig', [], ['_method' => 'PUT', 'admin_operation_switch' => '0'], 3)->getCode(), 'POST+_method=PUT Logs/updateOperationConfig 应返回 405');
 
     // 正常 POST Config/save（并验证非白名单字段 protected_secret 不被篡改）
     $resSaveBase = dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'save', [], [
@@ -370,7 +376,7 @@ try {
     assertCfgLogsSame(3, (int) ($lastLog['uid'] ?? 0), '操作日志应记录操作人 3');
     assertCfgLogsTrue(strpos((string) ($lastLog['url'] ?? ''), '/admin/Config/save') !== false, '操作日志 url 应包含 /admin/Config/save');
 
-    // 正常 POST Config/saveExtend（仅允许已注册的扩展字段）
+    // 正常 POST Config/saveExtend（仅允许已注册的扩展字段，且显式 null 保持旧 isset 语义不清空）
     $resSaveExt = dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], [
         'ext_custom_flag' => 'new_ext_val',
         'protected_secret' => 'TAMPERED',
@@ -378,6 +384,28 @@ try {
     assertCfgLogsSame(true, $resSaveExt->getData()['status'] ?? null, 'POST Config/saveExtend 应成功');
     assertCfgLogsSame('new_ext_val', Db::name('config')->where('varname', 'ext_custom_flag')->value('value'), 'ext_custom_flag 应更新');
     assertCfgLogsSame('keep_me', Db::name('config')->where('varname', 'protected_secret')->value('value'), 'Config/saveExtend 白名单应阻止篡改未注册配置');
+
+    (new OperationLog())->end($resSaveExt);
+    $extLog = Db::name('operation_log')->order('id', 'DESC')->find();
+    assertCfgLogsTrue(strpos((string) ($extLog['url'] ?? ''), '/admin/Config/saveExtend') !== false, '操作日志应记录 /admin/Config/saveExtend');
+
+    // 验证 saveExtend 显式 null 跳过不清空、空字符串与 '0' 正常更新
+    $resSaveExtNull = dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], [
+        'ext_custom_flag' => null,
+    ], 3);
+    assertCfgLogsSame('new_ext_val', Db::name('config')->where('varname', 'ext_custom_flag')->value('value'), '显式提交 null 不得清空已有扩展配置值');
+
+    $resSaveExtZero = dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], [
+        'ext_custom_flag' => '0',
+    ], 3);
+    assertCfgLogsSame(true, $resSaveExtZero->getData()['status'] ?? null, '提交字符串 0 应成功');
+    assertCfgLogsSame('0', Db::name('config')->where('varname', 'ext_custom_flag')->value('value'), '提交字符串 0 应正常写入 0');
+
+    $resSaveExtEmpty = dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], [
+        'ext_custom_flag' => '',
+    ], 3);
+    assertCfgLogsSame(true, $resSaveExtEmpty->getData()['status'] ?? null, '提交空字符串应成功');
+    assertCfgLogsSame('', Db::name('config')->where('varname', 'ext_custom_flag')->value('value'), '提交空字符串应正常写入空串');
 
     // Logs/updateOperationConfig 参数校验与正常更新
     assertCfgLogsSame(false, dispatchCfgLogsAction($app, LogsController::class, 'Logs', 'POST', 'updateOperationConfig', [], ['admin_operation_switch' => 'invalid'], 3)->getData()['status'] ?? null, '非法 switch 值应被拒绝');
@@ -389,16 +417,22 @@ try {
     assertCfgLogsSame('0', AdminConfigService::getInstance()->getConfig('admin_operation_switch')['data'] ?? null, '更新开关后缓存应同步失效并读到 0');
 
     // ==================== 4. 通配角色（用户 4）、超管（用户 1）、匿名、禁用账号 ====================
-    assertCfgLogsSame(true, dispatchCfgLogsAction($app, LogsController::class, 'Logs', 'POST', 'updateOperationConfig', [], ['admin_operation_switch' => '1'], 4)->getData()['status'] ?? null, '通配角色应允许 updateOperationConfig');
+    $resSwitchOn = dispatchCfgLogsAction($app, LogsController::class, 'Logs', 'POST', 'updateOperationConfig', [], ['admin_operation_switch' => '1'], 4);
+    assertCfgLogsSame(true, $resSwitchOn->getData()['status'] ?? null, '通配角色应允许 updateOperationConfig');
     assertCfgLogsSame('1', Db::name('config')->where('varname', 'admin_operation_switch')->value('value'), '通配角色应成功将 switch 改回 1');
+    (new OperationLog())->end($resSwitchOn);
+    $switchLog = Db::name('operation_log')->order('id', 'DESC')->find();
+    assertCfgLogsTrue(strpos((string) ($switchLog['url'] ?? ''), '/admin/Logs/updateOperationConfig') !== false, '开启操作日志开关后应记录 /admin/Logs/updateOperationConfig 审计日志');
+
     assertCfgLogsSame(true, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'saveExtend', [], ['ext_custom_flag' => 'super_val'], 1)->getData()['status'] ?? null, '超管应允许 saveExtend');
     assertCfgLogsSame(401, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'save', [], ['sitename' => 'GUEST'], null)->getData()['code'] ?? null, '匿名应返回 401');
     assertCfgLogsSame(403, dispatchCfgLogsAction($app, ConfigController::class, 'Config', 'POST', 'save', [], ['sitename' => 'DISABLED'], 5)->getData()['code'] ?? null, '禁用账号应返回 403');
 
-    // ==================== 5. 迁移回滚安全（保留通配授权） ====================
+    // ==================== 5. 迁移回滚安全（仅清理本次新建节点，保留既有手工节点、既有精确授权与通配授权） ====================
     $migration->down();
-    assertCfgLogsSame(0, Db::name('menu')->whereIn('action', ['save', 'saveExtend', 'setOperationLog', 'updateOperationConfig'])->count(), '回滚应清理新增菜单节点');
-    assertCfgLogsSame(0, Db::name('access')->whereIn('action', ['save', 'saveExtend', 'setOperationLog', 'updateOperationConfig'])->count(), '回滚应清理新增精确授权');
+    assertCfgLogsSame(0, Db::name('menu')->whereIn('action', ['save', 'saveExtend', 'updateOperationConfig'])->count(), '回滚应精准清理本次新建的 3 个菜单节点');
+    assertCfgLogsSame(1, Db::name('menu')->where(['id' => 32, 'action' => 'setOperationLog', 'remark' => 'legacy_custom'])->count(), '回滚绝不能误删迁移前已有的手工 setOperationLog 菜单节点');
+    assertCfgLogsSame(4, Db::name('access')->where('role_id', 3)->whereIn('action', ['save', 'saveExtend', 'setOperationLog', 'updateOperationConfig'])->count(), '回滚绝不能误删迁移前已有的精确授权记录');
     assertCfgLogsSame(2, Db::name('access')->where(['role_id' => 4, 'action' => '%'])->count(), '回滚不得误删原有通配授权');
 
     // ==================== 6. 前端模板切流与权限按钮校验 ====================

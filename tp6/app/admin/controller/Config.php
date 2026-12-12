@@ -130,7 +130,7 @@ class Config extends AdminController
         $postData = $request->post();
         $data = [];
         foreach ($configFieldList as $item) {
-            if (is_array($postData) && array_key_exists($item['fieldname'], $postData)) {
+            if (is_array($postData) && isset($postData[$item['fieldname']])) {
                 $data[$item['fieldname']] = $postData[$item['fieldname']];
             }
         }

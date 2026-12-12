@@ -15,6 +15,11 @@ use app\admin\service\RbacService;
 class SplitAdminConfigAndLogsPermissions extends Migrator
 {
     /**
+     * 本迁移新建菜单节点标记（用于 down() 仅精准清理本次创建的菜单，不误删存量手工节点及授权）
+     */
+    public const MIGRATION_REMARK_TAG = '[migration:20261213001000]';
+
+    /**
      * 注册独立写操作权限节点
      *
      * @return void
@@ -51,26 +56,15 @@ class SplitAdminConfigAndLogsPermissions extends Migrator
     }
 
     /**
-     * 回滚本次新增的菜单节点与精确授权记录（保留原有通配授权）
+     * 仅回滚本次迁移新建的菜单节点；保留迁移前既有的同路由菜单、精确授权与通配授权
      *
      * @return void
      */
     public function down()
     {
-        if ($this->hasTable('access')) {
-            Db::name('access')
-                ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'config' AND LOWER(action) IN ('save', 'saveextend')")
-                ->delete();
-            Db::name('access')
-                ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'logs' AND LOWER(action) IN ('setoperationlog', 'updateoperationconfig')")
-                ->delete();
-        }
         if ($this->hasTable('menu')) {
             Db::name('menu')
-                ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'config' AND LOWER(action) IN ('save', 'saveextend')")
-                ->delete();
-            Db::name('menu')
-                ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'logs' AND LOWER(action) IN ('setoperationlog', 'updateoperationconfig')")
+                ->where('remark', self::MIGRATION_REMARK_TAG)
                 ->delete();
         }
 
@@ -108,7 +102,7 @@ class SplitAdminConfigAndLogsPermissions extends Migrator
             'parameter'  => '',
             'type'       => 1,
             'status'     => 0,
-            'remark'     => '',
+            'remark'     => self::MIGRATION_REMARK_TAG,
             'listorder'  => 0,
             'icon'       => '',
         ]);
