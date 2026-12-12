@@ -40,9 +40,17 @@
                             </el-radio-group>
                         </el-form-item>
 
+                        <?php
+                        $isEditMode = !empty($id);
+                        $canSubmitRole = $isEditMode
+                            ? \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'updateRole')
+                            : \app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'createRole');
+                        ?>
+                        <?php if ($canSubmitRole) { ?>
                         <el-form-item>
                             <el-button type="primary" @click="onSubmit">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
                 </div>
             </el-col>
@@ -81,9 +89,9 @@
             methods: {
                 onSubmit: function () {
                     var that = this;
-                    var url = "{:api_url('/admin/Role/roleAdd')}"
+                    var url = "{:api_url('/admin/Role/createRole')}"
                     if(this.form.id){
-                        url = "{:api_url('/admin/Role/roleEdit')}"
+                        url = "{:api_url('/admin/Role/updateRole')}"
                     }
                     $.ajax({
                         url: url,
@@ -122,13 +130,16 @@
                 getDetail: function (id) {
                     var that = this;
                     $.ajax({
-                        url: "{:api_url('/admin/Role/roleEdit')}?_action=getDetail&id=" + id,
+                        url: "{:api_url('/admin/Role/roleDetail')}",
+                        data: {id: id},
                         type: "get",
                         dataType: "json",
                         success: function (res) {
                             if (res.status) {
                                 that.form = res.data;
                                 that.form.status = that.form.status + ''
+                            } else if (res.msg) {
+                                that.$message.error(res.msg);
                             }
                         }
                     })

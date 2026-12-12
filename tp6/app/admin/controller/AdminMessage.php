@@ -21,31 +21,24 @@ class AdminMessage extends AdminController
     public $noNeedPermission = ['getAdminMsgList', 'readMsg', 'readMsgAll'];
 
     /**
-     * 处理消息页面请求与动作分发
+     * 渲染个人消息列表页面（只读 GET；列表查询与已读变更分别复用独立接口）
      *
-     * @param string $entry 当前权限入口
      * @param string $title 页面标题
      * @param array $filters 列表筛选条件
      * @param string $description 页面说明
      * @return mixed
      */
-    private function handleMessagePage(string $entry, string $title, array $filters = [], string $description = '')
+    private function handleMessagePage(string $title, array $filters = [], string $description = '')
     {
-        $_action = input('_action', '', 'trim');
-        if ($_action == 'getAdminMsgList') {
-            // 获取消息列表
-            return $this->getAdminMsgList();
-        } else if ($_action == 'readMsg') {
-            // 阅读通知
-            return $this->readMsg();
-        } else if ($_action == 'readMsgAll') {
-            // 阅读所有消息
-            return $this->readMsgAll();
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
         }
         return View::fetch('index', [
             'messageTitle' => $title,
             'messageDescription' => $description,
-            'messageUrl' => api_url('/admin/AdminMessage/' . $entry),
+            'messageListUrl' => api_url('/admin/AdminMessage/getAdminMsgList'),
+            'readMsgUrl' => api_url('/admin/AdminMessage/readMsg'),
+            'readMsgAllUrl' => api_url('/admin/AdminMessage/readMsgAll'),
             'messageQuery' => array_merge(['page' => 1, 'limit' => 20], $filters),
         ]);
     }
@@ -55,7 +48,7 @@ class AdminMessage extends AdminController
      */
     public function index()
     {
-        return $this->handleMessagePage(__FUNCTION__, '所有通知');
+        return $this->handleMessagePage('所有通知');
     }
 
     /**
@@ -63,7 +56,7 @@ class AdminMessage extends AdminController
      */
     public function noRead()
     {
-        return $this->handleMessagePage(__FUNCTION__, '未读通知', ['read_status' => 0]);
+        return $this->handleMessagePage('未读通知', ['read_status' => 0]);
     }
 
     /**
@@ -71,7 +64,7 @@ class AdminMessage extends AdminController
      */
     public function system()
     {
-        return $this->handleMessagePage(__FUNCTION__, '系统通知', ['type' => 'system'], "* 系统通知类型 type 为 'system'");
+        return $this->handleMessagePage('系统通知', ['type' => 'system'], "* 系统通知类型 type 为 'system'");
     }
 
 
@@ -80,21 +73,27 @@ class AdminMessage extends AdminController
      */
     public function getAdminMsgList()
     {
-        $page = input('page', 1);
-        $limit = input('limit', 15);
-        // 默认接收者
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $page = Request::get('page', 1);
+        $limit = Request::get('limit', 15);
+        // 默认接收者（仅限当前登录用户）
         $userInfo = AdminUserService::getInstance()->getInfo();
+        if (empty($userInfo['id'])) {
+            return json(self::createReturn(false, null, '当前登录用户无权限操作'));
+        }
         $where[] = ['receiver', '=', $userInfo['id']];
 
         // 阅读状态 0 未读 1 已读
-        $read_status = input('read_status', '');
-        if ($read_status !== '') {
+        $read_status = Request::get('read_status', '');
+        if ($read_status !== '' && is_scalar($read_status)) {
             $where[] = ['read_status', '=', $read_status];
         }
 
         // 消息类型
-        $type = input('type', '');
-        if ($type) {
+        $type = Request::get('type', '');
+        if ($type !== '' && is_scalar($type)) {
             $where[] = ['type', '=', $type];
         }
 
@@ -108,18 +107,24 @@ class AdminMessage extends AdminController
      */
     public function readMsg()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         // 更新状态为 已读
         $ids = Request::post('ids', []);
         if (!is_array($ids)) {
             $ids = [$ids];
         }
+        $ids = array_values(array_filter($ids, static function ($id) {
+            return is_scalar($id) && trim((string) $id) !== '';
+        }));
         if (empty($ids)) {
             return self::makeJsonReturn(true, null, '操作完成');
         }
         $userInfo = AdminUserService::getInstance()->getInfo();
+        if (empty($userInfo['id'])) {
+            return json(self::createReturn(false, null, '当前登录用户无权限操作'));
+        }
         $res = AdminMessageService::readAdminMessage($ids, $userInfo['id']);
         return json($res);
     }
@@ -129,35 +134,85 @@ class AdminMessage extends AdminController
      */
     public function readMsgAll()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         // 消息类型
-        $type = Request::post('type', '');
+        $rawType = Request::post('type', '');
+        $type = is_scalar($rawType) ? trim((string) $rawType) : '';
         $userInfo = AdminUserService::getInstance()->getInfo();
+        if (empty($userInfo['id'])) {
+            return json(self::createReturn(false, null, '当前登录用户无权限操作'));
+        }
         $res = AdminMessageService::readAllAdminMessage($userInfo['id'], $type);
         return json($res);
     }
 
     /**
-     * 创建后台消息
+     * 发送后台消息页面
      */
     public function sendMessage()
     {
-        $action = input('_action', '', 'trim');
-        if ($action == 'createMessage') {
-            if (!Request::isPost()) {
-                return self::returnMethodNotAllowedJson();
-            }
-            $post = Request::post();
-            AdminMessageService::createMessage(
-                $post['title'], $post['content'],
-                $post['receiver'], $post['sender'],
-                $post['sender_type'], $post['target'],
-                $post['target_type'], $post['receiver_type'], $post['type']
-            );
-            return json(self::createReturn(true, '', '发送成功'));
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
         }
         return View::fetch('sendMessage');
+    }
+
+    /**
+     * 提交创建后台消息
+     *
+     * @return \think\response\Json
+     */
+    public function createMessage()
+    {
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        $title = $this->readPostString('title');
+        $content = $this->readPostString('content');
+        $receiver = $this->readPostString('receiver');
+        $sender = $this->readPostString('sender', 'system');
+        $senderType = $this->readPostString('sender_type', 'system');
+        $target = $this->readPostString('target', '');
+        $targetType = $this->readPostString('target_type', 'system');
+        $receiverType = $this->readPostString('receiver_type', 'admin_user_id');
+        $type = $this->readPostString('type', '');
+
+        if ($title === '' || $content === '' || $receiver === '') {
+            return json(self::createReturn(false, null, '消息标题、内容和接收者不能为空'));
+        }
+
+        $res = AdminMessageService::createMessage(
+            $title,
+            $content,
+            $receiver,
+            $sender,
+            $senderType,
+            $target,
+            $targetType,
+            $receiverType,
+            $type
+        );
+        if (!$res) {
+            return json(self::createReturn(false, '', '发送失败'));
+        }
+        return json(self::createReturn(true, '', '发送成功'));
+    }
+
+    /**
+     * 安全读取 POST 字符串字段
+     *
+     * @param string $key 字段名
+     * @param string $default 默认值
+     * @return string
+     */
+    private function readPostString(string $key, string $default = ''): string
+    {
+        $value = Request::post($key, $default);
+        if (!is_scalar($value)) {
+            return $default;
+        }
+        return trim((string) $value);
     }
 }

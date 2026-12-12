@@ -61,9 +61,11 @@
                         </el-form-item>
 
 
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'AdminMessage', 'createMessage')) { ?>
                         <el-form-item size="large">
                             <el-button type="primary" @click="submitForm">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
                 </div>
             </template>
@@ -89,8 +91,7 @@
                         sender_type: "admin",
                         receiver: "1",
                         receiver_type: "admin",
-                        type: "notice",
-                        _action : "createMessage"
+                        type: "notice"
                     },
                     typeOptions: [{
                         value: 'notice',
@@ -109,7 +110,7 @@
                 // 表单提交
                 submitForm: function() {
                     var that = this;
-                    that.httpPost("{:api_url('/admin/AdminMessage/sendMessage')}", that.formData, function(res){
+                    that.httpPost("{:api_url('/admin/AdminMessage/createMessage')}", that.formData, function(res){
                         layer.msg(res.msg)
                     })
                 }

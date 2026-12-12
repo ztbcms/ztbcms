@@ -27,62 +27,103 @@ class Role extends AdminController
     /**
      * 角色列表
      */
-    function index()
+    public function index()
     {
-        $action = input('_action', '', 'trim');
-        if (Request::isGet() && $action == 'getList') {
-
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $action = Request::get('_action', '', 'trim');
+        if ($action === 'getList') {
             return $this->getRoleList();
         }
         return view('index');
     }
 
     /**
-     * 新增角色
-     *
+     * 新增角色页面
      */
-    function roleAdd()
+    public function roleAdd()
     {
-        if (Request::isPost()) {
-            return $this->roleAddEdit();
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
         }
-
-        return view('roleAddOrEdit',[
-            'is_superior' => true
+        return view('roleAddOrEdit', [
+            'id' => '',
+            'is_superior' => true,
         ]);
     }
 
     /**
-     * 编辑角色
+     * 提交新增角色
      *
+     * @return \think\response\Json
      */
-    function roleEdit()
+    public function createRole()
     {
-        if (Request::isPost()) {
-            return $this->roleAddEdit();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
+        return $this->saveRoleData(false);
+    }
 
-        $id = Request::param('id', '', 'trim');
-        $action = input('_action', '', 'trim');
-
-        if (Request::isGet() && $action == 'getDetail') {
-            $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
-            $check = (new RoleService())->canManageRole($operatorRoleId, $id, false);
-            if (!$check['status']) {
-                return self::makeJsonReturn(false, null, $check['msg']);
-            }
-
-            $RoleModel = new RoleModel();
-            $info = $RoleModel->where(['id' => $id])->find();
-            return self::makeJsonReturn(true, $info);
+    /**
+     * 编辑角色页面
+     */
+    public function roleEdit()
+    {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
         }
+        $id = Request::get('id', 0, 'intval');
         $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
         $is_superior = $operatorRoleId === RoleModel::SUPER_ADMIN_ROLE_ID;
 
         return view('roleAddOrEdit', [
-            'id' => $id,
-            'is_superior' => $is_superior
+            'id' => $id > 0 ? (string) $id : '',
+            'is_superior' => $is_superior,
         ]);
+    }
+
+    /**
+     * 获取角色详情
+     *
+     * @return \think\response\Json
+     * @throws \think\db\exception\DataNotFoundException
+     * @throws \think\db\exception\DbException
+     * @throws \think\db\exception\ModelNotFoundException
+     */
+    public function roleDetail()
+    {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $rawId = Request::get('id', '');
+        $id = is_scalar($rawId) ? trim((string) $rawId) : '';
+        if ($id === '' || !ctype_digit($id) || (int) $id <= 0) {
+            return self::makeJsonReturn(false, null, '当前登录用户无权限操作');
+        }
+        $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
+        $check = (new RoleService())->canManageRole($operatorRoleId, (int) $id, false);
+        if (!$check['status']) {
+            return self::makeJsonReturn(false, null, $check['msg']);
+        }
+
+        $RoleModel = new RoleModel();
+        $info = $RoleModel->where(['id' => (int) $id])->find();
+        return self::makeJsonReturn(true, $info);
+    }
+
+    /**
+     * 提交编辑角色
+     *
+     * @return \think\response\Json
+     */
+    public function updateRole()
+    {
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        return $this->saveRoleData(true);
     }
 
     /**
@@ -95,23 +136,29 @@ class Role extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function getRoleList()
+    public function getRoleList()
     {
-        $status = input('status', null);
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
+        if ($operatorRoleId <= 0) {
+            return json(self::createReturn(false, null, '当前登录用户无权限操作'));
+        }
+        $status = Request::get('status', null);
         $where = [];
-        if ($status !== null) {
-            $where [] = ['status', '=', $status];
+        if ($status !== null && $status !== '' && is_scalar($status)) {
+            $where[] = ['status', '=', $status];
         }
         $RoleModel = new RoleModel();
         $list = $RoleModel->where($where)->select()->toArray();
-        $userInfo = AdminUserService::getInstance()->getInfo();
         //如果是超级管理员，显示所有角色。如果非超级管理员，只显示下级角色
-        if ((int) $userInfo['role_id'] === RoleModel::SUPER_ADMIN_ROLE_ID) {
-            $list =TreeHelper::arrayToTreeList($list,  0, [
+        if ($operatorRoleId === RoleModel::SUPER_ADMIN_ROLE_ID) {
+            $list = TreeHelper::arrayToTreeList($list, 0, [
                 'parentKey' => 'parentid'
             ]);
         } else {
-            $list =TreeHelper::arrayToTreeList($list,  $userInfo['role_id'], [
+            $list = TreeHelper::arrayToTreeList($list, $operatorRoleId, [
                 'parentKey' => 'parentid'
             ]);
         }
@@ -119,19 +166,35 @@ class Role extends AdminController
     }
 
     /**
-     * 添加或者编辑角色
+     * 校验并保存角色数据（新增与编辑分离）
+     *
+     * @param bool $isEdit true=编辑，false=新增
+     * @return \think\response\Json
      */
-    private function roleAddEdit()
+    private function saveRoleData(bool $isEdit)
     {
-        $id = Request::param('id', '', 'trim');
-        $name = Request::param('name', '', 'trim');
-        $remark = Request::param('remark', '', 'trim');
-        $status = Request::param('status', '1', 'trim');
-        $parentid = Request::param('parentid', '0', 'trim');
-
-        if ((int) $id === RoleModel::SUPER_ADMIN_ROLE_ID) {
-            return json(self::createReturn(false, [], '超级管理员角色不能被修改'));
+        $id = '';
+        if ($isEdit) {
+            $rawId = Request::post('id', '');
+            $id = is_scalar($rawId) ? trim((string) $rawId) : '';
+            if ($id === '' || !ctype_digit($id) || (int) $id <= 0) {
+                return json(self::createReturn(false, null, '请指定要编辑的角色'));
+            }
+            if ((int) $id === RoleModel::SUPER_ADMIN_ROLE_ID) {
+                return json(self::createReturn(false, [], '超级管理员角色不能被修改'));
+            }
         }
+
+        $rawName = Request::post('name', '');
+        $rawRemark = Request::post('remark', '');
+        $rawStatus = Request::post('status', '1');
+        $rawParentId = Request::post('parentid', '0');
+
+        $name = is_scalar($rawName) ? trim((string) $rawName) : '';
+        $remark = is_scalar($rawRemark) ? trim((string) $rawRemark) : '';
+        $status = is_scalar($rawStatus) ? trim((string) $rawStatus) : '1';
+        $parentid = is_scalar($rawParentId) ? trim((string) $rawParentId) : '0';
+
         if (empty($name)) {
             return json(self::createReturn(false, null, '请填写角色名称'));
         }
@@ -142,11 +205,13 @@ class Role extends AdminController
                 $parentid = $operatorRoleId;
             }
         }
-        $data['id'] = $id;
-        $data['name'] = $name;
-        $data['remark'] = $remark;
-        $data['status'] = $status;
-        $data['parentid'] = $parentid;
+        $data = [
+            'id'       => $id,
+            'name'     => $name,
+            'remark'   => $remark,
+            'status'   => $status,
+            'parentid' => $parentid,
+        ];
 
         $roleService = new RoleService();
         $res = $roleService->addOrEditRole($data);
@@ -157,14 +222,15 @@ class Role extends AdminController
     /**
      * 删除角色
      */
-    function roleDelete()
+    public function roleDelete()
     {
-        if (!Request::isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $id = Request::post('id', '', 'trim');
+        $rawId = Request::post('id', '');
+        $id = is_scalar($rawId) ? trim((string) $rawId) : '';
         $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
-        if ((int) $id === $operatorRoleId) {
+        if ($operatorRoleId > 0 && (int) $id === $operatorRoleId) {
             return json(self::createReturn(false, null, '您不能删除自己使用的角色'));
         }
         $roleService = new RoleService();
@@ -173,39 +239,61 @@ class Role extends AdminController
     }
 
     /**
-     * 权限设置
+     * 权限设置页面
      */
-    function authorize()
+    public function authorize()
     {
-        if (Request::isPost()) {
-            //添加或者编辑权限
-            $menuid = Request::param('menuid');
-            $roleid = Request::param('roleid');
-
-            if (!$roleid) {
-                return json(self::createReturn(false, '', '需要授权的角色不存在！'));
-            }
-
-            //被选中的菜单项
-            $menuIdList = explode(',', $menuid);
-            $rbacService = new RbacService();
-            $res = $rbacService->authorizeRoleAccess($roleid, $menuIdList);
-            return json($res);
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
         }
-
-        $id = Request::param('id', 0, 'intval');
+        $id = Request::get('id', 0, 'intval');
         return view('authorize', [
             'id' => $id
         ]);
     }
 
     /**
+     * 保存角色授权
+     *
+     * @return \think\response\Json
+     */
+    public function saveAuthorize()
+    {
+        if (!self::isStrictHttpMethod('POST')) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        $rawMenuId = Request::post('menuid', '');
+        $rawRoleId = Request::post('roleid', '');
+        $roleid = is_scalar($rawRoleId) ? trim((string) $rawRoleId) : '';
+
+        if ($roleid === '' || !ctype_digit($roleid) || (int) $roleid <= 0) {
+            return json(self::createReturn(false, '', '需要授权的角色不存在！'));
+        }
+
+        // 被选中的菜单项
+        if (is_array($rawMenuId)) {
+            $menuIdList = $rawMenuId;
+        } elseif (is_scalar($rawMenuId)) {
+            $menuIdList = explode(',', (string) $rawMenuId);
+        } else {
+            $menuIdList = [];
+        }
+
+        $rbacService = new RbacService();
+        $res = $rbacService->authorizeRoleAccess((int) $roleid, $menuIdList);
+        return json($res);
+    }
+
+    /**
      * 获取角色权限列表
      */
-    function getAuthorizeList()
+    public function getAuthorizeList()
     {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
         //角色ID
-        $role_id = Request::param('id', 0, 'intval');
+        $role_id = Request::get('id', 0, 'intval');
         $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
         $check = (new RoleService())->canManageRole($operatorRoleId, $role_id, false);
         if (!$check['status']) {

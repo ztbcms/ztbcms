@@ -27,10 +27,12 @@
                     </el-tree>
                 </div>
 
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Role', 'saveAuthorize')) { ?>
                 <el-button class="filter-item" style="margin-left: 10px;margin-bottom: 15px;" size="small" type="primary"
                            @click="submitForm()">
                     授权
                 </el-button>
+                <?php } ?>
             </template>
         </el-col>
     </el-card>
@@ -79,7 +81,7 @@
                         menuid : keys,
                         roleid : that.role_id
                     }
-                    that.httpPost("{:api_url('/admin/Role/authorize')}", data, function (res) {
+                    that.httpPost("{:api_url('/admin/Role/saveAuthorize')}", data, function (res) {
                         if (res.status) {
                             // layer.msg(res.msg);
                             that.$message.success(res.msg)

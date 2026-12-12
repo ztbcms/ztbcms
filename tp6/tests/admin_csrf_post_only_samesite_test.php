@@ -701,6 +701,11 @@ try {
     assertMethodNotAllowedResponse($msgCtrl->readMsgAll(), 'GET AdminMessage::readMsgAll');
 
     foreach (['index', 'noRead', 'system'] as $msgEntry) {
+        bindCsrfTestRequest($app, 'POST', [], ['_action' => 'readMsg', 'ids' => [1]], [], 'AdminMessage', $msgEntry);
+        $msgCtrl = new AdminMessage($app);
+        $entryPostResp = $msgCtrl->{$msgEntry}();
+        assertCsrfFixSame(405, $entryPostResp->getCode(), "POST AdminMessage::{$msgEntry} 应返回 405");
+
         foreach (['readMsg', 'readMsgAll'] as $msgAction) {
             bindCsrfTestRequest(
                 $app,
@@ -712,17 +717,18 @@ try {
                 $msgEntry
             );
             $msgCtrl = new AdminMessage($app);
-            assertMethodNotAllowedResponse($msgCtrl->{$msgEntry}(), "GET AdminMessage::{$msgEntry}?_action={$msgAction}");
+            $entryGetHtml = $msgCtrl->{$msgEntry}();
+            assertCsrfFixTrue(is_string($entryGetHtml), "GET AdminMessage::{$msgEntry} 仅渲染页面，不应触发 _action={$msgAction}");
         }
     }
-    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), 'GET 不应将消息 1 标为已读');
-    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'GET 不应将消息 2 标为已读');
+    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 1)->value('read_status'), 'GET/页面入口不应将消息 1 标为已读');
+    assertCsrfFixSame(0, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'GET/页面入口不应将消息 2 标为已读');
 
-    // GET _action=getAdminMsgList 仍应正常工作
-    bindCsrfTestRequest($app, 'GET', ['_action' => 'getAdminMsgList'], [], [], 'AdminMessage', 'index');
+    // GET getAdminMsgList 独立接口应正常工作，POST 应返回 405
+    bindCsrfTestRequest($app, 'GET', [], [], [], 'AdminMessage', 'getAdminMsgList');
     $msgCtrl = new AdminMessage($app);
-    $msgListResp = $msgCtrl->index()->getData();
-    assertCsrfFixSame(true, $msgListResp['status'] ?? null, 'GET AdminMessage::index?_action=getAdminMsgList 应保持正常');
+    $msgListResp = $msgCtrl->getAdminMsgList()->getData();
+    assertCsrfFixSame(true, $msgListResp['status'] ?? null, 'GET AdminMessage::getAdminMsgList 应保持正常');
 
     // POST 仅 Query 传 ids、POST body 为空时不应标记消息 1 已读
     bindCsrfTestRequest($app, 'POST', ['ids' => [1]], [], [], 'AdminMessage', 'readMsg');
@@ -744,22 +750,31 @@ try {
     assertCsrfFixSame(true, $readMsgAllResp['status'] ?? null, 'POST readMsgAll 应成功');
     assertCsrfFixSame(1, (int) Db::name('admin_message')->where('id', 2)->value('read_status'), 'POST readMsgAll 应将消息 2 标为已读');
 
-    // AdminMessage::sendMessage
-    bindCsrfTestRequest($app, 'GET', ['_action' => 'createMessage', 'title' => 'GET注入'], [], [], 'AdminMessage', 'sendMessage');
+    // AdminMessage::sendMessage（仅 GET 页面）与 AdminMessage::createMessage（仅 POST 写入）
+    bindCsrfTestRequest($app, 'GET', ['title' => 'GET注入', 'content' => 'GET内容', 'receiver' => '1'], [], [], 'AdminMessage', 'createMessage');
     $msgCtrl = new AdminMessage($app);
-    assertMethodNotAllowedResponse($msgCtrl->sendMessage(), 'GET AdminMessage::sendMessage?_action=createMessage');
+    assertMethodNotAllowedResponse($msgCtrl->createMessage(), 'GET AdminMessage::createMessage');
     assertCsrfFixSame(2, Db::name('admin_message')->count(), 'GET createMessage 不得新增消息记录');
+
+    bindCsrfTestRequest($app, 'POST', [], [
+        '_action' => 'createMessage',
+        'title'   => '旧入口POST注入',
+        'content' => '内容',
+        'receiver' => '1',
+    ], [], 'AdminMessage', 'sendMessage');
+    $msgCtrl = new AdminMessage($app);
+    assertCsrfFixSame(405, $msgCtrl->sendMessage()->getCode(), '旧入口 POST AdminMessage::sendMessage 应返回 405');
+    assertCsrfFixSame(2, Db::name('admin_message')->count(), '旧入口 POST sendMessage 不得新增消息记录');
 
     bindCsrfTestRequest($app, 'GET', [], [], [], 'AdminMessage', 'sendMessage');
     $msgCtrl = new AdminMessage($app);
     $sendMsgViewHtml = $msgCtrl->sendMessage();
     assertCsrfFixTrue(
         is_string($sendMsgViewHtml) && strpos($sendMsgViewHtml, 'createMessage') !== false,
-        'GET 无 _action=createMessage 访问 sendMessage 应正常渲染视图页面'
+        'GET 访问 sendMessage 应正常渲染视图页面并指向 createMessage'
     );
 
     bindCsrfTestRequest($app, 'POST', [], [
-        '_action'       => 'createMessage',
         'title'         => 'POST通知',
         'content'       => 'POST消息内容',
         'receiver'      => '1',
@@ -769,11 +784,11 @@ try {
         'target_type'   => 'system',
         'receiver_type' => 'admin',
         'type'          => 'notice',
-    ], [], 'AdminMessage', 'sendMessage');
+    ], [], 'AdminMessage', 'createMessage');
     $msgCtrl = new AdminMessage($app);
-    $sendMsgPostResp = $msgCtrl->sendMessage()->getData();
-    assertCsrfFixSame(true, $sendMsgPostResp['status'] ?? null, 'POST sendMessage createMessage 应成功');
-    assertCsrfFixSame(3, Db::name('admin_message')->count(), 'POST sendMessage createMessage 应写入第 3 条消息');
+    $sendMsgPostResp = $msgCtrl->createMessage()->getData();
+    assertCsrfFixSame(true, $sendMsgPostResp['status'] ?? null, 'POST AdminMessage::createMessage 应成功');
+    assertCsrfFixSame(3, Db::name('admin_message')->count(), 'POST AdminMessage::createMessage 应写入第 3 条消息');
 
     // 4.6 Login::doLogin 与 Login::doLogout
     $validLoginForm = [
