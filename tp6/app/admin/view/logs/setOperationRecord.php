@@ -13,9 +13,11 @@
                         </el-switch>
                     </el-form-item>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'logs', 'updateOperationConfig')){ ?>
                     <el-form-item>
                         <el-button type="primary" @click="onSubmit">提交</el-button>
                     </el-form-item>
+                    <?php } ?>
                 </el-form>
             </el-col>
 
@@ -35,8 +37,7 @@
             methods: {
                 onSubmit: function () {
                     var that = this;
-                    that.httpPost("{:api_url('/admin/Logs/adminOperationLogList')}", {
-                        _action: 'updateAdminOperationConfig',
+                    that.httpPost("{:api_url('/admin/Logs/updateOperationConfig')}", {
                         admin_operation_switch: that.form.switch
                     }, function(res){
                         if (res.status) {

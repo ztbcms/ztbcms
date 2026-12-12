@@ -59,17 +59,23 @@ class AdminController extends BaseController
     /**
      * 校验当前请求是否为指定的严格 HTTP 方法（同时核对原始方法与解析后方法，防 _method / X-HTTP-Method-Override 绕过）
      *
-     * @param string $expectedMethod 期望的 HTTP 方法（如 GET、POST）
+     * @param string             $expectedMethod 期望的 HTTP 方法（如 GET、POST）
+     * @param \think\Request|null $request        可选请求实例，未传时取当前容器请求
      * @return bool
      */
-    protected static function isStrictHttpMethod(string $expectedMethod): bool
+    protected static function isStrictHttpMethod(string $expectedMethod, ?\think\Request $request = null): bool
     {
         $expected = strtoupper(trim($expectedMethod));
         if ($expected === '') {
             return false;
         }
-        $rawMethod = strtoupper((string) \think\facade\Request::method(true));
-        $resolvedMethod = strtoupper((string) \think\facade\Request::method());
+        if ($request !== null) {
+            $rawMethod = strtoupper((string) $request->method(true));
+            $resolvedMethod = strtoupper((string) $request->method());
+        } else {
+            $rawMethod = strtoupper((string) \think\facade\Request::method(true));
+            $resolvedMethod = strtoupper((string) \think\facade\Request::method());
+        }
         return $rawMethod === $expected && $resolvedMethod === $expected;
     }
 

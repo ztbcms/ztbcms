@@ -5,10 +5,10 @@
 
 namespace app\admin\controller;
 
+use think\Request;
+
 use app\admin\service\AdminConfigService;
 use app\admin\service\ConfigFieldService;
-use think\facade\Db;
-use think\Request;
 
 /**
  * 系统设置
@@ -17,7 +17,19 @@ use think\Request;
 class Config extends AdminController
 {
     /**
-     * 基础设置
+     * 基础站点设置白名单字段
+     */
+    private const BASE_CONFIG_FIELDS = [
+        'sitename',
+        'siteurl',
+        'siteemail',
+        'sitekeywords',
+        'siteinfo',
+        'checkcode_type',
+    ];
+
+    /**
+     * 基础设置页面与只读详情查询（仅限 GET）
      *
      * @param  Request  $request
      *
@@ -26,32 +38,18 @@ class Config extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function index(Request $request)
+    public function index(Request $request)
     {
-        $adminConfigService = new AdminConfigService();
-        if ($request->isPost()) {
-            // 更新
-            $data = [
-                'sitename'       => $request->post("sitename"),
-                'siteurl'        => $request->post("siteurl"),
-                'siteemail'      => $request->post("siteemail"),
-                'sitekeywords'   => $request->post("sitekeywords"),
-                'siteinfo'       => $request->post("siteinfo"),
-                'checkcode_type' => $request->post("checkcode_type"),
-            ];
-            $res = $adminConfigService->updateConfig($data);
-            return json($res);
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
 
         if ($request->get('_action') === 'getDetail') {
-            // 获取详情
+            $adminConfigService = new AdminConfigService();
             $_config = $adminConfigService->getConfig(null, false)['data'];
-            $fields = [
-                'sitename', 'siteurl', 'siteemail', 'sitekeywords', 'siteinfo', 'checkcode_type'
-            ];
             $config = [];
-            foreach ($fields as $i => $key) {
-                $config[$key] = $_config[$key];
+            foreach (self::BASE_CONFIG_FIELDS as $key) {
+                $config[$key] = $_config[$key] ?? '';
             }
             return self::makeJsonReturn(true, $config);
         }
@@ -60,7 +58,29 @@ class Config extends AdminController
     }
 
     /**
-     * 拓展配置
+     * 保存基础站点设置（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function save(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+
+        $data = [];
+        foreach (self::BASE_CONFIG_FIELDS as $field) {
+            $data[$field] = $request->post($field);
+        }
+        $adminConfigService = new AdminConfigService();
+        $res = $adminConfigService->updateConfig($data);
+        return json($res);
+    }
+
+    /**
+     * 拓展配置页面与只读详情查询（仅限 GET）
      *
      * @param  Request  $request
      *
@@ -69,33 +89,23 @@ class Config extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function extend(Request $request)
+    public function extend(Request $request)
     {
-        $adminConfigService = new AdminConfigService();
-        $configFieldList = $adminConfigService->getConfigFielList()['data'];
-        if ($request->isPost()) {
-            // 更新
-            $post_data = $request->post();
-            $data = [];
-            foreach ($configFieldList as $index => $item) {
-                if (isset($post_data[$item['fieldname']])) {
-                    $data[$item['fieldname']] = $post_data[$item['fieldname']];
-                }
-            }
-            $res = $adminConfigService->updateConfig($data);
-            return json($res);
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
 
         if ($request->get('_action') === 'getDetail') {
-            // 获取详情
+            $adminConfigService = new AdminConfigService();
+            $configFieldList = $adminConfigService->getConfigFielList()['data'];
             $config = $adminConfigService->getConfig(null, false)['data'];
             $configMap = [];
             foreach ($configFieldList as $item) {
-                $configMap[$item['fieldname']] = $config[$item['fieldname']];
+                $configMap[$item['fieldname']] = $config[$item['fieldname']] ?? '';
             }
             return self::makeJsonReturn(true, [
                 'configFieldList' => $configFieldList,
-                'configMap'       => $configMap
+                'configMap'       => $configMap,
             ]);
         }
 
@@ -103,35 +113,64 @@ class Config extends AdminController
     }
 
     /**
-     * 添加/更新拓展配置
+     * 保存拓展配置值（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function saveExtend(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+
+        $adminConfigService = new AdminConfigService();
+        $configFieldList = $adminConfigService->getConfigFielList()['data'];
+        $postData = $request->post();
+        $data = [];
+        foreach ($configFieldList as $item) {
+            if (is_array($postData) && array_key_exists($item['fieldname'], $postData)) {
+                $data[$item['fieldname']] = $postData[$item['fieldname']];
+            }
+        }
+        $res = $adminConfigService->updateConfig($data);
+        return json($res);
+    }
+
+    /**
+     * 添加/更新拓展配置字段
      *
      * @param  Request  $request
      *
      * @return \think\response\Json|\think\response\View
      * @throws \think\db\exception\DbException
      */
-    function editExtend(Request $request)
+    public function editExtend(Request $request)
     {
         $configFieldService = new ConfigFieldService();
-        if ($request->isPost()) {
+        if (self::isStrictHttpMethod('POST', $request)) {
             $data = [
-                'fid'       => $request->post("fid"),
-                'fieldname' => $request->post("fieldname"),
-                'type'      => $request->post("type"),
-                'setting'   => $request->post("setting"),
+                'fid'       => $request->post('fid'),
+                'fieldname' => $request->post('fieldname'),
+                'type'      => $request->post('type'),
+                'setting'   => $request->post('setting'),
             ];
             $res = $configFieldService->addOrUpdateConfigField($data);
             return json($res);
         }
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET, POST');
+        }
 
-        $fid = $request->get("fid");
+        $fid = $request->get('fid');
         $configField = null;
         if (!empty($fid)) {
             $configField = $configFieldService->getConfigField($fid)['data'];
             $optionList = $configField['setting']['option'];
             $option = [];
             foreach ($optionList as $item) {
-                $option [] = $item['title'].'|'.$item['value'];
+                $option[] = $item['title'] . '|' . $item['value'];
             }
             $configField['setting']['option'] = join('\n', $option);
         }
@@ -142,17 +181,19 @@ class Config extends AdminController
 
     /**
      * 删除拓展字段
+     *
      * @param  Request  $request
      *
      * @return \think\response\Json
      * @throws \think\db\exception\DbException
      */
-    function doDeleteExtendField(Request $request){
-        if (!$request->isPost()) {
-            return self::returnMethodNotAllowedJson();
+    public function doDeleteExtendField(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         $configFieldService = new ConfigFieldService();
-        $fid = $request->post("fid");
+        $fid = $request->post('fid');
         $res = $configFieldService->deleteConfigField($fid);
         return json($res);
     }

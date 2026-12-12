@@ -224,10 +224,22 @@ return [
                         "name" => "站点设置",
                     ],
                     [
+                        "route" => "admin/Config/save",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存站点设置",
+                    ],
+                    [
                         "route" => "admin/Config/extend",
                         "type" => 1,
                         "status" => 1,
                         "name" => "拓展配置",
+                    ],
+                    [
+                        "route" => "admin/Config/saveExtend",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存拓展配置",
                     ],
                     [
                         "route" => "admin/Config/editExtend",
@@ -267,6 +279,18 @@ return [
                         "type" => 1,
                         "status" => 1,
                         "name" => "后台操作日志",
+                    ],
+                    [
+                        "route" => "admin/Logs/setOperationLog",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "操作日志设置页",
+                    ],
+                    [
+                        "route" => "admin/Logs/updateOperationConfig",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "更新操作日志配置",
                     ],
                     [
                         "route" => "admin/Logs/deleteAdminOperationLog",

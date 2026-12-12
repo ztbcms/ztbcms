@@ -19,9 +19,11 @@
                                 <el-form-item :label="item.setting.title">
                                     <el-input v-model="formData[item.fieldname]" :placeholder="item.setting.tips" clearable :style="{width: '100%'}">
                                     </el-input>
+                                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'editExtend')){ ?>
                                     <div>
                                         <el-button type="text" @click="toEdit(item)">编辑</el-button>
                                     </div>
+                                    <?php } ?>
                                 </el-form-item>
                             </template>
 
@@ -29,9 +31,11 @@
                                 <el-form-item :label="item.setting.title">
                                     <el-input v-model="formData[item.fieldname]" :placeholder="item.setting.tips" type="textarea" row="3" clearable :style="{width: '100%'}">
                                     </el-input>
+                                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'editExtend')){ ?>
                                     <div>
                                         <el-button type="text" @click="toEdit(item)">编辑</el-button>
                                     </div>
+                                    <?php } ?>
                                 </el-form-item>
                             </template>
 
@@ -45,9 +49,11 @@
                                                 :value="item.value">
                                         </el-option>
                                     </el-select>
+                                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'editExtend')){ ?>
                                     <div>
                                         <el-button type="text" @click="toEdit(item)">编辑</el-button>
                                     </div>
+                                    <?php } ?>
                                 </el-form-item>
                             </template>
 
@@ -62,18 +68,22 @@
                                             {{item.title}}
                                         </el-radio>
                                     </el-radio-group>
+                                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'editExtend')){ ?>
                                     <div>
                                         <el-button type="text" @click="toEdit(item)">编辑</el-button>
                                     </div>
+                                    <?php } ?>
 
                                 </el-form-item>
                             </template>
 
                         </template>
 
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'Config', 'saveExtend')){ ?>
                         <el-form-item size="large">
                             <el-button type="primary" @click="submitForm" size="small">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
                 </div>
             </template>
@@ -106,7 +116,7 @@
                     this.$refs['elForm'].validate(function(valid){
                         if (!valid) return
                         $.ajax({
-                            url: "{:api_url('/admin/Config/extend')}",
+                            url: "{:api_url('/admin/Config/saveExtend')}",
                             method: 'post',
                             dataType: 'json',
                             data: that.formData,
