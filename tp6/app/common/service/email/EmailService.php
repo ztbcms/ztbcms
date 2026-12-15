@@ -5,9 +5,9 @@
 
 namespace app\common\service\email;
 
-use app\admin\service\AdminConfigService;
 use app\common\model\email\EmailSendLogModel;
 use app\common\service\BaseService;
+use app\common\service\ConfigService;
 use PHPMailer\PHPMailer\PHPMailer;
 
 /**
@@ -28,7 +28,7 @@ class EmailService extends BaseService
      */
     static function send($email, $subject, $message)
     {
-        $config = AdminConfigService::getInstance()->getConfig()['data'];
+        $config = ConfigService::getInstance()->getConfigList();
         $mail = new PHPMailer(true);
         $mail->CharSet = 'UTF-8';
         $mail->isSMTP(); // Set mailer to use SMTP

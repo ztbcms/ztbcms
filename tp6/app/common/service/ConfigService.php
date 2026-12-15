@@ -5,15 +5,30 @@
 
 namespace app\common\service;
 
+use think\facade\App;
+use think\facade\Cache;
 use think\facade\Db;
-use app\admin\service\AdminConfigService;
+use think\Request;
 use app\common\model\ConfigModel;
 
 /**
- * 提供站点配置读取和支持新增配置键的写入入口。
+ * 统一共享站点配置服务
+ *
+ * 提供全量与单项配置读取（请求内快照 + 共享缓存二级缓存）、
+ * 配置写入（支持新增键的 upsert 与仅更新已有键两种语义）及统一缓存失效。
  */
 class ConfigService
 {
+    /**
+     * 共享配置缓存 Tag 名称（保持与历史 AdminConfig 一致以平滑过渡存量缓存）
+     */
+    public const CacheTagName = 'AdminConfig';
+
+    /**
+     * 全量配置缓存键（沿用已有缓存格式）
+     */
+    private const CACHE_KEY = 'AdminConfig_';
+
     /** @var self|null 配置服务实例。 */
     static $_instance;
 
@@ -41,19 +56,54 @@ class ConfigService
     /**
      * 读取单项配置，键缺失或值为 null 时返回调用方指定的默认值。
      *
-     * @param string $key 配置键
-     * @param mixed $default 默认值
+     * @param string $key         配置键
+     * @param mixed  $default     默认值
+     * @param bool   $enableCache 是否启用二级缓存
      * @return mixed
      * @throws \think\db\exception\DbException
      */
-    public function getConfig($key, $default = '')
+    public function getConfig($key, $default = '', bool $enableCache = true)
     {
-        $configs = $this->getConfigList();
-        return $configs[$key] ?? $default;
+        $key = (string) $key;
+        if (!$enableCache) {
+            $entry = $this->readConfigEntry($key);
+            return ($entry['exists'] && $entry['value'] !== null) ? $entry['value'] : $default;
+        }
+
+        $configs = $this->getConfigList(true);
+        if (array_key_exists($key, $configs)) {
+            return $configs[$key] ?? $default;
+        }
+
+        // 精确键缺失时沿用数据库列排序规则回查，兼容历史大小写配置键
+        $entry = $this->readConfigEntry($key);
+        return ($entry['exists'] && $entry['value'] !== null) ? $entry['value'] : $default;
     }
 
     /**
-     * 批量写入配置，已有键更新值，新键写入后清理配置缓存。
+     * 读取单项配置原始值（保留 null 原样返回，键缺失时返回空字符串，供后台配置接口复用）。
+     *
+     * @param string $key         配置键
+     * @param bool   $enableCache 是否启用二级缓存
+     * @return mixed
+     * @throws \think\db\exception\DbException
+     */
+    public function getRawConfigValue(string $key, bool $enableCache = true)
+    {
+        if (!$enableCache) {
+            return $this->readConfigValue($key);
+        }
+
+        $configs = $this->getConfigList(true);
+        if (array_key_exists($key, $configs)) {
+            return $configs[$key];
+        }
+
+        return $this->readConfigValue($key);
+    }
+
+    /**
+     * 批量写入配置，已有键更新值，新键写入后清理两级配置缓存。
      *
      * @param array $keyValue 配置键值对
      * @return bool
@@ -62,30 +112,164 @@ class ConfigService
     public function updateConfig(array $keyValue = []): bool
     {
         if ($keyValue !== []) {
-            Db::transaction(function () use ($keyValue): void {
+            $isMysql = strtolower((string) Db::connect()->getConfig('type')) === 'mysql';
+            Db::transaction(function () use ($keyValue, $isMysql): void {
                 foreach ($keyValue as $key => $value) {
-                    (new ConfigModel())
-                        ->duplicate(['value' => $value])
-                        ->insert([
-                            'varname' => $key,
-                            'value' => $value,
-                        ]);
+                    if ($isMysql) {
+                        (new ConfigModel())
+                            ->duplicate(['value' => $value])
+                            ->insert([
+                                'varname' => $key,
+                                'value'   => $value,
+                            ]);
+                    } else {
+                        $exists = Db::name('config')->where('varname', $key)->count();
+                        if ($exists > 0) {
+                            Db::name('config')->where('varname', $key)->update(['value' => $value]);
+                        } else {
+                            Db::name('config')->insert([
+                                'varname' => $key,
+                                'value'   => $value,
+                            ]);
+                        }
+                    }
                 }
             });
-            AdminConfigService::getInstance()->clearConfigCache();
+            $this->clearConfigCache();
         }
 
         return true;
     }
 
     /**
-     * 读取当前请求的全量配置。
+     * 仅更新数据库中已存在的配置键（忽略不存在的键），完成后清理两级配置缓存。
+     *
+     * @param array $keyValue 配置键值对
+     * @return bool
+     * @throws \Throwable
+     */
+    public function updateExistingConfigs(array $keyValue = []): bool
+    {
+        if ($keyValue !== []) {
+            Db::transaction(function () use ($keyValue): void {
+                foreach ($keyValue as $key => $value) {
+                    Db::name('config')->where('varname', $key)->update(['value' => $value]);
+                }
+            });
+            $this->clearConfigCache();
+        }
+
+        return true;
+    }
+
+    /**
+     * 读取全量配置。
+     *
+     * @param bool $enableCache 是否启用二级缓存（false 时强制读库且不覆盖当前请求快照）
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    public function getConfigList(bool $enableCache = true): array
+    {
+        if (!$enableCache) {
+            return $this->readConfigList();
+        }
+
+        return $this->getCachedConfigList();
+    }
+
+    /**
+     * 清理请求内配置快照和共享配置缓存。
+     *
+     * @return void
+     */
+    public function clearConfigCache(): void
+    {
+        $request = $this->getConfigRequest();
+        if ($request !== null) {
+            $request->adminConfigSnapshot = null;
+        }
+        Cache::tag(self::CacheTagName)->clear();
+    }
+
+    /**
+     * 获取配置快照所属的 HTTP 请求。CLI 任务仅读取共享缓存。
+     *
+     * @return Request|null
+     */
+    private function getConfigRequest(): ?Request
+    {
+        return App::runningInConsole() ? null : App::get('request');
+    }
+
+    /**
+     * 先读取请求内快照，再从共享缓存或数据库加载全量配置。
      *
      * @return array
      * @throws \think\db\exception\DbException
      */
-    public function getConfigList(): array
+    private function getCachedConfigList(): array
     {
-        return AdminConfigService::getInstance()->getConfig()['data'];
+        $request = $this->getConfigRequest();
+        $configs = $request->adminConfigSnapshot ?? null;
+        if (is_array($configs)) {
+            return $configs;
+        }
+
+        $configs = Cache::get(self::CACHE_KEY);
+        if (!is_array($configs)) {
+            $configs = $this->readConfigList();
+            Cache::tag(self::CacheTagName)->set(self::CACHE_KEY, $configs);
+        }
+        if ($request !== null) {
+            $request->adminConfigSnapshot = $configs;
+        }
+
+        return $configs;
+    }
+
+    /**
+     * 从数据库读取全量配置，保留各配置项的原始值。
+     *
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    private function readConfigList(): array
+    {
+        $rows = Db::name('config')->field('varname,value')->select();
+        $configs = [];
+        foreach ($rows as $row) {
+            $configs[$row['varname']] = $row['value'];
+        }
+        return $configs;
+    }
+
+    /**
+     * 从数据库读取单项配置及其存在状态。
+     *
+     * @param string $key 配置键
+     * @return array{exists:bool,value:mixed}
+     * @throws \think\db\exception\DbException
+     */
+    private function readConfigEntry(string $key): array
+    {
+        $config = Db::name('config')->where('varname', $key)->field('varname,value')->find();
+        if (!is_array($config)) {
+            return ['exists' => false, 'value' => null];
+        }
+        return ['exists' => true, 'value' => $config['value']];
+    }
+
+    /**
+     * 从数据库读取单项配置，缺失时返回空字符串。
+     *
+     * @param string $key 配置键
+     * @return mixed
+     * @throws \think\db\exception\DbException
+     */
+    private function readConfigValue(string $key)
+    {
+        $entry = $this->readConfigEntry($key);
+        return $entry['exists'] ? $entry['value'] : '';
     }
 }
