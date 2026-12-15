@@ -291,7 +291,7 @@ class CommonMenuMigrator extends BaseService
         'common/upload.panel/delgallerygroup'       => 'admin/upload.panel/delGalleryGroup',
         'common/upload.panel/movegallerygroup'      => 'admin/upload.panel/moveGalleryGroup',
         'common/upload.panel/deletefiles'           => 'admin/upload.panel/deleteFiles',
-        'common/cron.index/index'                   => '独立 HTTP Cron 调度入口（或改用 CLI php think cron:run）',
+        'common/cron.index/index'                   => 'GET /api/cron/run?cron_secret_key=...（或改用 CLI php think cron:run）',
         'common/upload.api/getuploadconfig'         => 'GET /api/upload/config（#131 已迁至 api 应用）',
         'common/upload.api/upload'                  => 'POST /api/upload/file（#131 已迁至 api 应用）',
         'common/upload.api/uploadlocaldirect'       => 'POST /api/upload/local-direct（#131 已迁至 api 应用）',
