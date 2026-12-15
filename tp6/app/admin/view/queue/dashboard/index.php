@@ -392,7 +392,7 @@
                     }
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/index')}",
+                        url: "{:api_url('/admin/queue.dashboard/index')}",
                         data: { _action: "getRealtime" },
                         dataType: "json",
                         type: "get",
@@ -416,7 +416,7 @@
                     this.loadingStats = true;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/index')}",
+                        url: "{:api_url('/admin/queue.dashboard/index')}",
                         data: { _action: "getStats", range: this.range },
                         dataType: "json",
                         type: "get",
@@ -441,7 +441,7 @@
                     this.loadingWorkers = true;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/index')}",
+                        url: "{:api_url('/admin/queue.dashboard/index')}",
                         data: { _action: "getWorkers" },
                         dataType: "json",
                         type: "get",
@@ -458,7 +458,7 @@
                     });
                 },
                 openMonitorLog: function (queue, jobName, status) {
-                    var url = "{:api_url('/common/queue.dashboard/monitorLog')}";
+                    var url = "{:api_url('/admin/queue.dashboard/monitorLog')}";
                     var params = [];
                     if (queue) params.push("queue=" + encodeURIComponent(queue));
                     if (jobName) params.push("job_name=" + encodeURIComponent(jobName));
@@ -473,7 +473,7 @@
                     }
                 },
                 openFailedJobs: function (queue) {
-                    var url = "{:api_url('/common/queue.dashboard/failedJobs')}";
+                    var url = "{:api_url('/admin/queue.dashboard/failedJobs')}";
                     if (queue) {
                         url += (url.indexOf("?") === -1 ? "?" : "&") + "queue=" + encodeURIComponent(queue);
                     }

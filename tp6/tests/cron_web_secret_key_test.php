@@ -1,7 +1,7 @@
 <?php
 
 use app\common\command\cron\Run;
-use app\common\controller\cron\Dashboard;
+use app\admin\controller\cron\Dashboard;
 use app\common\controller\cron\Index;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;

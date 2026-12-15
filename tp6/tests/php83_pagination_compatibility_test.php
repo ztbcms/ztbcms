@@ -59,7 +59,7 @@ $paginationFiles = [
     'app/admin/service/AdminMessageService.php' => [1, 1],
     'app/admin/controller/Logs.php' => [2, 2],
     'app/admin/service/UserOperateLogService.php' => [1, 1],
-    'app/common/controller/cron/Dashboard.php' => [2, 2],
+    'app/admin/controller/cron/Dashboard.php' => [2, 2],
     'app/admin/controller/email/Email.php' => [1, 1],
 ];
 
@@ -70,7 +70,7 @@ foreach ($paginationFiles as $relativePath => [$pageCount, $limitCount]) {
     assertPaginationSame($limitCount, substr_count($source, 'PaginationHelper::normalizeLimit('), $relativePath . ' 每页记录数归一化接入数量错误');
 }
 
-$cronSource = file_get_contents(dirname(__DIR__) . '/app/common/controller/cron/Dashboard.php');
+$cronSource = file_get_contents(dirname(__DIR__) . '/app/admin/controller/cron/Dashboard.php');
 assertPaginationTrue(
     strpos($cronSource, '$useTime > 0 ? round(1000 / $useTime, 1) : 0.0') !== false,
     'Cron 吞吐量计算缺少零耗时保护'

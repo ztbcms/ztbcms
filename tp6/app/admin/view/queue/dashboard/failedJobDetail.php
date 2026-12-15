@@ -75,7 +75,7 @@
                     this.loading = true;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/failedJobDetail')}",
+                        url: "{:api_url('/admin/queue.dashboard/failedJobDetail')}",
                         data: { _action: "getDetail", id: this.id },
                         dataType: "json",
                         type: "get",
@@ -98,7 +98,7 @@
                     if (!this.item || this.submitting) return;
                     layer.confirm("确认将该失败任务重新推入队列？", { title: "重试确认" }, function (index) {
                         layer.close(index);
-                        _this.submitAction("{:api_url('/common/queue.dashboard/retryFailedJob')}");
+                        _this.submitAction("{:api_url('/admin/queue.dashboard/retryFailedJob')}");
                     });
                 },
                 doDelete: function () {
@@ -106,7 +106,7 @@
                     if (!this.item || this.submitting) return;
                     layer.confirm("确认永久删除该失败任务？", { title: "删除确认" }, function (index) {
                         layer.close(index);
-                        _this.submitAction("{:api_url('/common/queue.dashboard/deleteFailedJob')}");
+                        _this.submitAction("{:api_url('/admin/queue.dashboard/deleteFailedJob')}");
                     });
                 },
                 submitAction: function (url) {

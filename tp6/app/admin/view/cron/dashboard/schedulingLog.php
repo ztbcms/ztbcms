@@ -101,7 +101,7 @@
                     data['page'] = this.currentPage
                     data['_action'] = 'getList'
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/schedulingLog')}",
+                        url: "{:api_url('/admin/cron.dashboard/schedulingLog')}",
                         data: data,
                         dataType: 'json',
                         type: 'get',

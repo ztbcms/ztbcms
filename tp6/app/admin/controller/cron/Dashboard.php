@@ -1,6 +1,6 @@
 <?php
 
-namespace app\common\controller\cron;
+namespace app\admin\controller\cron;
 
 use app\admin\controller\AdminController;
 use app\common\model\cron\CronConfigModel;

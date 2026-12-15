@@ -3,7 +3,7 @@
  * Author: jayinton
  */
 
-namespace app\common\controller\queue;
+namespace app\admin\controller\queue;
 
 use app\admin\controller\AdminController;
 use app\common\libs\helper\PaginationHelper;

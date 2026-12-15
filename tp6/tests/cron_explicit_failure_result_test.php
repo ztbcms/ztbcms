@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\cron\Dashboard;
+use app\admin\controller\cron\Dashboard;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronLogModel;

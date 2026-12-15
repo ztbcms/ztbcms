@@ -109,7 +109,7 @@
                     this.loading = true;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/monitorDetail')}",
+                        url: "{:api_url('/admin/queue.dashboard/monitorDetail')}",
                         data: { _action: "getDetail", id: this.id },
                         dataType: "json",
                         type: "get",

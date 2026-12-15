@@ -79,7 +79,7 @@
                         '_action': 'getCronStatus'
                     };
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/index')}",
+                        url: "{:api_url('/admin/cron.dashboard/index')}",
                         data: data,
                         dataType: 'json',
                         type: 'get',
@@ -106,7 +106,7 @@
                         '_action': 'setCronEnable'
                     };
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/index')}",
+                        url: "{:api_url('/admin/cron.dashboard/index')}",
                         data: data,
                         dataType: 'json',
                         type: 'post',
@@ -133,7 +133,7 @@
                         '_action' : 'setCronSecretKey'
                     };
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/index')}",
+                        url: "{:api_url('/admin/cron.dashboard/index')}",
                         data: data,
                         dataType: 'json',
                         type: 'post',
