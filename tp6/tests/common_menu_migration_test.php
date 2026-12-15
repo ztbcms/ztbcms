@@ -543,9 +543,12 @@ try {
         ['id' => 201, 'role_id' => 2, 'app' => 'common', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 1],
         ['id' => 202, 'role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 1],
         ['id' => 203, 'role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 0],
-        // 多条同路由源授权（无既有目标行），status 混合（0 和 1）
+        // 多条源授权（无既有目标行），status 混合（0 和 1）
         ['id' => 301, 'role_id' => 2, 'app' => 'common', 'controller' => 'upload.upload', 'action' => 'setting', 'status' => 0],
         ['id' => 302, 'role_id' => 2, 'app' => 'common', 'controller' => 'upload.Upload', 'action' => 'setting', 'status' => 1],
+        // 仅存在多条目标授权（无源授权）时的冗余去重与快照精确回滚
+        ['id' => 401, 'role_id' => 2, 'app' => 'admin', 'controller' => 'queue.dashboard', 'action' => 'index', 'status' => 1],
+        ['id' => 402, 'role_id' => 2, 'app' => 'admin', 'controller' => 'queue.dashboard', 'action' => 'index', 'status' => 0],
     ]);
     $edgeBeforeMenus = Db::name('menu')->order('id', 'ASC')->select()->toArray();
     $edgeBeforeAccesses = Db::name('access')->order('id', 'ASC')->select()->toArray();
@@ -553,9 +556,9 @@ try {
 
     $edgeExec = $migrator->execute(false, $edgeSnapshot);
     assertCommonMigration($edgeExec['status'] === true, '边界场景正向迁移应成功: ' . ($edgeExec['msg'] ?? ''));
-    // 历史 index{id} 授权必须在第一次执行即完成迁移，第二次执行零变更
+    // 历史 index{id} 授权与纯目标重复授权必须在第一次执行即收敛，第二次执行零变更
     $edgeSecond = $migrator->execute(false);
-    assertCommonMigration(($edgeSecond['data']['summary']['executable'] ?? -1) === 0, '含历史 index{id} 目录授权的场景第一次执行后必须完全幂等');
+    assertCommonMigration(($edgeSecond['data']['summary']['executable'] ?? -1) === 0, '含历史 index{id} 与纯目标重复授权的场景第一次执行后必须完全幂等');
     $migratedRootAcc = Db::name('access')->where('id', 101)->find();
     assertCommonMigration(
         $migratedRootAcc['app'] === 'admin'
@@ -577,6 +580,33 @@ try {
         ->select()
         ->toArray();
     assertCommonMigration(count($settingAccRows) === 1 && (int) $settingAccRows[0]['status'] === 1, '多条源授权混合状态合并后应保留唯一有效行');
+    // 纯多条目标授权应去重为唯一有效行（保留 id=401，删除 id=402）
+    $queueAccRows = Db::name('access')
+        ->where('role_id', 2)
+        ->whereRaw("LOWER(controller) = 'queue.dashboard' AND LOWER(action) = 'index'")
+        ->select()
+        ->toArray();
+    assertCommonMigration(count($queueAccRows) === 1 && (int) $queueAccRows[0]['id'] === 401 && (int) $queueAccRows[0]['status'] === 1, '纯目标多条重复授权应去重保留唯一有效行 id=401');
+
+    // 去重保留主行（id=202，迁移时未经 update）被禁用、改角色、改路由或删除时，快照回滚必须阻断
+    Db::name('access')->where('id', 202)->update(['status' => 0]);
+    $keptDisabledRollback = $migrator->analyze(true, $edgeSnapshot);
+    assertCommonMigration($keptDisabledRollback['status'] === false && ($keptDisabledRollback['data']['summary']['conflict'] ?? 0) >= 1, '保留主行被禁用后快照回滚必须阻断');
+
+    Db::name('access')->where('id', 202)->update(['status' => 1, 'role_id' => 3]);
+    $keptRoleChangedRollback = $migrator->analyze(true, $edgeSnapshot);
+    assertCommonMigration($keptRoleChangedRollback['status'] === false && ($keptRoleChangedRollback['data']['summary']['conflict'] ?? 0) >= 1, '保留主行修改 role_id 后快照回滚必须阻断');
+
+    Db::name('access')->where('id', 202)->update(['role_id' => 2, 'action' => 'cron']);
+    $keptRouteChangedRollback = $migrator->analyze(true, $edgeSnapshot);
+    assertCommonMigration($keptRouteChangedRollback['status'] === false && ($keptRouteChangedRollback['data']['summary']['conflict'] ?? 0) >= 1, '保留主行修改路由后快照回滚必须阻断');
+
+    Db::name('access')->where('id', 202)->delete();
+    $keptDeletedRollback = $migrator->analyze(true, $edgeSnapshot);
+    assertCommonMigration($keptDeletedRollback['status'] === false && ($keptDeletedRollback['data']['summary']['conflict'] ?? 0) >= 1, '保留主行被撤销删除后快照回滚必须阻断');
+
+    // 还原主行 id=202 后继续验证主键占用阻断与完整恢复
+    Db::name('access')->insert(['id' => 202, 'role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 1]);
 
     // 占用被删主键 id=301 后，快照回滚必须检测冲突并阻断
     Db::name('access')->insert(['id' => 301, 'role_id' => 3, 'app' => 'demo', 'controller' => 'other', 'action' => 'index', 'status' => 1]);
@@ -584,7 +614,7 @@ try {
     assertCommonMigration($pkCollisionRollback['status'] === false && ($pkCollisionRollback['data']['summary']['conflict'] ?? 0) >= 1, '原授权主键被占用时必须阻断快照回滚');
     Db::name('access')->where('id', 301)->delete();
 
-    // 正常执行快照回滚，完整集合（含主键、大小写与状态）必须与迁移前 100% 逐字段一致
+    // 正常执行快照回滚，完整集合（含主键、大小写与状态）必须与迁移前 100% 逐字段一致，且重复回滚幂等
     $edgeRollback = $migrator->execute(true, $edgeSnapshot);
     assertCommonMigration($edgeRollback['status'] === true, '边界场景快照回滚应成功: ' . ($edgeRollback['msg'] ?? ''));
     assertCommonMigration(
@@ -592,6 +622,8 @@ try {
         && Db::name('access')->order('id', 'ASC')->select()->toArray() === $edgeBeforeAccesses,
         '边界场景快照精确回滚后菜单与授权全集必须与迁移前逐字段一致'
     );
+    $edgeRollbackAgain = $migrator->execute(true, $edgeSnapshot);
+    assertCommonMigration($edgeRollbackAgain['status'] === true && ($edgeRollbackAgain['data']['summary']['executable'] ?? -1) === 0, '边界场景重复快照回滚必须幂等');
 
     // 9.2 无快照通用逆向回滚（admin -> common）
     $migrator->execute(false);

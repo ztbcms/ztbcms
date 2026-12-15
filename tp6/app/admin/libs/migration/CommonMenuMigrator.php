@@ -447,11 +447,16 @@ class CommonMenuMigrator extends BaseService
         $snapshotError = null;
         $preservedTempSnapshot = null;
         if ($tempSnapshotPath !== null && $snapshotPath !== null) {
-            $publishRes = $this->publishSnapshotFile($tempSnapshotPath, $snapshotPath, $overwriteSnapshot);
-            if ($publishRes['ok']) {
-                $snapshotWritten = true;
-            } else {
-                $snapshotError = $publishRes['error'];
+            try {
+                $publishRes = $this->publishSnapshotFile($tempSnapshotPath, $snapshotPath, $overwriteSnapshot);
+                if ($publishRes['ok']) {
+                    $snapshotWritten = true;
+                } else {
+                    $snapshotError = $publishRes['error'];
+                    $preservedTempSnapshot = is_file($tempSnapshotPath) ? $tempSnapshotPath : null;
+                }
+            } catch (Throwable $e) {
+                $snapshotError = $e->getMessage();
                 $preservedTempSnapshot = is_file($tempSnapshotPath) ? $tempSnapshotPath : null;
             }
         }
@@ -891,16 +896,14 @@ class CommonMenuMigrator extends BaseService
         $accessOperations = [];
         foreach ($accessGroups as $group) {
             $rows = $group['rows'];
-            if (empty($group['has_source'])) {
-                foreach ($rows as $rowItem) {
-                    $acc = $rowItem['access'];
-                    $accessUnchanged[] = [
-                        'access_id' => $acc['id'],
-                        'role_id'   => $acc['role_id'],
-                        'route'     => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
-                        'status'    => $acc['status'],
-                    ];
-                }
+            if (empty($group['has_source']) && count($rows) === 1) {
+                $acc = $rows[0]['access'];
+                $accessUnchanged[] = [
+                    'access_id' => $acc['id'],
+                    'role_id'   => $acc['role_id'],
+                    'route'     => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
+                    'status'    => $acc['status'],
+                ];
                 continue;
             }
 
@@ -921,6 +924,14 @@ class CommonMenuMigrator extends BaseService
             $targetCtrl = $keeperItem['is_source'] ? $group['dst_controller'] : $keeper['controller'];
             $targetAct = $keeperItem['is_source'] ? $group['dst_action'] : $keeper['action'];
             $keeperNeedsUpdate = $keeperItem['is_source'] || ((int) $keeper['status'] !== $mergedStatus);
+            $keptPostIdentity = [
+                'access_id'  => (int) $keeper['id'],
+                'role_id'    => (int) $keeper['role_id'],
+                'app'        => $targetApp,
+                'controller' => $targetCtrl,
+                'action'     => $targetAct,
+                'status'     => $mergedStatus,
+            ];
 
             if ($keeperNeedsUpdate) {
                 $accessOperations[] = [
@@ -969,6 +980,7 @@ class CommonMenuMigrator extends BaseService
                     'old_route'      => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
                     'new_route'      => $this->routeText($targetApp, $targetCtrl, $targetAct),
                     'kept_access_id' => $keeper['id'],
+                    'kept_access'    => $keptPostIdentity,
                 ];
             }
         }
@@ -1224,6 +1236,26 @@ class CommonMenuMigrator extends BaseService
                     }
                 }
             } elseif ($op === 'delete_duplicate') {
+                $keptAccess = null;
+                if (isset($entry['kept_access']) && is_array($entry['kept_access'])) {
+                    $keptAccess = [
+                        'access_id'  => (int) ($entry['kept_access']['access_id'] ?? 0),
+                        'role_id'    => (int) ($entry['kept_access']['role_id'] ?? $entry['role_id']),
+                        'app'        => (string) ($entry['kept_access']['app'] ?? $entry['new_app']),
+                        'controller' => (string) ($entry['kept_access']['controller'] ?? $entry['new_controller']),
+                        'action'     => (string) ($entry['kept_access']['action'] ?? $entry['new_action']),
+                        'status'     => (int) ($entry['kept_access']['status'] ?? ($entry['new_status'] ?? $entry['old_status'])),
+                    ];
+                } elseif (isset($entry['kept_access_id']) && (int) $entry['kept_access_id'] > 0) {
+                    $keptAccess = [
+                        'access_id'  => (int) $entry['kept_access_id'],
+                        'role_id'    => (int) $entry['role_id'],
+                        'app'        => (string) $entry['new_app'],
+                        'controller' => (string) $entry['new_controller'],
+                        'action'     => (string) $entry['new_action'],
+                        'status'     => (int) ($entry['new_status'] ?? $entry['old_status']),
+                    ];
+                }
                 $deletedEntries[$accessId] = [
                     'access_id'      => $accessId,
                     'role_id'        => (int) $entry['role_id'],
@@ -1235,6 +1267,7 @@ class CommonMenuMigrator extends BaseService
                     'new_app'        => (string) $entry['new_app'],
                     'new_controller' => (string) $entry['new_controller'],
                     'new_action'     => (string) $entry['new_action'],
+                    'kept_access'    => $keptAccess,
                 ];
             }
         }
@@ -1324,6 +1357,7 @@ class CommonMenuMigrator extends BaseService
             ];
         }
 
+        $checkedKeptIds = [];
         foreach ($deletedEntries as $accessId => $entry) {
             $roleId = $entry['role_id'];
             $expectedOldRoute = $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']);
@@ -1362,6 +1396,58 @@ class CommonMenuMigrator extends BaseService
                     ),
                 ];
                 continue;
+            }
+
+            // 校验去重时未经 update 的保留主行，防止管理员已撤销或改写主行后回滚误恢复旧权限
+            $kept = $entry['kept_access'] ?? null;
+            if ($kept !== null && $kept['access_id'] > 0 && !isset($mergedUpdateEntries[$kept['access_id']])) {
+                $keptId = $kept['access_id'];
+                if (!isset($checkedKeptIds[$keptId])) {
+                    $keptRoute = $this->routeText($kept['app'], $kept['controller'], $kept['action']);
+                    if (!isset($accessById[$keptId])) {
+                        $checkedKeptIds[$keptId] = false;
+                        $conflicts[] = [
+                            'scope'     => 'access',
+                            'menu_id'   => null,
+                            'type'      => null,
+                            'path'      => "role_id={$kept['role_id']} access#{$keptId}",
+                            'old_route' => '(missing)',
+                            'new_route' => $keptRoute,
+                            'message'   => "去重保留主授权记录 #{$keptId}（role_id={$kept['role_id']}, {$keptRoute}, status={$kept['status']}）已不存在（可能已被人工撤销），已阻止回滚以避免恢复已撤销权限",
+                        ];
+                    } else {
+                        $keptCurrent = $accessById[$keptId];
+                        $keptMatches = (int) $keptCurrent['role_id'] === (int) $kept['role_id']
+                            && $keptCurrent['app'] === $kept['app']
+                            && $keptCurrent['controller'] === $kept['controller']
+                            && $keptCurrent['action'] === $kept['action']
+                            && (int) $keptCurrent['status'] === (int) $kept['status'];
+                        $checkedKeptIds[$keptId] = $keptMatches;
+                        if (!$keptMatches) {
+                            $conflicts[] = [
+                                'scope'     => 'access',
+                                'menu_id'   => null,
+                                'type'      => null,
+                                'path'      => "role_id={$kept['role_id']} access#{$keptId}",
+                                'old_route' => $this->routeText($keptCurrent['app'], $keptCurrent['controller'], $keptCurrent['action']),
+                                'new_route' => $keptRoute,
+                                'message'   => sprintf(
+                                    '去重保留主授权记录 #%d 当前为 (role_id=%d, %s, status=%d)，与快照预期 (role_id=%d, %s, status=%d) 不一致，已阻止回滚以避免恢复已修改/撤销权限',
+                                    $keptId,
+                                    $keptCurrent['role_id'],
+                                    $this->routeText($keptCurrent['app'], $keptCurrent['controller'], $keptCurrent['action']),
+                                    $keptCurrent['status'],
+                                    $kept['role_id'],
+                                    $keptRoute,
+                                    $kept['status']
+                                ),
+                            ];
+                        }
+                    }
+                }
+                if ($checkedKeptIds[$keptId] === false) {
+                    continue;
+                }
             }
 
             $accessOperations[] = [
