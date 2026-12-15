@@ -216,16 +216,16 @@ curl --get "https://your-domain/api/cron/run" --data-urlencode "cron_secret_key=
 ### 从旧入口 `/common/cron.index/index` 切换指引
 
 > [!IMPORTANT]
-> 为配合 `common` 应用关闭 Web 入口，外部 HTTP 调度请尽快切换为 `/api/cron/run?cron_secret_key={secret_key}`，或在具备服务器 crontab 权限时直接改用 CLI 命令 `php think cron:run`（推荐，无需配置 HTTP 密钥且不受 Web 超时限制）。
+> 随 `#136` 关闭 `common` 应用 Web 入口，原旧入口 `tp6/app/common/controller/cron/Index.php`（`/common/cron.index/index`）已正式移除，访问将返回 `404`。外部调度请切换为独立 HTTP 入口 `/api/cron/run?cron_secret_key={secret_key}`，或在具备服务器 crontab 权限时改用 CLI 命令 `php think cron:run`（推荐，无需配置 HTTP 密钥且不受 Web 超时限制）。
 
 **单调度源切换步骤（切勿长期同时启用新旧两个调度源）：**
 
-1. **推荐切换至 CLI 调度**：先停用外部针对 `/common/cron.index/index` 的 HTTP 定时器，再在服务器 crontab 中添加：
+1. **推荐切换至 CLI 调度**：确认已停用外部针对 `/common/cron.index/index` 的 HTTP 定时器，在服务器 crontab 中添加：
    ```cron
    * * * * * cd /path/to/ztbcms/tp6 && php think cron:run >> /dev/null 2>&1
    ```
    随后可在后台「系统管理 → 计划任务 → 概况」中清空 `secret_key` 以关闭 HTTP 调度暴露面。
-2. **保留 HTTP 调度并切换至新地址**：先停用旧定时器 `/common/cron.index/index`，再启用指向 `/api/cron/run?cron_secret_key={secret_key}` 的新定时器；观察「调度日志」与「任务日志」确认仅有一条周期调度记录稳定写入。
+2. **保留 HTTP 调度并切换至新地址**：停用并清理旧定时器 `/common/cron.index/index`，启用指向 `/api/cron/run?cron_secret_key={secret_key}` 的新定时器；观察「调度日志」与「任务日志」确认仅有一条周期调度记录稳定写入。
 
 ## 数据表说明
 

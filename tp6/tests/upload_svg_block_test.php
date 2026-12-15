@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\upload\Api as UploadApi;
+use app\api\controller\Upload as UploadApi;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\upload\UploadService;
 use think\App;
