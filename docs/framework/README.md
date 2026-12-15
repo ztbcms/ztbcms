@@ -25,6 +25,7 @@ ZTBCMS 框架文档，说明安装、模块机制、组件和开发约定。本�
 - [后端开发](./dev-guides/backend.md)
 - [路由](./dev-guides/RouteGuide.md)
 - [数据库迁移](./dev-guides/MigrateGuide.md)
+- [`common` 管理页迁入 `admin` 升级指引](./dev-guides/CommonWebMigration.md)
 - [php think 命令速查](./dev-guides/ThinkCommand.md)
 - [API 模块](../../tp6/app/api/README.md)
 
