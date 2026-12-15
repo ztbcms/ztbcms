@@ -31,8 +31,8 @@ return [
     // 禁止URL访问的应用列表（自动多应用模式有效）
     'deny_app_list'    => demo_enabled() ? [] : ['demo'],
 
-    // 异常页面的模板文件
-    'exception_tmpl'   => app()->getAppPath() . 'common/view/tpl_exception.php',
+    // 异常页面的模板文件（使用 getBasePath() 避免多应用切换后拼接出子应用路径）
+    'exception_tmpl'   => app()->getBasePath() . 'common/view/tpl_exception.php',
 
     // 错误显示信息,非调试模式有效
     'error_message'    => '页面错误！请稍后再试～',
