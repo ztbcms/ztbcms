@@ -40,7 +40,7 @@ class RbacService extends BaseService
         }
         $cache_key = 'RbacService_getRoleAccessList_rold_id_'.$role_id;
         $cache_data = Cache::get($cache_key);
-        if (!empty($cache_data)) {
+        if ($this->isValidRoleAccessCache($cache_data)) {
             return self::createReturn(true, $cache_data);
         }
         //查询出该角色拥有的全部权限列表
@@ -55,6 +55,43 @@ class RbacService extends BaseService
         }
         Cache::tag(self::CacheTagName)->set($cache_key, $accessList);
         return self::createReturn(true, $accessList);
+    }
+
+    /**
+     * 校验角色权限缓存结构是否有效（允许空权限数组 []，拒绝非数组、空中间层或键值不一致的损坏结构）
+     *
+     * @param mixed $cacheData 缓存读取结果
+     * @return bool
+     */
+    private function isValidRoleAccessCache($cacheData): bool
+    {
+        if (!is_array($cacheData)) {
+            return false;
+        }
+        foreach ($cacheData as $appKey => $controllers) {
+            if (!is_array($controllers) || $controllers === []) {
+                return false;
+            }
+            $appStr = (string) $appKey;
+            if (strtolower($appStr) !== $appStr) {
+                return false;
+            }
+            foreach ($controllers as $controllerKey => $actions) {
+                if (!is_array($actions) || $actions === []) {
+                    return false;
+                }
+                $controllerStr = (string) $controllerKey;
+                if (strtolower($controllerStr) !== $controllerStr) {
+                    return false;
+                }
+                foreach ($actions as $actionKey => $actionValue) {
+                    if (!is_string($actionValue) || (string) $actionKey !== $actionValue || strtolower($actionValue) !== $actionValue) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     /**
