@@ -1,6 +1,6 @@
 <?php
 
-namespace app\common\controller\upload;
+namespace app\admin\controller\upload;
 
 
 use think\facade\View;

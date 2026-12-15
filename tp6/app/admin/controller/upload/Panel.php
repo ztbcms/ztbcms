@@ -4,7 +4,7 @@
  * User: zhlhuang
  */
 
-namespace app\common\controller\upload;
+namespace app\admin\controller\upload;
 
 use think\facade\View;
 use think\Request;
@@ -15,7 +15,7 @@ use app\common\model\upload\AttachmentModel;
 /**
  * 上传面板
  *
- * @package app\common\controller\upload
+ * @package app\admin\controller\upload
  */
 class Panel extends AdminController
 {

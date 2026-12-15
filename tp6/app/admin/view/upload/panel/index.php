@@ -212,7 +212,7 @@
                             module: this.group_type //视频类型文件
                         };
                         $.ajax({
-                            url: "{:api_url('common/upload.panel/getFilesByGroupIdList')}",
+                            url: "{:api_url('admin/upload.panel/getFilesByGroupIdList')}",
                             data: where,
                             dataType: 'json',
                             type: 'get',
@@ -309,7 +309,7 @@
                         }
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.upload/getUploadToken')}",
+                                url: "{:api_url('admin/upload.upload/getUploadToken')}",
                                 type: 'GET',
                                 success: function(res) {
                                     if (res.status && res.data && res.data.token) {
@@ -526,7 +526,7 @@
                     getGalleryGroup: function() {
                         var that = this;
                         $.ajax({
-                            url: "{:api_url('common/upload.panel/getGalleryGroup')}",
+                            url: "{:api_url('admin/upload.panel/getGalleryGroup')}",
                             dataType: 'json',
                             data: {
                                 group_type: that.group_type
@@ -549,7 +549,7 @@
                             beforeClose: function(action, instance, done) {
                                 if (action == 'confirm') {
                                     $.ajax({
-                                        url: "{:api_url('common/upload.panel/addGalleryGroup')}",
+                                        url: "{:api_url('admin/upload.panel/addGalleryGroup')}",
                                         dataType: "json",
                                         type: "post",
                                         data: {
@@ -592,7 +592,7 @@
                             beforeClose: function(action, instance, done) {
                                 if (action == 'confirm') {
                                     $.ajax({
-                                        url: "{:api_url('common/upload.panel/editGalleryGroup')}",
+                                        url: "{:api_url('admin/upload.panel/editGalleryGroup')}",
                                         dataType: "json",
                                         type: "post",
                                         data: {
@@ -631,7 +631,7 @@
                                 group_id: group_id
                             };
                             $.ajax({
-                                url: "{:api_url('common/upload.panel/delGalleryGroup')}",
+                                url: "{:api_url('admin/upload.panel/delGalleryGroup')}",
                                 dataType: 'json',
                                 type: 'post',
                                 data: data,
@@ -661,7 +661,7 @@
                             files.push(this.selectdFileList[i])
                         }
                         $.ajax({
-                            url: "{:api_url('common/upload.panel/moveGalleryGroup')}",
+                            url: "{:api_url('admin/upload.panel/moveGalleryGroup')}",
                             data: {
                                 files: files,
                                 group_id: this.move_group_id
@@ -720,7 +720,7 @@
                             files.push(this.selectdFileList[i])
                         }
                         $.ajax({
-                            url: "{:api_url('common/upload.panel/deleteFiles')}",
+                            url: "{:api_url('admin/upload.panel/deleteFiles')}",
                             data: {
                                 files: files
                             },

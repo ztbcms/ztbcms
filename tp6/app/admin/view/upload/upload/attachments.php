@@ -145,7 +145,7 @@
             },
             computed: {
                 request_url: function() {
-                    return "{:api_Url('/common/upload.Upload/attachments')}"
+                    return "{:api_url('/admin/upload.upload/attachments')}"
                 }
             },
             mounted: function() {

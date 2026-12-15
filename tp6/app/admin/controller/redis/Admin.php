@@ -3,7 +3,7 @@
  * Author: Jayin Tuang <tonjayin@gmail.com>
  */
 
-namespace app\common\controller\redis;
+namespace app\admin\controller\redis;
 
 use app\admin\controller\AdminController;
 use app\common\libs\redis\RedisFactory;

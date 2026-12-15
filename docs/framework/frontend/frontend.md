@@ -166,7 +166,7 @@ methods: {
         layer.open({
             type: 2,
             title: '选择图片',
-            content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+            content: "{:api_url('admin/upload.panel/index')}?module=image&max_select=1",
             area: ['720px', '550px']
         });
     }

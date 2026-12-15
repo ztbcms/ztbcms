@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\redis\Admin;
+use app\admin\controller\redis\Admin;
 use app\common\libs\redis\RedisFactory;
 use think\App;
 use think\facade\Config;
@@ -54,7 +54,7 @@ $originalInstances = $instanceProp->getValue(null);
 
 try {
     // 1. 源码拼写检查：确保连接失败分支不再使用 'runing'
-    $adminSource = file_get_contents(dirname(__DIR__) . '/app/common/controller/redis/Admin.php');
+    $adminSource = file_get_contents(dirname(__DIR__) . '/app/admin/controller/redis/Admin.php');
     assertRedisAdminRunningKey(
         is_string($adminSource) && strpos($adminSource, "'runing'") === false,
         "Admin.php 不应再包含拼写错误的 'runing' 键名"
