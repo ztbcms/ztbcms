@@ -29,7 +29,7 @@ class CronConfigModel extends Model
         $secretKey = (string) ($cronConfig[CronConfigModel::KEY_ENABLE_SECRET_KEY] ?? '');
         $cronEntryUrl = CronService::isBlankSecretKey($secretKey)
             ? ''
-            : api_url('/common/cron.index/index', ['cron_secret_key' => $secretKey]);
+            : api_url('/api/cron/run', ['cron_secret_key' => $secretKey]);
         return [
             'cron_config' => $cronConfig,
             'cron_status' => $cronStatus,

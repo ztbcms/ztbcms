@@ -6,7 +6,9 @@ use app\BaseController;
 use app\common\service\cron\CronService;
 
 /**
- * 计划任务调度控制器
+ * 计划任务调度控制器（旧地址兼容过渡，待关闭 common Web 入口后移除）
+ *
+ * @deprecated 请改用独立 HTTP 入口 /api/cron/run?cron_secret_key={secret_key} 或 CLI 命令 `php think cron:run`
  */
 class Index extends BaseController
 {

@@ -68,7 +68,7 @@
 | `/common/upload.panel/delGalleryGroup` | `/admin/upload.panel/delGalleryGroup` | 上传面板删除分组 |
 | `/common/upload.panel/moveGalleryGroup` | `/admin/upload.panel/moveGalleryGroup` | 上传面板移动分组 |
 | `/common/upload.panel/deleteFiles` | `/admin/upload.panel/deleteFiles` | 上传面板删除附件 |
-| `/common/cron.index/index?cron_secret_key=...` | 独立 HTTP Cron 调度入口（或改用 CLI `php think cron:run`） | 外部定时调度入口，切换时请仅启用单一调度源 |
+| `/common/cron.index/index?cron_secret_key=...` | `GET /api/cron/run?cron_secret_key=...`（或改用 CLI `php think cron:run`） | 外部定时调度入口，切换时请先停用旧源再启用新源（详见 [Cron 组件文档](../components/CronComponent.md#从旧入口-commoncronindexindex-切换指引)） |
 | `/common/upload.api/getUploadConfig` | `GET /api/upload/config` | 已在 `#131` 迁至 `api` 应用，详见 [上传组件使用教程](../components/UPLOAD_GUIDE.md) |
 | `/common/upload.api/upload` | `POST /api/upload/file` | 已在 `#131` 迁至 `api` 应用 |
 | `/common/upload.api/uploadLocalDirect` | `POST /api/upload/local-direct` | 已在 `#131` 迁至 `api` 应用 |
