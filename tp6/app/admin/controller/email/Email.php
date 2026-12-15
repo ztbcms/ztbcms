@@ -3,7 +3,7 @@
  * Author: jayinton
  */
 
-namespace app\common\controller\email;
+namespace app\admin\controller\email;
 
 
 use app\admin\service\AdminConfigService;

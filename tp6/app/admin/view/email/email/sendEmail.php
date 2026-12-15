@@ -32,7 +32,7 @@
             props: [],
             data: function() {
                 return {
-                    request_url: "{:api_url('/common/email.Email/sendEmail')}",
+                    request_url: "{:api_url('/admin/email.Email/sendEmail')}",
                     formData: {
                         to_email: "",
                         subject: "",

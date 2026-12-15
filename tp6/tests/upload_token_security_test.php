@@ -3,20 +3,47 @@
 use app\admin\service\AdminUserService;
 use app\api\controller\BaseApi;
 use app\api\middleware\ApiAuth;
+use app\admin\controller\upload\Upload as UploadController;
 use app\common\controller\upload\Api as UploadApi;
-use app\common\controller\upload\Upload as UploadController;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\jwt\JwtService;
 use think\App;
 use think\facade\Config;
+use think\facade\Db;
 use think\facade\Session;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
+require_once __DIR__ . '/helpers/TestCacheHelper.php';
 
 $app = new App(dirname(__DIR__));
 $app->initialize();
 
 error_reporting(E_ALL);
+
+$testCacheDir = sys_get_temp_dir() . '/ztbcms_upload_token_security_test_' . getmypid() . '_' . bin2hex(random_bytes(4));
+mkdir($testCacheDir, 0755, true);
+configureIsolatedTestFileCache($testCacheDir);
+
+Config::set([
+    'default'         => 'upload_token_security_test',
+    'auto_timestamp'  => false,
+    'datetime_format' => 'Y-m-d H:i:s',
+    'connections'     => [
+        'upload_token_security_test' => [
+            'type'          => 'sqlite',
+            'database'      => ':memory:',
+            'prefix'        => '',
+            'fields_strict' => true,
+        ],
+    ],
+], 'database');
+Db::execute('CREATE TABLE config (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    varname VARCHAR(128) NOT NULL DEFAULT "",
+    info VARCHAR(255) NOT NULL DEFAULT "",
+    groupid INTEGER NOT NULL DEFAULT 1,
+    value TEXT
+)');
 
 /**
  * 断言条件成立
@@ -309,10 +336,10 @@ $collectRoutes = function (array $items) use (&$collectRoutes, &$routes) {
     }
 };
 $collectRoutes($menuTree);
-assertUploadSecurity(in_array('common/upload.upload/getUploadToken', $routes, true), 'common/install/Menu.php 应包含 getUploadToken 路由');
+assertUploadSecurity(in_array('admin/upload.upload/getUploadToken', $routes, true), 'common/install/Menu.php 应包含迁入 admin 后的 getUploadToken 路由');
 assertUploadSecurity(!in_array('common/upload.upload/demo', $routes, true), 'common/install/Menu.php 不应再包含已迁移的 demo 路由');
 assertUploadSecurity(!in_array('common/upload.upload/directUploadDemo', $routes, true), 'common/install/Menu.php 不应再包含已迁移的 directUploadDemo 路由');
-assertUploadSecurity(!$uploadRef->hasMethod('demo') && !$uploadRef->hasMethod('directUploadDemo'), 'common Upload 控制器应移除已迁移的示例方法');
+assertUploadSecurity(!$uploadRef->hasMethod('demo') && !$uploadRef->hasMethod('directUploadDemo'), 'admin Upload 控制器应不包含已迁移的示例方法');
 
 $demoMenuTree = require dirname(__DIR__) . '/app/demo/install/Menu.php';
 $demoRoutesList = [];
@@ -331,3 +358,14 @@ assertUploadSecurity(in_array('demo/admin.upload/demo', $demoRoutesList, true), 
 assertUploadSecurity(in_array('demo/admin.upload/directUploadDemo', $demoRoutesList, true), 'demo/install/Menu.php 应包含 demo/admin.upload/directUploadDemo 路由');
 
 echo "upload_token_security_test passed\n";
+
+if (is_dir($testCacheDir)) {
+    $it = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($testCacheDir, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST
+    );
+    foreach ($it as $file) {
+        $file->isDir() ? @rmdir($file->getPathname()) : @unlink($file->getPathname());
+    }
+    @rmdir($testCacheDir);
+}

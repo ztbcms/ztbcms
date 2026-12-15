@@ -57,7 +57,7 @@
             props: [],
             data: function() {
                 return {
-                    request_url: "{:api_url('/common/email.Email/config')}",
+                    request_url: "{:api_url('/admin/email.Email/config')}",
                     formData: {
                         mail_server: "",
                         mail_port: "",

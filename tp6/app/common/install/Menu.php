@@ -118,25 +118,25 @@ return array(
                 ]
             ],
             [
-                "route" => "common/upload.upload/setting",
+                "route" => "admin/upload.upload/setting",
                 "type" => 0,
                 "status" => 1,
                 "name" => "上传管理",
                 "child" => [
                     [
-                        "route" => "common/upload.upload/setting",
+                        "route" => "admin/upload.upload/setting",
                         "type" => 1,
                         "status" => 1,
                         "name" => "上传配置",
                     ],
                     [
-                        "route" => "common/upload.upload/attachments",
+                        "route" => "admin/upload.upload/attachments",
                         "type" => 1,
                         "status" => 1,
                         "name" => "附件管理",
                     ],
                     [
-                        "route" => "common/upload.upload/getUploadToken",
+                        "route" => "admin/upload.upload/getUploadToken",
                         "type" => 1,
                         "status" => 0,
                         "name" => "获取上传凭证",
@@ -144,25 +144,25 @@ return array(
                 ]
             ],
             [
-                "route" => "common/email.Email/config",
+                "route" => "admin/email.Email/config",
                 "type" => 0,
                 "status" => 1,
                 "name" => "邮件服务",
                 "child" => [
                     [
-                        "route" => "common/email.Email/config",
+                        "route" => "admin/email.Email/config",
                         "type" => 1,
                         "status" => 1,
                         "name" => "配置",
                     ],
                     [
-                        "route" => "common/email.Email/sendLog",
+                        "route" => "admin/email.Email/sendLog",
                         "type" => 1,
                         "status" => 1,
                         "name" => "发送日志",
                     ],
                     [
-                        "route" => "common/email.Email/sendEmail",
+                        "route" => "admin/email.Email/sendEmail",
                         "type" => 1,
                         "status" => 0,
                         "name" => "发送邮件",
@@ -170,7 +170,7 @@ return array(
                 ]
             ],
             [
-                "route" => "common/redis.Admin/dashboard",
+                "route" => "admin/redis.Admin/dashboard",
                 "type" => 1,
                 "status" => 1,
                 "name" => "Redis管理",

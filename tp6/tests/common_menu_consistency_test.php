@@ -131,8 +131,9 @@ try {
         'common/cron.dashboard/addOrEditCron',
         'common/cron.dashboard/runAction',
         'common/cron.dashboard/deleteCron',
-        'common/upload.upload/getUploadToken',
-        'common/email.Email/config',
+        'admin/upload.upload/getUploadToken',
+        'admin/email.Email/config',
+        'admin/redis.Admin/dashboard',
     ] as $requiredRoute) {
         assertCommonMenuConsistency(
             in_array($requiredRoute, $allRoutes, true),

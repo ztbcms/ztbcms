@@ -153,6 +153,30 @@ function flattenMenuNodes(array $tree): array
 }
 
 /**
+ * 构建存量旧版站点（迁入 admin 之前）的 26 个内置 common 菜单树，用于模拟升级前数据库状态
+ *
+ * @param array $currentTree 当前系统管理菜单树
+ * @return array
+ */
+function buildLegacyCommonMenuTree(array $currentTree): array
+{
+    $convert = function (array $items) use (&$convert): array {
+        $result = [];
+        foreach ($items as $item) {
+            if (!empty($item['route']) && strpos($item['route'], 'admin/') === 0) {
+                $item['route'] = 'common/' . substr($item['route'], strlen('admin/'));
+            }
+            if (!empty($item['child']) && is_array($item['child'])) {
+                $item['child'] = $convert($item['child']);
+            }
+            $result[] = $item;
+        }
+        return $result;
+    };
+    return $convert($currentTree);
+}
+
+/**
  * 运行 CLI 命令并捕获退出码与输出
  *
  * @param App   $app  应用实例
@@ -211,23 +235,35 @@ try {
     mkdir($cacheDir, 0755, true);
     configureIsolatedTestFileCache($cacheDir);
 
-    // 1. 核查权威映射表与 common/install/Menu.php 完全对齐
-    $commonMenuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
+    // 1. 核查权威映射表与系统管理内置菜单树（无论处于迁移前 common 或迁移后 admin）完全对齐
+    $repoCommonMenuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
+    $commonMenuTree = buildLegacyCommonMenuTree($repoCommonMenuTree);
+    $flatRepoNodes = flattenMenuNodes($repoCommonMenuTree);
     $flatNodes = flattenMenuNodes($commonMenuTree);
-    assertCommonMigration(count($flatNodes) === 26, 'common/install/Menu.php 应包含 26 个内置菜单节点');
+    assertCommonMigration(count($flatNodes) === 26, '系统管理内置菜单树应包含 26 个内置菜单节点');
 
-    $ruleIndex = [];
+    $ruleOldIndex = [];
+    $ruleNewIndex = [];
     foreach (CommonMenuMigrator::getRouteMappings() as $rule) {
-        $key = strtolower($rule['old_app'] . '/' . $rule['old_controller'] . '/' . $rule['old_action']);
+        $oldKey = strtolower($rule['old_app'] . '/' . $rule['old_controller'] . '/' . $rule['old_action']);
+        $newKey = strtolower($rule['new_app'] . '/' . $rule['new_controller'] . '/' . $rule['new_action']);
         foreach ($rule['allowed_types'] as $t) {
-            $ruleIndex[$t . '|' . $key] = $rule;
+            $ruleOldIndex[$t . '|' . $oldKey] = $rule;
+            $ruleNewIndex[$t . '|' . $newKey] = $rule;
         }
     }
     foreach ($flatNodes as $node) {
         $lookup = $node['type'] . '|' . strtolower($node['route']);
         assertCommonMigration(
-            isset($ruleIndex[$lookup]),
-            "CommonMenuMigrator 映射表缺少内置菜单节点：{$node['name']} ({$node['route']}, type={$node['type']})"
+            isset($ruleOldIndex[$lookup]),
+            "CommonMenuMigrator 旧路由映射表缺少内置菜单节点：{$node['name']} ({$node['route']}, type={$node['type']})"
+        );
+    }
+    foreach ($flatRepoNodes as $node) {
+        $lookup = $node['type'] . '|' . strtolower($node['route']);
+        assertCommonMigration(
+            isset($ruleOldIndex[$lookup]) || isset($ruleNewIndex[$lookup]),
+            "CommonMenuMigrator 映射表未覆盖仓库当前菜单节点：{$node['name']} ({$node['route']}, type={$node['type']})"
         );
     }
 

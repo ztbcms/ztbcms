@@ -1,6 +1,6 @@
 # ZTBCMS 上传组件使用教程
 
-本文档基于当前代码实现（`tp6/app/api/controller/Upload.php`、`tp6/app/api/route/app.php`、`tp6/app/common/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/common/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
+本文档基于当前代码实现（`tp6/app/api/controller/Upload.php`、`tp6/app/api/route/app.php`、`tp6/app/admin/controller/upload`、`tp6/app/common/service/upload`、`tp6/app/admin/view/upload`）整理，覆盖后台面板上传、前台 API 上传与直传流程。
 
 ## 1. 能力概览
 
@@ -8,7 +8,7 @@
 
 - 多类型文件：图片、视频、普通文件。
 - 多存储驱动：`Local`、`Aliyun`、`Qiniu`。
-- 统一上传面板：通过 `common/upload.panel/index` 按模块切换。
+- 统一上传面板：通过 `admin/upload.panel/index` 按模块切换。
 - 统一 API 上传：通过单一接口自动识别文件类型。
 - 直传能力：支持本地「经服务器中转」和云端直传后回写附件记录。
 
@@ -18,7 +18,7 @@
 
 历史组件 `select-image/select-video/select-file/select-ue-image` 已下线，统一改为 Iframe 面板：
 
-`/common/upload.panel/index?module=image|video|file`
+`/admin/upload.panel/index?module=image|video|file`
 
 可选参数：
 
@@ -34,7 +34,7 @@
 layer.open({
     type: 2,
     title: '选择图片',
-    content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+    content: "{:api_url('admin/upload.panel/index')}?module=image&max_select=1",
     area: ['720px', '550px']
 });
 
@@ -42,7 +42,7 @@ layer.open({
 layer.open({
     type: 2,
     title: '选择视频',
-    content: "{:api_url('common/upload.panel/index')}?module=video&max_select=5",
+    content: "{:api_url('admin/upload.panel/index')}?module=video&max_select=5",
     area: ['720px', '550px']
 });
 
@@ -50,7 +50,7 @@ layer.open({
 layer.open({
     type: 2,
     title: '选择文件',
-    content: "{:api_url('common/upload.panel/index')}?module=file&max_select=5",
+    content: "{:api_url('admin/upload.panel/index')}?module=file&max_select=5",
     area: ['720px', '550px']
 });
 ```
@@ -185,7 +185,7 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 
 后台页面可通过以下接口获取临时 JWT：
 
-- 路径：`GET /common/upload.upload/getUploadToken`
+- 路径：`GET /admin/upload.upload/getUploadToken`
 - 身份约束：仅从服务端后台登录态读取当前登录管理员 `id`，固定 `user_type=admin`，忽略请求参数中的 `user_id`、`user_type`。
 - 场景与用途隔离：使用独立的 `upload` JWT 场景（优先读取环境变量 `jwt.secret_key_upload`，未配置时回退默认密钥 `jwt.secret_key`）签发，并在载荷中声明 `purpose=upload`，仅可用于上传接口（含过渡期的旧地址），无法通过前台 `BaseApi` 接口鉴权。
 - 有效期：默认 5 分钟（300 秒），接口返回 `token`、`expire_time` 与 `ttl`，供前端在即将过期时自动刷新。

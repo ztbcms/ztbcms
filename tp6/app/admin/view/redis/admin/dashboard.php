@@ -86,7 +86,7 @@
             methods: {
                 getList: function () {
                     let that = this;
-                    let url = '{:api_url("/common/redis.Admin/dashboard")}';
+                    let url = '{:api_url("/admin/redis.Admin/dashboard")}';
                     let data = {};
                     data._action = 'getDashboard';
                     that.httpGet(url, data, function (res) {

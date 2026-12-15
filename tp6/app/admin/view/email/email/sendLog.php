@@ -29,7 +29,7 @@
                     <el-button type="primary" @click="getList" size="medium">
                         筛选
                     </el-button>
-                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'email.Email', 'sendEmail')){ ?>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'email.Email', 'sendEmail')){ ?>
                         <el-button type="success" @click="toSendEmail" size="medium">
                             发送邮件
                         </el-button>
@@ -122,7 +122,7 @@
         new Vue({
             el: '#app',
             data: {
-                request_url: "{:api_url('/common/email.Email/sendLog')}",
+                request_url: "{:api_url('/admin/email.Email/sendLog')}",
                 tableData: [],
                 pagination: {
                     page: 1,
@@ -194,7 +194,7 @@
                     layer.open({
                         type: 2,
                         title: '发送邮件',
-                        content: "{:api_url('/common/email.Email/sendEmail')}",
+                        content: "{:api_url('/admin/email.Email/sendEmail')}",
                         area: ['670px', '550px'],
                         end: function(){
                             that.getList()

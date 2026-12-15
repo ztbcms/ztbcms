@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\upload\Panel;
+use app\admin\controller\upload\Panel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\upload\UploadService;
 use think\App;
@@ -68,14 +68,14 @@ try {
         'AttachmentModel::MODULE_UE_IMAGE 常量应已移除'
     );
 
-    $viewFile = dirname(__DIR__) . '/app/common/view/upload/panel/imageUEUpload.php';
+    $viewFile = dirname(__DIR__) . '/app/admin/view/upload/panel/imageUEUpload.php';
     assertUploadPanelImageUEUpload(
         !file_exists($viewFile),
         'view/upload/panel/imageUEUpload.php 视图文件应已删除'
     );
 
     // 2. 验证 Panel.php 不再保留冗余的 AdminUserService、UploadService 导入及残留标识符
-    $panelSource = file_get_contents(dirname(__DIR__) . '/app/common/controller/upload/Panel.php');
+    $panelSource = file_get_contents(dirname(__DIR__) . '/app/admin/controller/upload/Panel.php');
     assertUploadPanelImageUEUpload(
         is_string($panelSource) && strpos($panelSource, 'AdminUserService') === false,
         'Panel.php 应移除仅被 imageUEUpload 使用的 AdminUserService 导入'

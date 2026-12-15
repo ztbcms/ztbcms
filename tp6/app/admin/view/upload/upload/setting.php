@@ -292,7 +292,7 @@
                 },
                 methods: {
                     getInfo() {
-                        this.httpGet(`{:api_url('common/upload.upload/setting')}`, {}, res => {
+                        this.httpGet(`{:api_url('admin/upload.upload/setting')}`, {}, res => {
                             if (res.status) {
                                 this.formData = res.data.config
                             }
@@ -303,7 +303,7 @@
                         this.$refs['elForm'].validate(function(valid) {
                             if (!valid) return;
                             $.ajax({
-                                url: "{:api_url('common/upload.upload/setting')}",
+                                url: "{:api_url('admin/upload.upload/setting')}",
                                 method: 'post',
                                 dataType: 'json',
                                 data: that.formData,
