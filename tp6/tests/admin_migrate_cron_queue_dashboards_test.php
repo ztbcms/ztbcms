@@ -4,6 +4,8 @@ use app\admin\controller\AdminController;
 use app\admin\controller\cron\Dashboard as CronDashboard;
 use app\admin\controller\queue\Dashboard as QueueDashboard;
 use app\admin\libs\module\ModuleInstaller;
+use app\admin\middleware\AdminAuth;
+use app\admin\service\AdminUserService;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronModel;
 use app\common\service\cron\CronService;
@@ -12,8 +14,10 @@ use app\common\service\queue\QueueMonitorService;
 use app\common\service\queue\QueueMonitorStatService;
 use app\common\subscribe\queue\QueueSubscribe;
 use think\App;
+use think\facade\Cache;
 use think\facade\Config;
 use think\facade\Db;
+use think\facade\Session;
 use think\facade\View;
 use think\Request;
 use think\response\View as ViewResponse;
@@ -165,14 +169,18 @@ try {
         );
     }
 
-    // 验证 cron.php 权限判断全部切换至 admin
+    // 验证 cron.php 权限判断全部切换至 admin（包含 runAction 与 deleteCron 独立写按钮）
     $cronView = (string) file_get_contents($tp6Root . '/app/admin/view/cron/dashboard/cron.php');
     assertCronQueueDashboards(
         strpos($cronView, "hasPermission('admin', 'cron.dashboard', 'addOrEditCron')") !== false
         && strpos($cronView, "hasPermission('admin', 'cron.dashboard', 'schedulingLog')") !== false
         && strpos($cronView, "hasPermission('admin', 'cron.dashboard', 'cronLog')") !== false
+        && strpos($cronView, "hasPermission('admin', 'cron.dashboard', 'runAction')") !== false
+        && strpos($cronView, "hasPermission('admin', 'cron.dashboard', 'deleteCron')") !== false
+        && strpos($cronView, "/admin/cron.dashboard/runAction") !== false
+        && strpos($cronView, "/admin/cron.dashboard/deleteCron") !== false
         && strpos($cronView, "hasPermission('common'") === false,
-        'cron.php 全部权限按钮判断应已切换至 admin'
+        'cron.php 全部权限按钮判断与执行/删除请求地址应已切换至 admin 独立节点'
     );
 
     // 验证文档路径已同步更新
@@ -303,6 +311,166 @@ try {
             "渲染 {$controllerClass}::{$actionName} 失败或未包含预期内容 {$expectedSnippet}"
         );
     }
+
+    // 5. 计划任务独立 RBAC 权限回归测试（只读列表 / 仅执行 / 仅删除 / 完整权限 + 防 POST _action 绕过）
+    Db::execute('CREATE TABLE role (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name VARCHAR(50) NOT NULL DEFAULT "",
+        parentid INTEGER NOT NULL DEFAULT 0,
+        status INTEGER NOT NULL DEFAULT 1,
+        remark VARCHAR(255) NOT NULL DEFAULT "",
+        create_time INTEGER NOT NULL DEFAULT 0,
+        update_time INTEGER NOT NULL DEFAULT 0,
+        listorder INTEGER NOT NULL DEFAULT 0
+    )');
+    Db::execute('CREATE TABLE user (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username VARCHAR(64) NOT NULL DEFAULT "",
+        role_id INTEGER NOT NULL DEFAULT 0,
+        status INTEGER NOT NULL DEFAULT 1
+    )');
+    Db::execute('CREATE TABLE access (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        role_id INTEGER NOT NULL DEFAULT 0,
+        app VARCHAR(255) NOT NULL DEFAULT "",
+        controller VARCHAR(255) NOT NULL DEFAULT "",
+        action VARCHAR(255) NOT NULL DEFAULT "",
+        status INTEGER NOT NULL DEFAULT 1
+    )');
+    Db::name('role')->insertAll([
+        ['id' => 2, 'name' => '仅列表只读角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 3, 'name' => '仅执行角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 4, 'name' => '仅删除角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 5, 'name' => '完整计划任务角色', 'parentid' => 1, 'status' => 1],
+    ]);
+    Db::name('user')->insertAll([
+        ['id' => 102, 'username' => 'cron_readonly', 'role_id' => 2, 'status' => 1],
+        ['id' => 103, 'username' => 'cron_runner', 'role_id' => 3, 'status' => 1],
+        ['id' => 104, 'username' => 'cron_deleter', 'role_id' => 4, 'status' => 1],
+        ['id' => 105, 'username' => 'cron_full', 'role_id' => 5, 'status' => 1],
+    ]);
+    Db::name('access')->insertAll([
+        // 角色 2：仅任务列表只读
+        ['role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'cron', 'status' => 1],
+        // 角色 3：列表 + 执行
+        ['role_id' => 3, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'cron', 'status' => 1],
+        ['role_id' => 3, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'runAction', 'status' => 1],
+        // 角色 4：列表 + 删除
+        ['role_id' => 4, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'cron', 'status' => 1],
+        ['role_id' => 4, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'deleteCron', 'status' => 1],
+        // 角色 5：完整权限
+        ['role_id' => 5, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'cron', 'status' => 1],
+        ['role_id' => 5, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'runAction', 'status' => 1],
+        ['role_id' => 5, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'deleteCron', 'status' => 1],
+    ]);
+
+    $seedCronId = (int) Db::name('cron')->insertGetId([
+        'type'          => 0,
+        'subject'       => 'RBAC测试任务',
+        'loop_type'     => 'now',
+        'loop_daytime'  => '0-0-5',
+        'cron_file'     => 'app\\common\\cronscript\\DeleteCronLogScript',
+        'isopen'        => 1,
+        'created_time'  => time(),
+        'modified_time' => 0,
+        'next_time'     => time() + 300,
+        'data'          => '',
+    ]);
+
+    $switchUser = function (int $uid, int $roleId, string $username): void {
+        $ref = new ReflectionClass(AdminUserService::class);
+        $prop = $ref->getProperty('userInfo');
+        $prop->setAccessible(true);
+        $prop->setValue(null, []);
+        Session::set(AdminUserService::KEY_USER_ID, $uid);
+        Session::set(AdminUserService::KEY_USER_INFO, [
+            'id'       => $uid,
+            'role_id'  => $roleId,
+            'username' => $username,
+            'status'   => 1,
+        ]);
+        Cache::clear();
+    };
+
+    $checkAdminAuth = function (string $action, string $method = 'POST') use ($app): bool {
+        $req = new Request();
+        $req->withServer(['REQUEST_METHOD' => $method, 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest']);
+        $req->setController('cron.Dashboard');
+        $req->setAction($action);
+        $req->noNeedLogin = [];
+        $req->noNeedPermission = [];
+        $app->instance('request', $req);
+
+        $passed = false;
+        $auth = new AdminAuth();
+        $auth->handle($req, function () use (&$passed) {
+            $passed = true;
+            return json(['status' => true]);
+        });
+        return $passed;
+    };
+
+    // 5.1 只读角色：仅允许 cron，拒绝 runAction 与 deleteCron；通过 cron POST _action 绕过必须返回 405 且数据不变
+    $switchUser(102, 2, 'cron_readonly');
+    assertCronQueueDashboards($checkAdminAuth('cron', 'GET') === true, '只读角色应允许访问 cron 列表');
+    assertCronQueueDashboards($checkAdminAuth('runAction', 'POST') === false, '只读角色必须被拒绝访问 runAction');
+    assertCronQueueDashboards($checkAdminAuth('deleteCron', 'POST') === false, '只读角色必须被拒绝访问 deleteCron');
+
+    $cronCtrl = new CronDashboard($app);
+    foreach (['runAction', 'deleteCron'] as $bypassAction) {
+        $bypassReq = new Request();
+        $bypassReq->withServer(['REQUEST_METHOD' => 'POST'])
+            ->withPost(['_action' => $bypassAction, 'cron_id' => $seedCronId]);
+        $bypassReq->setMethod('POST');
+        $app->instance('request', $bypassReq);
+        $bypassResp = $cronCtrl->cron($bypassReq);
+        assertCronQueueDashboards(
+            $bypassResp->getCode() === 405,
+            "向 cron() 发送 POST _action={$bypassAction} 必须返回 405 拒绝写操作"
+        );
+    }
+    assertCronQueueDashboards(Db::name('cron')->where('cron_id', $seedCronId)->count() === 1, '被拒后计划任务数据必须保持不变');
+
+    // 只读角色渲染 cron.php 不应输出立即执行与删除按钮
+    $roRenderReq = new Request();
+    $roRenderReq->withServer(['REQUEST_METHOD' => 'GET', 'SCRIPT_NAME' => '/index.php', 'HTTP_HOST' => 'localhost']);
+    $roRenderReq->setController('cron.Dashboard');
+    $roRenderReq->setAction('cron');
+    $app->instance('request', $roRenderReq);
+    $roHtml = (string) $cronCtrl->cron($roRenderReq);
+    assertCronQueueDashboards(
+        strpos($roHtml, '立即执行') === false && strpos($roHtml, '@click="deleteCron(') === false,
+        '只读角色渲染 cron.php 时不得展示立即执行与删除按钮'
+    );
+
+    // 5.2 仅执行角色：允许 runAction，拒绝 deleteCron
+    $switchUser(103, 3, 'cron_runner');
+    assertCronQueueDashboards($checkAdminAuth('runAction', 'POST') === true, '仅执行角色应允许访问 runAction');
+    assertCronQueueDashboards($checkAdminAuth('deleteCron', 'POST') === false, '仅执行角色必须被拒绝访问 deleteCron');
+
+    // 5.3 仅删除角色：允许 deleteCron，拒绝 runAction
+    $switchUser(104, 4, 'cron_deleter');
+    assertCronQueueDashboards($checkAdminAuth('runAction', 'POST') === false, '仅删除角色必须被拒绝访问 runAction');
+    assertCronQueueDashboards($checkAdminAuth('deleteCron', 'POST') === true, '仅删除角色应允许访问 deleteCron');
+
+    // 5.4 完整权限角色：允许 runAction 与 deleteCron，页面展示两个按钮且可正常删除任务
+    $switchUser(105, 5, 'cron_full');
+    assertCronQueueDashboards($checkAdminAuth('runAction', 'POST') === true, '完整权限角色应允许 runAction');
+    assertCronQueueDashboards($checkAdminAuth('deleteCron', 'POST') === true, '完整权限角色应允许 deleteCron');
+    $fullHtml = (string) $cronCtrl->cron($roRenderReq);
+    assertCronQueueDashboards(
+        strpos($fullHtml, '立即执行') !== false && strpos($fullHtml, '@click="deleteCron(') !== false,
+        '完整权限角色渲染 cron.php 应展示立即执行与删除按钮'
+    );
+    $delReq = new Request();
+    $delReq->withServer(['REQUEST_METHOD' => 'POST'])->withPost(['cron_id' => $seedCronId]);
+    $delReq->setMethod('POST');
+    $app->instance('request', $delReq);
+    $delRes = $cronCtrl->deleteCron($delReq);
+    assertCronQueueDashboards(
+        ($delRes['status'] ?? false) === true && Db::name('cron')->where('cron_id', $seedCronId)->count() === 0,
+        '授权角色通过独立 POST deleteCron 应成功删除任务'
+    );
 
     echo "admin_migrate_cron_queue_dashboards_test passed\n";
 } catch (Throwable $e) {

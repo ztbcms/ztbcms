@@ -255,7 +255,7 @@ try {
             $ruleOldIndex[$t . '|' . $oldKey] = $rule;
             $ruleNewIndex[$t . '|' . $newKey] = $rule;
         }
-        // 验证每个映射目标对应的 admin 控制器与 public 方法真实存在
+        // 验证每个映射目标对应的 admin 控制器与非静态 public 方法真实存在
         $ctrlParts = explode('.', $rule['new_controller']);
         $className = ucfirst((string) array_pop($ctrlParts));
         $subNs = implode('\\', $ctrlParts);
@@ -263,6 +263,11 @@ try {
         assertCommonMigration(
             class_exists($targetClass) && method_exists($targetClass, $rule['new_action']),
             "迁移映射目标控制器方法不存在：{$targetClass}::{$rule['new_action']}"
+        );
+        $targetMethodRef = new ReflectionMethod($targetClass, $rule['new_action']);
+        assertCommonMigration(
+            $targetMethodRef->isPublic() && !$targetMethodRef->isStatic(),
+            "迁移映射目标控制器方法必须为非静态 public 方法：{$targetClass}::{$rule['new_action']}"
         );
     }
     foreach ($flatNodes as $node) {

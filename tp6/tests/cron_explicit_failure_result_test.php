@@ -332,11 +332,10 @@ try {
         $req->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
         $req->setMethod('POST');
         $req->withPost([
-            '_action' => 'runAction',
             'cron_id' => $cronId,
         ]);
         $app->instance('request', $req);
-        return $dashboard->cron($req);
+        return $dashboard->runAction($req);
     };
 
     $seedCron = function (string $className, bool $due = true): int {

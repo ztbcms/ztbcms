@@ -88,8 +88,8 @@ class Dashboard extends AdminController
 
     function runAction(Request $request)
     {
-        if (!$request->isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         set_time_limit(0);
         ignore_user_abort(true);
@@ -118,8 +118,8 @@ class Dashboard extends AdminController
      */
     function deleteCron(Request $request)
     {
-        if (!$request->isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
         }
         $cronId = $request->post('cron_id');
         $cron = CronModel::where('cron_id', $cronId)->findOrEmpty();
@@ -223,22 +223,16 @@ class Dashboard extends AdminController
         return self::createReturn(true, $lists, 'ok');
     }
 
-    // 任务列表
+    // 任务列表（仅限只读 GET；执行/删除分别走独立 POST 接口 runAction / deleteCron 并受对应 RBAC 节点约束）
     function cron(Request $request)
     {
-        $_action = input('_action');
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $_action = $request->get('_action', '');
         if ($_action == 'getCronList') {
             //获取计划任务列表
             return $this->getCronList();
-        } else {
-            if ($_action == 'runAction') {
-                //运行计划任务
-                return $this->runAction($request);
-            } else {
-                if ($_action == 'deleteCron') {
-                    return $this->deleteCron($request);
-                }
-            }
         }
         return View::fetch('cron');
     }

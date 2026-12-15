@@ -75,11 +75,15 @@
                     </el-button>
                     <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'runAction')){ ?>
                     <el-button @click="runCronAction(props.row.cron_id)" type="text" size="mini">立即执行
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'deleteCron')){ ?>
                     <el-button @click="deleteCron(props.row.cron_id)" type="text" size="mini" style="color: #F56C6C"> 删除
                     </el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
@@ -113,10 +117,9 @@
             methods: {
                 runCronAction: function (cronId) {
                     $.ajax({
-                        url: "{:api_url('/admin/cron.dashboard/cron')}",
+                        url: "{:api_url('/admin/cron.dashboard/runAction')}",
                         data: {
-                            cron_id: cronId,
-                            _action : 'runAction'
+                            cron_id: cronId
                         },
                         dataType: 'json',
                         type: 'post',
@@ -134,10 +137,9 @@
                 doDeleteCron: function (cronId) {
                     var _this = this
                     $.ajax({
-                        url: "{:api_url('/admin/cron.dashboard/cron')}",
+                        url: "{:api_url('/admin/cron.dashboard/deleteCron')}",
                         data: {
-                            cron_id: cronId,
-                            _action : 'deleteCron'
+                            cron_id: cronId
                         },
                         dataType: 'json',
                         type: 'post',
