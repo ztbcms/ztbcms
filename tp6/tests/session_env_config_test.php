@@ -48,6 +48,17 @@ function assertSessionEnv(bool $condition, string $message): void
 }
 
 /**
+ * 隔离宿主进程 getenv('PHP_*') 回退的测试 Env 实现
+ */
+class IsolatedTestEnv extends Env
+{
+    protected function getEnv(string $name, $default = null)
+    {
+        return $default;
+    }
+}
+
+/**
  * 在隔离 Env 数据下重新加载 tp6/config/session.php
  *
  * @param App $app 应用实例
@@ -56,7 +67,7 @@ function assertSessionEnv(bool $condition, string $message): void
  */
 function loadSessionConfigWithEnv(App $app, array $envData): array
 {
-    $env = new Env();
+    $env = new IsolatedTestEnv();
     $ref = new ReflectionProperty(Env::class, 'data');
     $ref->setAccessible(true);
     $ref->setValue($env, $envData);
@@ -105,17 +116,20 @@ try {
     assertSessionEnv($defaultConfig['path'] === '', '默认 session.path 应为空字符串');
 
     // 2. 加载 tp6/.env.example（含 store= 空值）应保持向后兼容默认值
-    $exampleEnv = new Env();
+    $exampleEnv = new IsolatedTestEnv();
     $exampleRef = new ReflectionProperty(Env::class, 'data');
     $exampleRef->setAccessible(true);
     $exampleRef->setValue($exampleEnv, []);
     $exampleEnv->load(dirname(__DIR__) . '/.env.example');
     $app->instance('env', $exampleEnv);
     $exampleConfig = require dirname(__DIR__) . '/config/session.php';
+    assertSessionEnv($exampleConfig['name'] === 'SID', '.env.example 默认 name 应为 SID');
+    assertSessionEnv($exampleConfig['var_session_id'] === '', '.env.example 默认 var_session_id 应为空字符串');
     assertSessionEnv($exampleConfig['type'] === 'cache', '.env.example 默认 type 应为 cache');
     assertSessionEnv($exampleConfig['store'] === null, '.env.example 中空 store= 应解析为 null');
     assertSessionEnv($exampleConfig['expire'] === 604800, '.env.example 默认 expire 应为 604800');
     assertSessionEnv($exampleConfig['prefix'] === 'SID_', '.env.example 默认 prefix 应为 SID_');
+    assertSessionEnv($exampleConfig['path'] === '', '.env.example 默认 path 应为空字符串');
 
     // 3. 支持通过环境变量独立指定 Redis store、TTL、前缀与会话名
     $redisConfig = loadSessionConfigWithEnv($app, [
@@ -145,11 +159,27 @@ try {
         assertSessionEnv($cfg['store'] === null, "边界用例 #{$idx} 的 session.store 应回退为 null");
     }
 
-    $invalidExpires = ['', '0', '-60', 'abc', 'true', 'false', '99999999999999999999999'];
+    $invalidExpires = [
+        '',
+        '0',
+        '-60',
+        'abc',
+        'true',
+        'false',
+        '31536001',
+        '1000000000000',
+        (string) PHP_INT_MAX,
+        '99999999999999999999999',
+    ];
     foreach ($invalidExpires as $idx => $badExpire) {
         $cfg = loadSessionConfigWithEnv($app, ['SESSION_EXPIRE' => $badExpire]);
-        assertSessionEnv($cfg['expire'] === 604800, "非法 expire #{$idx} ({$badExpire}) 应回退为 604800");
+        assertSessionEnv($cfg['expire'] === 604800, "非法或超限 expire #{$idx} ({$badExpire}) 应回退为 604800");
     }
+
+    $maxAllowedExpireCfg = loadSessionConfigWithEnv($app, ['SESSION_EXPIRE' => '31536000']);
+    assertSessionEnv($maxAllowedExpireCfg['expire'] === 31536000, '允许上限 expire=31536000 应正常生效');
+    $minAllowedExpireCfg = loadSessionConfigWithEnv($app, ['SESSION_EXPIRE' => '1']);
+    assertSessionEnv($minAllowedExpireCfg['expire'] === 1, '允许下限 expire=1 应正常生效');
 
     $boolGuardCfg = loadSessionConfigWithEnv($app, [
         'SESSION_NAME' => 'true',
@@ -160,13 +190,32 @@ try {
     assertSessionEnv($boolGuardCfg['type'] === 'cache', '布尔转换后的 session.type 应回退为 cache');
     assertSessionEnv($boolGuardCfg['prefix'] === 'SID_', '布尔转换后的 session.prefix 应回退为 SID_');
 
+    // session.type 白名单收敛：等价类名、null、未知驱动统一回退 cache，消除 file prefix 绕过与非法驱动崩溃
+    $invalidTypes = ['null', 'think\\session\\driver\\File', '\\think\\session\\driver\\File', 'redis', 'custom_driver'];
+    foreach ($invalidTypes as $idx => $badType) {
+        $cfg = loadSessionConfigWithEnv($app, [
+            'SESSION_TYPE' => $badType,
+            'SESSION_PREFIX' => '../escape',
+        ]);
+        assertSessionEnv($cfg['type'] === 'cache', "非法或非白名单 session.type #{$idx} ({$badType}) 应回退为 cache");
+    }
+
+    $uppercaseFileCfg = loadSessionConfigWithEnv($app, [
+        'SESSION_TYPE' => 'FILE',
+        'SESSION_PREFIX' => '..\\escape',
+        'SESSION_PATH' => $sessionFileDir,
+    ]);
+    assertSessionEnv($uppercaseFileCfg['type'] === 'file', '大写 SESSION_TYPE=FILE 应归一化为 file');
+    assertSessionEnv($uppercaseFileCfg['prefix'] === 'SID_', 'file 模式下含反斜杠路径穿越的 prefix 应回退为 SID_');
+    assertSessionEnv($uppercaseFileCfg['path'] === $sessionFileDir, 'file 模式下 SESSION_PATH 应生效');
+
     $traversalPrefixCfg = loadSessionConfigWithEnv($app, [
         'SESSION_TYPE' => 'file',
         'SESSION_PREFIX' => '../escape',
         'SESSION_PATH' => $sessionFileDir,
     ]);
     assertSessionEnv($traversalPrefixCfg['type'] === 'file', 'SESSION_TYPE=file 应生效');
-    assertSessionEnv($traversalPrefixCfg['prefix'] === 'SID_', 'file 模式下含路径穿越的 prefix 应回退为 SID_');
+    assertSessionEnv($traversalPrefixCfg['prefix'] === 'SID_', 'file 模式下含正斜杠路径穿越的 prefix 应回退为 SID_');
     assertSessionEnv($traversalPrefixCfg['path'] === $sessionFileDir, 'file 模式下 SESSION_PATH 应生效');
 
     // 5. 运行时验证：session.store 独立路由到指定 cache store，且支持多实例共享登录态与退出删除
