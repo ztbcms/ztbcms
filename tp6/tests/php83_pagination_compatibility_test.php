@@ -60,7 +60,7 @@ $paginationFiles = [
     'app/admin/controller/Logs.php' => [2, 2],
     'app/admin/service/UserOperateLogService.php' => [1, 1],
     'app/common/controller/cron/Dashboard.php' => [2, 2],
-    'app/common/controller/email/Email.php' => [1, 1],
+    'app/admin/controller/email/Email.php' => [1, 1],
 ];
 
 foreach ($paginationFiles as $relativePath => [$pageCount, $limitCount]) {

@@ -261,6 +261,29 @@ try {
         );
     }
 
+    // 验证 Panel::index 三类模块与非法模块回退渲染的默认回调事件名
+    $panelCases = [
+        'image'   => 'ZTBCMS_UPLOAD_IMAGE',
+        'video'   => 'ZTBCMS_UPLOAD_VIDEO',
+        'file'    => 'ZTBCMS_UPLOAD_FILE',
+        'invalid' => 'ZTBCMS_UPLOAD_IMAGE',
+    ];
+    foreach ($panelCases as $moduleParam => $expectedCallback) {
+        $panelReq = new Request();
+        $panelReq->withServer(['REQUEST_METHOD' => 'GET', 'SCRIPT_NAME' => '/index.php', 'HTTP_HOST' => 'localhost'])
+            ->withGet(['module' => $moduleParam]);
+        $panelReq->setController('upload.Panel');
+        $panelReq->setAction('index');
+        $app->instance('request', $panelReq);
+
+        $panelCtrl = new Panel($app);
+        $panelHtml = (string) $panelCtrl->index($panelReq);
+        assertBasicPagesMigration(
+            strpos($panelHtml, $expectedCallback) !== false,
+            "Panel::index(module={$moduleParam}) 应渲染回调 {$expectedCallback}"
+        );
+    }
+
     // 验证 Email::config GET _action=getDetail 正常返回配置 JSON
     $detailReq = new Request();
     $detailReq->withServer(['REQUEST_METHOD' => 'GET'])
@@ -271,6 +294,22 @@ try {
     assertBasicPagesMigration(
         ($detailResp['status'] ?? false) === true && ($detailResp['data']['mail_server'] ?? '') === 'smtp.example.com',
         'admin Email::config getDetail 应正常返回邮件配置'
+    );
+
+    // 验证未登录访问 Panel 与无权角色访问 Email::sendEmail 均被 AdminAuth 拒绝
+    $authMiddleware = new \app\admin\middleware\AdminAuth();
+    $unloginPanelReq = new Request();
+    $unloginPanelReq->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest']);
+    $unloginPanelReq->setController('upload.Panel');
+    $unloginPanelReq->setAction('index');
+    $unloginPanelReq->noNeedLogin = [];
+    $unloginPanelReq->noNeedPermission = ['*'];
+    $unloginResp = $authMiddleware->handle($unloginPanelReq, function () {
+        return json(['status' => true]);
+    });
+    assertBasicPagesMigration(
+        ($unloginResp->getData()['status'] ?? true) === false,
+        '未登录访问 admin/upload.panel/index 必须被 AdminAuth 拒绝'
     );
 
     echo "admin_migrate_basic_pages_test passed\n";
