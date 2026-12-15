@@ -265,6 +265,19 @@ try {
         '请求 C 读取最新配置后应正常回填最新共享缓存'
     );
 
+    // 4.6 脱离 Tag 索引的孤儿缓存清理回归：模拟 TagSet::clear 竞态导致 AdminConfig_ 脱离 AdminConfig 标签后，写配置仍可彻底失效
+    Cache::tag(ConfigService::CacheTagName)->clear();
+    Cache::set('AdminConfig_', ['sitename' => '孤儿旧缓存']);
+    $app->instance('request', new Request());
+    assertCommonBoundary($commonSvc->getConfig('sitename') === '孤儿旧缓存', '预置无标签归属的孤儿缓存应可被命中以构造复现前提');
+    $commonSvc->updateConfig(['sitename' => '孤儿失效后新值']);
+    assertCommonBoundary(Cache::get('AdminConfig_') === null, 'clearConfigCache 应显式删除主缓存键而非仅依赖标签索引');
+    $app->instance('request', new Request());
+    assertCommonBoundary(
+        $commonSvc->getConfig('sitename') === '孤儿失效后新值',
+        '即使主缓存键已脱离 AdminConfig 标签，配置更新后新请求也必须读到最新值'
+    );
+
     // 5. 静态反向依赖核查：tp6/app/common 下除 #137 过渡兼容类外，不得存在任何 app\admin 引用
     $tp6Root = dirname(__DIR__);
     $commonDir = $tp6Root . '/app/common';

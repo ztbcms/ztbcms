@@ -203,6 +203,8 @@ class ConfigService
         }
         Cache::set(self::CACHE_VERSION_KEY, $this->generateCacheVersion());
         Cache::tag(self::CacheTagName)->clear();
+        // 显式按主缓存键删除，防止并发回填导致 AdminConfig_ 脱离标签索引后无法被后续清理命中
+        Cache::delete(self::CACHE_KEY);
     }
 
     /**
