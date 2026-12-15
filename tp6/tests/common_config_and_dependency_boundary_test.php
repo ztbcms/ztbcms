@@ -79,6 +79,8 @@ function removeCommonBoundaryDir(string $dir): void
 $exitCode = 0;
 $tempDir = sys_get_temp_dir() . '/ztbcms_common_boundary_test_' . getmypid() . '_' . bin2hex(random_bytes(4));
 $cacheDir = $tempDir . '/cache';
+$sqliteFile = $tempDir . '/config_test.sqlite';
+$testCache = null;
 
 try {
     mkdir($cacheDir, 0755, true);
@@ -96,7 +98,8 @@ try {
     };
     $app->initialize();
     $app->instance('request', new Request());
-    configureIsolatedTestFileCache($cacheDir);
+    $testStoreName = configureIsolatedTestFileCache($cacheDir);
+    $testCache = Cache::store($testStoreName);
 
     Config::set([
         'default'         => 'common_config_boundary_test',
@@ -105,15 +108,36 @@ try {
         'connections'     => [
             'common_config_boundary_test' => [
                 'type'          => 'sqlite',
-                'database'      => ':memory:',
+                'database'      => $sqliteFile,
                 'prefix'        => '',
                 'fields_strict' => true,
+                'trigger_sql'   => true,
             ],
         ],
     ], 'database');
 
+    Db::execute('PRAGMA journal_mode=WAL');
+    Db::execute('PRAGMA busy_timeout=1000');
     Db::execute('CREATE TABLE config (varname TEXT COLLATE NOCASE PRIMARY KEY, value TEXT)');
     Db::execute("INSERT INTO config VALUES ('sitename', '初始站点'), ('mail_server', 'smtp.init.local'), ('nullable_key', NULL)");
+
+    $selectCount = 0;
+    $sqliteUpsertSeen = false;
+    $concurrentHook = null;
+    Db::listen(static function (string $sql) use (&$selectCount, &$sqliteUpsertSeen, &$concurrentHook): void {
+        $trimmed = ltrim($sql);
+        if (stripos($trimmed, 'SELECT ') === 0) {
+            $selectCount++;
+            if ($concurrentHook !== null && stripos($trimmed, 'FROM') !== false && stripos($trimmed, 'config') !== false) {
+                $hook = $concurrentHook;
+                $concurrentHook = null;
+                $hook();
+            }
+        }
+        if (stripos($trimmed, 'ON CONFLICT(varname) DO UPDATE') !== false) {
+            $sqliteUpsertSeen = true;
+        }
+    });
 
     $commonSvc = ConfigService::getInstance();
     $adminSvc = AdminConfigService::getInstance();
@@ -132,35 +156,114 @@ try {
     assertCommonBoundary($commonSvc->getConfig('nonexistent_admin_key', 'default') === 'default', 'AdminConfigService::updateConfig 应保持忽略不存在键语义');
 
     $app->instance('request', new Request());
+    $selectBeforeCrossReq = $selectCount;
+    $readsBeforeCrossReq = $testCache->getReadTimes();
     assertCommonBoundary($commonSvc->getConfig('sitename') === '后台更新后的站点', '后台写后新请求公共服务应读到新值');
+    assertCommonBoundary(
+        $selectCount === $selectBeforeCrossReq && $testCache->getReadTimes() === $readsBeforeCrossReq + 1,
+        '跨请求热缓存命中应仅读取 1 次缓存驱动且 0 次 SQL 查询'
+    );
 
-    // 3. 双向验收 B：公共写（更新已有键 + 新增键）-> 后台读
+    // 3. 双向验收 B：公共写（更新已有键 + 新增键）-> 后台读，并验证 SQLite 使用原子 ON CONFLICT upsert
     assertCommonBoundary($adminSvc->getConfig('mail_server')['data'] === 'smtp.init.local', '预热后台配置缓存应读到旧 SMTP');
     $commonSvc->updateConfig([
         'mail_server'       => 'smtp.common-updated.local',
         'common_custom_key' => 'created_by_common',
     ]);
+    assertCommonBoundary($sqliteUpsertSeen, 'SQLite 配置写入应使用原子 ON CONFLICT upsert 语句');
     assertCommonBoundary($adminSvc->getConfig('mail_server')['data'] === 'smtp.common-updated.local', '公共写更新已有键后，后台读应立即生效');
     assertCommonBoundary($adminSvc->getConfig('common_custom_key')['data'] === 'created_by_common', '公共写新增配置键后，后台读应立即生效');
     assertCommonBoundary((ConfigModel::getConfigs()['common_custom_key'] ?? '') === 'created_by_common', '公共写新增配置键后，ConfigModel::getConfigs() 应立即生效');
 
     $app->instance('request', new Request());
+    $selectBeforeAdminCrossReq = $selectCount;
+    $readsBeforeAdminCrossReq = $testCache->getReadTimes();
     assertCommonBoundary($adminSvc->getConfig('mail_server')['data'] === 'smtp.common-updated.local', '公共写后跨请求后台读应命中最新值');
     assertCommonBoundary($adminSvc->getConfig('common_custom_key')['data'] === 'created_by_common', '公共写新增键跨请求后台读应生效');
+    assertCommonBoundary(
+        $selectCount === $selectBeforeAdminCrossReq && $testCache->getReadTimes() === $readsBeforeAdminCrossReq + 1,
+        '同一新请求后续多次读取应直接命中请求快照（0 次新增 SQL、仅首次 1 次缓存读）'
+    );
 
-    // 4. 双向验收 C：ConfigModel::editConfigs() 写 -> 后台与公共读；ConfigModel::getConfigs(true) 强制刷新
+    // 4. 双向验收 C：ConfigModel::editConfigs() 写 -> 后台与公共读；严格区分请求快照、共享缓存与强制读库
     $afterEdit = ConfigModel::editConfigs(['sitename' => 'ConfigModel写入']);
     assertCommonBoundary(($afterEdit['sitename'] ?? '') === 'ConfigModel写入', 'ConfigModel::editConfigs 应返回刷新后的全量配置');
     assertCommonBoundary($adminSvc->getConfig('sitename')['data'] === 'ConfigModel写入', 'ConfigModel 写后后台服务应读到新值');
     assertCommonBoundary($commonSvc->getConfig('sitename') === 'ConfigModel写入', 'ConfigModel 写后公共服务应读到新值');
 
-    // 直接改库验证 $force = true / $enableCache = false 强制刷新语义，且不覆盖当前请求快照
+    // 验证公共服务启用缓存时保留精确匹配与零额外 SQL 语义，而后台保留排序规则兼容
+    $selectBeforeMissing = $selectCount;
+    $readsBeforeMissing = $testCache->getReadTimes();
+    assertCommonBoundary($commonSvc->getConfig('SITENAME', 'fallback') === 'fallback', '公共服务启用缓存时应精确匹配键名并返回默认值');
+    assertCommonBoundary($commonSvc->getConfig('truly_absent_key', 'fallback_absent') === 'fallback_absent', '公共服务读取不存在键应返回默认值');
+    assertCommonBoundary(
+        $selectCount === $selectBeforeMissing && $testCache->getReadTimes() === $readsBeforeMissing,
+        '公共服务热快照下读取大小写不同或缺失的键不得触发额外 SQL 或缓存驱动读取'
+    );
+    assertCommonBoundary($adminSvc->getConfig('SITENAME')['data'] === 'ConfigModel写入', '后台单项读取应继续兼容数据库列排序规则');
+
+    // 人为制造 DB、共享缓存与当前请求快照三层值差异，独立证明三层行为
     Db::name('config')->where('varname', 'sitename')->update(['value' => '直写数据库']);
+    Cache::tag(ConfigService::CacheTagName)->set('AdminConfig_', [
+        'sitename'     => '共享缓存注入值',
+        'mail_server'  => 'smtp.common-updated.local',
+        'nullable_key' => null,
+    ]);
+
+    $selectBeforeSnapshotHit = $selectCount;
+    $readsBeforeSnapshotHit = $testCache->getReadTimes();
+    assertCommonBoundary($commonSvc->getConfig('sitename') === 'ConfigModel写入', '当前请求应命中请求内快照，而非共享缓存或数据库');
+    assertCommonBoundary(
+        $selectCount === $selectBeforeSnapshotHit && $testCache->getReadTimes() === $readsBeforeSnapshotHit,
+        '请求快照命中不应触发 SQL 或缓存驱动读取'
+    );
+
+    $selectBeforeForce = $selectCount;
     assertCommonBoundary((ConfigModel::getConfigs(true)['sitename'] ?? '') === '直写数据库', 'ConfigModel::getConfigs(true) 应绕过缓存读取最新库值');
     assertCommonBoundary($commonSvc->getConfig('sitename', '', false) === '直写数据库', 'ConfigService::getConfig(..., false) 应绕过缓存读取最新库值');
+    assertCommonBoundary($selectCount === $selectBeforeForce + 2, '两次强制读库应各触发 1 次 SQL SELECT');
     assertCommonBoundary($commonSvc->getConfig('sitename') === 'ConfigModel写入', '强制读库不应污染当前请求快照');
     assertCommonBoundary($commonSvc->getConfig('nullable_key', 'fallback', false) === 'fallback', '强制读库对 null 值应保留默认值语义');
     assertCommonBoundary($adminSvc->getConfig('nullable_key', false)['data'] === null, '后台强制读库对 null 值应原样返回 null');
+
+    // 切换新请求：应直接命中共享缓存注入值（0 SQL、+1 缓存读），而非数据库中的「直写数据库」
+    $app->instance('request', new Request());
+    $selectBeforeSharedHit = $selectCount;
+    $readsBeforeSharedHit = $testCache->getReadTimes();
+    assertCommonBoundary($commonSvc->getConfig('sitename') === '共享缓存注入值', '新请求应独立命中共享缓存而非直接读库');
+    assertCommonBoundary(
+        $selectCount === $selectBeforeSharedHit && $testCache->getReadTimes() === $readsBeforeSharedHit + 1,
+        '新请求命中共享缓存时应 0 次 SQL、+1 次缓存驱动读取'
+    );
+
+    // 4.5 并发读写防陈旧回填回归：请求 A 冷缓存读到旧值后、回填共享缓存前，请求 B 通过独立连接更新配置并清缓存
+    $commonSvc->clearConfigCache();
+    Db::name('config')->where('varname', 'sitename')->update(['value' => '并发旧值']);
+    $app->instance('request', new Request());
+    $concurrentHook = static function () use ($commonSvc, $sqliteFile): void {
+        $peerPdo = new PDO('sqlite:' . $sqliteFile);
+        $peerPdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+        $peerPdo->exec('PRAGMA busy_timeout=1000');
+        $stmt = $peerPdo->prepare('UPDATE config SET value = :value WHERE varname = :varname');
+        $stmt->execute([':value' => '并发新值', ':varname' => 'sitename']);
+        $commonSvc->clearConfigCache();
+    };
+    $staleReadVal = $commonSvc->getConfig('sitename');
+    assertCommonBoundary($staleReadVal === '并发旧值', '模拟请求 A 本次查询返回读库时的旧值');
+    assertCommonBoundary(
+        Cache::get('AdminConfig_') === null,
+        '并发写导致缓存版本变化后，请求 A 不得将旧配置写入共享缓存'
+    );
+
+    $app->instance('request', new Request());
+    assertCommonBoundary(
+        $commonSvc->getConfig('sitename') === '并发新值',
+        '请求 A 不得将旧配置回填至共享缓存，后续请求 C 必须读到并发写入的最新值'
+    );
+    assertCommonBoundary(
+        is_array(Cache::get('AdminConfig_')) && (Cache::get('AdminConfig_')['sitename'] ?? '') === '并发新值',
+        '请求 C 读取最新配置后应正常回填最新共享缓存'
+    );
 
     // 5. 静态反向依赖核查：tp6/app/common 下除 #137 过渡兼容类外，不得存在任何 app\admin 引用
     $tp6Root = dirname(__DIR__);
@@ -231,8 +334,15 @@ try {
     $exitCode = 1;
 } finally {
     restore_error_handler();
+    if ($testCache !== null) {
+        try {
+            $testCache->clear();
+        } catch (Throwable $e) {
+            // ignore cleanup error
+        }
+    }
     try {
-        Cache::clear();
+        Db::connect()->close();
     } catch (Throwable $e) {
         // ignore cleanup error
     }

@@ -29,6 +29,16 @@ class ConfigService
      */
     private const CACHE_KEY = 'AdminConfig_';
 
+    /**
+     * 共享配置缓存版本键（不纳入 AdminConfig Tag，用于防止并发读将旧配置回填到共享缓存）
+     */
+    private const CACHE_VERSION_KEY = 'AdminConfig_version';
+
+    /**
+     * SQLite 并发写锁冲突时的最大事务重试次数
+     */
+    private const SQLITE_LOCK_MAX_RETRIES = 4;
+
     /** @var self|null 配置服务实例。 */
     static $_instance;
 
@@ -70,14 +80,7 @@ class ConfigService
             return ($entry['exists'] && $entry['value'] !== null) ? $entry['value'] : $default;
         }
 
-        $configs = $this->getConfigList(true);
-        if (array_key_exists($key, $configs)) {
-            return $configs[$key] ?? $default;
-        }
-
-        // 精确键缺失时沿用数据库列排序规则回查，兼容历史大小写配置键
-        $entry = $this->readConfigEntry($key);
-        return ($entry['exists'] && $entry['value'] !== null) ? $entry['value'] : $default;
+        return $this->getConfigList(true)[$key] ?? $default;
     }
 
     /**
@@ -112,16 +115,24 @@ class ConfigService
     public function updateConfig(array $keyValue = []): bool
     {
         if ($keyValue !== []) {
-            $isMysql = strtolower((string) Db::connect()->getConfig('type')) === 'mysql';
-            Db::transaction(function () use ($keyValue, $isMysql): void {
+            $driverType = strtolower((string) Db::connect()->getConfig('type'));
+            $this->runConfigWriteTransaction($driverType, function () use ($keyValue, $driverType): void {
+                $sqliteTable = $driverType === 'sqlite'
+                    ? '"' . str_replace('"', '""', (new ConfigModel())->getTable()) . '"'
+                    : '';
                 foreach ($keyValue as $key => $value) {
-                    if ($isMysql) {
+                    if ($driverType === 'mysql') {
                         (new ConfigModel())
                             ->duplicate(['value' => $value])
                             ->insert([
                                 'varname' => $key,
                                 'value'   => $value,
                             ]);
+                    } elseif ($driverType === 'sqlite') {
+                        Db::execute(
+                            'INSERT INTO ' . $sqliteTable . ' (varname, value) VALUES (?, ?) ON CONFLICT(varname) DO UPDATE SET value = excluded.value',
+                            [$key, $value]
+                        );
                     } else {
                         $exists = Db::name('config')->where('varname', $key)->count();
                         if ($exists > 0) {
@@ -151,7 +162,8 @@ class ConfigService
     public function updateExistingConfigs(array $keyValue = []): bool
     {
         if ($keyValue !== []) {
-            Db::transaction(function () use ($keyValue): void {
+            $driverType = strtolower((string) Db::connect()->getConfig('type'));
+            $this->runConfigWriteTransaction($driverType, function () use ($keyValue): void {
                 foreach ($keyValue as $key => $value) {
                     Db::name('config')->where('varname', $key)->update(['value' => $value]);
                 }
@@ -189,6 +201,7 @@ class ConfigService
         if ($request !== null) {
             $request->adminConfigSnapshot = null;
         }
+        Cache::set(self::CACHE_VERSION_KEY, $this->generateCacheVersion());
         Cache::tag(self::CacheTagName)->clear();
     }
 
@@ -218,14 +231,85 @@ class ConfigService
 
         $configs = Cache::get(self::CACHE_KEY);
         if (!is_array($configs)) {
+            $versionBefore = Cache::get(self::CACHE_VERSION_KEY);
+            if (!is_string($versionBefore) || $versionBefore === '') {
+                $versionBefore = $this->generateCacheVersion();
+                Cache::set(self::CACHE_VERSION_KEY, $versionBefore);
+            }
+
             $configs = $this->readConfigList();
+            if (Cache::get(self::CACHE_VERSION_KEY) !== $versionBefore) {
+                return $configs;
+            }
+
             Cache::tag(self::CacheTagName)->set(self::CACHE_KEY, $configs);
+            if (Cache::get(self::CACHE_VERSION_KEY) !== $versionBefore) {
+                Cache::delete(self::CACHE_KEY);
+                return $configs;
+            }
         }
         if ($request !== null) {
             $request->adminConfigSnapshot = $configs;
         }
 
         return $configs;
+    }
+
+    /**
+     * 生成单调区分的缓存版本标识。
+     *
+     * @return string
+     */
+    private function generateCacheVersion(): string
+    {
+        try {
+            return uniqid('', true) . '_' . bin2hex(random_bytes(8));
+        } catch (\Throwable $e) {
+            return uniqid('', true) . '_' . mt_rand();
+        }
+    }
+
+    /**
+     * 执行配置写入事务，并对 SQLite 可重试锁冲突执行有限次完整事务重试。
+     *
+     * @param string   $driverType 数据库驱动类型
+     * @param callable $callback   事务回调
+     * @return void
+     * @throws \Throwable
+     */
+    private function runConfigWriteTransaction(string $driverType, callable $callback): void
+    {
+        if ($driverType !== 'sqlite') {
+            Db::transaction($callback);
+            return;
+        }
+
+        $attempt = 0;
+        while (true) {
+            try {
+                Db::transaction($callback);
+                return;
+            } catch (\Throwable $e) {
+                $attempt++;
+                if ($attempt >= self::SQLITE_LOCK_MAX_RETRIES || !$this->isRetryableSqliteLockException($e)) {
+                    throw $e;
+                }
+                usleep(10000 * $attempt);
+            }
+        }
+    }
+
+    /**
+     * 判断异常是否为 SQLite 可重试锁冲突。
+     *
+     * @param \Throwable $exception 捕获到的异常
+     * @return bool
+     */
+    private function isRetryableSqliteLockException(\Throwable $exception): bool
+    {
+        $message = strtolower($exception->getMessage());
+        return strpos($message, 'database is locked') !== false
+            || strpos($message, 'database table is locked') !== false;
     }
 
     /**
