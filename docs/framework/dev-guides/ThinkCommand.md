@@ -90,6 +90,7 @@
 | `php think module:install <module_name>` | 安装指定模块 |
 | `php think module:menu-sync <module_name> [--dry-run\|--force]` | 预览或同步已安装模块的 `install/Menu.php` 菜单配置 |
 | `php think module:uninstall <module_name> [--force]` | 卸载指定模块 |
+| `php think admin:migrate-common-menu [--dry-run\|--force] [--rollback] [--snapshot=<path>]` | 预览、原位迁移或回滚 `common` 内置管理菜单与角色授权（详见 [升级指引](./CommonWebMigration.md)） |
 
 ## 其他
 
