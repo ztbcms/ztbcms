@@ -1,8 +1,8 @@
 <?php
 
+use app\api\controller\Cron as ApiCron;
 use app\common\command\cron\Clean;
 use app\common\command\cron\Run;
-use app\common\controller\cron\Index;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronModel;
@@ -14,6 +14,7 @@ use think\console\Output;
 use think\facade\Cache;
 use think\facade\Config;
 use think\facade\Db;
+use think\Request;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 require_once __DIR__ . '/helpers/TestCacheHelper.php';
@@ -286,8 +287,10 @@ try {
         'cron:clean 后持锁期间 cron:run 仍应输出锁冲突，实际: ' . $runLockedText
     );
 
-    $controller = new Index($app);
-    $webLockedData = $controller->index('clean_test_secret')->getData();
+    $controller = new ApiCron($app);
+    $webReq = new Request();
+    $webReq->withServer(['REQUEST_METHOD' => 'GET'])->withGet(['cron_secret_key' => 'clean_test_secret']);
+    $webLockedData = $controller->run($webReq)->getData();
     assertCronCleanKeepLock(
         ($webLockedData['msg'] ?? '') === 'Cron is Locked',
         'cron:clean 后持锁期间 Web 调度仍应返回 Cron is Locked'

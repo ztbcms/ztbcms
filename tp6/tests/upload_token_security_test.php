@@ -4,7 +4,7 @@ use app\admin\service\AdminUserService;
 use app\api\controller\BaseApi;
 use app\api\middleware\ApiAuth;
 use app\admin\controller\upload\Upload as UploadController;
-use app\common\controller\upload\Api as UploadApi;
+use app\api\controller\Upload as UploadApi;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\jwt\JwtService;
 use think\App;
@@ -123,9 +123,9 @@ withJwtScenes([
     assertUploadSecurity($app->request->jwtPurpose === '', 'BaseApi 默认 jwtPurpose 应为空字符串');
 
     $uploadApi = new UploadApi($app);
-    assertUploadSecurity($uploadApi instanceof UploadApi, 'Upload Api 控制器实例化失败');
-    assertUploadSecurity($app->request->jwtScene === 'upload', 'upload\Api 应注入 jwtScene=upload');
-    assertUploadSecurity($app->request->jwtPurpose === 'upload', 'upload\Api 应注入 jwtPurpose=upload');
+    assertUploadSecurity($uploadApi instanceof UploadApi, 'api\controller\Upload 控制器实例化失败');
+    assertUploadSecurity($app->request->jwtScene === 'upload', 'api\controller\Upload 应注入 jwtScene=upload');
+    assertUploadSecurity($app->request->jwtPurpose === 'upload', 'api\controller\Upload 应注入 jwtPurpose=upload');
 
     // 3. 验证 Upload::getUploadToken 忽略外部 user_id / user_type 参数，强绑定登录管理员
     setAdminSessionUserInfo([

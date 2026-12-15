@@ -68,12 +68,12 @@
 | `/common/upload.panel/delGalleryGroup` | `/admin/upload.panel/delGalleryGroup` | 上传面板删除分组 |
 | `/common/upload.panel/moveGalleryGroup` | `/admin/upload.panel/moveGalleryGroup` | 上传面板移动分组 |
 | `/common/upload.panel/deleteFiles` | `/admin/upload.panel/deleteFiles` | 上传面板删除附件 |
-| `/common/cron.index/index?cron_secret_key=...` | `GET /api/cron/run?cron_secret_key=...`（或改用 CLI `php think cron:run`） | 外部定时调度入口，切换时请先停用旧源再启用新源（详见 [Cron 组件文档](../components/CronComponent.md#从旧入口-commoncronindexindex-切换指引)） |
-| `/common/upload.api/getUploadConfig` | `GET /api/upload/config` | 已在 `#131` 迁至 `api` 应用，详见 [上传组件使用教程](../components/UPLOAD_GUIDE.md) |
-| `/common/upload.api/upload` | `POST /api/upload/file` | 已在 `#131` 迁至 `api` 应用 |
-| `/common/upload.api/uploadLocalDirect` | `POST /api/upload/local-direct` | 已在 `#131` 迁至 `api` 应用 |
-| `/common/upload.api/getDirectUploadCredential` | `GET /api/upload/credential` | 已在 `#131` 迁至 `api` 应用 |
-| `/common/upload.api/saveDirectUploadRecord` | `POST /api/upload/record` | 已在 `#131` 迁至 `api` 应用 |
+| `/common/cron.index/index?cron_secret_key=...` | `GET /api/cron/run?cron_secret_key=...`（或改用 CLI `php think cron:run`） | **已下线移除**；切换时请先停用旧源再启用新源（详见 [Cron 组件文档](../components/CronComponent.md#从旧入口-commoncronindexindex-切换指引)） |
+| `/common/upload.api/getUploadConfig` | `GET /api/upload/config` | **已下线移除**（`#131` 迁至 `api` 应用，详见 [上传组件使用教程](../components/UPLOAD_GUIDE.md#旧客户端迁移与旧入口下线说明)） |
+| `/common/upload.api/upload` | `POST /api/upload/file` | **已下线移除**（已迁至 `api` 应用） |
+| `/common/upload.api/uploadLocalDirect` | `POST /api/upload/local-direct` | **已下线移除**（已迁至 `api` 应用） |
+| `/common/upload.api/getDirectUploadCredential` | `GET /api/upload/credential` | **已下线移除**（已迁至 `api` 应用） |
+| `/common/upload.api/saveDirectUploadRecord` | `POST /api/upload/record` | **已下线移除**（已迁至 `api` 应用） |
 | `/common/upload.upload/demo` | `/demo/admin.upload/demo` | 已在 `#130` 迁至 `demo` 模块 |
 | `/common/upload.upload/directUploadDemo` | `/demo/admin.upload/directUploadDemo` | 已在 `#130` 迁至 `demo` 模块 |
 
@@ -130,3 +130,20 @@ php think admin:migrate-common-menu --rollback --force
 ```
 
 回滚后请确认代码版本同步回退并清理缓存，随后复核后台菜单展示与计划任务/上传功能。
+
+---
+
+## 四、旧入口下线与 `common` Web 入口关闭说明
+
+随 `#136` 收口完成，仓库已正式关闭 `common` 应用的 Web 访问能力：
+
+1. **已移除的旧 Web 控制器**
+   - `tp6/app/common/controller/upload/Api.php`（`/common/upload.api/*`）：请统一使用 `/api/upload/*`（详见 [上传组件使用教程](../components/UPLOAD_GUIDE.md#旧客户端迁移与旧入口下线说明)）。
+   - `tp6/app/common/controller/cron/Index.php`（`/common/cron.index/index`）：请统一使用 `php think cron:run`（推荐）或 `/api/cron/run?cron_secret_key=...`（详见 [Cron 组件文档](../components/CronComponent.md#从旧入口-commoncronindexindex-切换指引)）。
+2. **Web 访问封禁配置**
+   - `tp6/config/app.php` 已更新为 `'deny_app_list' => demo_enabled() ? ['common'] : ['demo', 'common']`，完整保留 `demo_enabled()` 开关语义；
+   - `tp6/app/common/middleware.php` 作为应用级纵深防御兜底，阻止大小写不敏感文件系统或自定义路由映射意外进入 `common` 应用。
+3. **保留项说明**
+   - `tp6/app/common/controller/AdminController.php` 与 `tp6/app/common/middleware/AdminAuth.php`：作为 `#137` 过渡期 PHP 继承/类引用兼容层继续保留，不作为 Web 控制器暴露；
+   - `tp6/app/common/view/tpl_exception.php`：通过 `tp6/config/app.php` 的 `exception_tmpl`（基于 `app()->getBasePath()`）直接渲染，不受 `deny_app_list` 影响；
+   - `tp6/app/common/` 下的公共 Service、Model、Helper、CLI Command 与 Queue Subscribe 均不受 Web 封禁影响。

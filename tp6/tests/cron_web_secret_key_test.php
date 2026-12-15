@@ -3,7 +3,6 @@
 use app\common\command\cron\Run;
 use app\admin\controller\cron\Dashboard;
 use app\api\controller\Cron as ApiCron;
-use app\common\controller\cron\Index;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronLogModel;
@@ -167,7 +166,12 @@ try {
         ]);
     };
 
-    $controller = new Index($app);
+    $controller = new ApiCron($app);
+    $callWebCron = static function ($secretKey) use ($controller): Json {
+        $req = new Request();
+        $req->withServer(['REQUEST_METHOD' => 'GET'])->withGet(['cron_secret_key' => $secretKey]);
+        return $controller->run($req);
+    };
     $configModel = new CronConfigModel();
     $lockfile = runtime_path() . 'cron.lock';
 
@@ -176,7 +180,7 @@ try {
     CronWebSecretKeyTestTask::$executedCount = 0;
 
     foreach (['', 'any_secret'] as $provided) {
-        $resp = $controller->index($provided);
+        $resp = $callWebCron($provided);
         assertCronWebSecret($resp instanceof Json, 'Web 入口应返回 Json');
         $data = $resp->getData();
         assertCronWebSecret(
@@ -218,7 +222,7 @@ try {
         CronWebSecretKeyTestTask::$executedCount = 0;
 
         foreach (['', '   ', $configuredEmpty, 'wrong_secret'] as $provided) {
-            $resp = $controller->index($provided);
+            $resp = $callWebCron($provided);
             $data = $resp->getData();
             assertCronWebSecret(
                 ($data['used_time'] ?? -1) === 0 && ($data['msg'] ?? '') === 'Secret key invalidated',
@@ -250,7 +254,7 @@ try {
     CronWebSecretKeyTestTask::$executedCount = 0;
 
     foreach (['', 'wrong_secret', 'valid_secret_2026 '] as $badProvided) {
-        $respBad = $controller->index($badProvided);
+        $respBad = $callWebCron($badProvided);
         $dataBad = $respBad->getData();
         assertCronWebSecret(
             ($dataBad['used_time'] ?? -1) === 0 && ($dataBad['msg'] ?? '') === 'Secret key invalidated',
@@ -259,7 +263,7 @@ try {
     }
     assertCronWebSecret(CronWebSecretKeyTestTask::$executedCount === 0, '密钥错误时任务不得执行');
 
-    $respGood = $controller->index('valid_secret_2026');
+    $respGood = $callWebCron('valid_secret_2026');
     $dataGood = $respGood->getData();
     assertCronWebSecret(
         ($dataGood['msg'] ?? '') === 'Cron status: finish',
@@ -270,7 +274,7 @@ try {
     // Web 入口传入数组（如 ?cron_secret_key[]=1）不得触发警告或抛异常，应返回 Secret key invalidated
     $insertDueTask();
     CronWebSecretKeyTestTask::$executedCount = 0;
-    $respArray = $controller->index(['invalid_array']);
+    $respArray = $callWebCron(['invalid_array']);
     $dataArray = $respArray->getData();
     assertCronWebSecret(
         ($dataArray['used_time'] ?? -1) === 0 && ($dataArray['msg'] ?? '') === 'Secret key invalidated',
@@ -292,7 +296,7 @@ try {
         $insertDueTask();
         CronWebSecretKeyTestTask::$executedCount = 0;
 
-        $respUni = $controller->index($unicodeSecret);
+        $respUni = $callWebCron($unicodeSecret);
         $dataUni = $respUni->getData();
         assertCronWebSecret(
             ($dataUni['msg'] ?? '') === 'Cron status: finish' && CronWebSecretKeyTestTask::$executedCount === 1,

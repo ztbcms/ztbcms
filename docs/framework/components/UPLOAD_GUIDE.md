@@ -264,11 +264,12 @@ window.addEventListener('ZTBCMS_UPLOAD_FILE', function(event) {
 - 直传完成但未调用 `POST /api/upload/record`，导致附件库无记录。
 
 
-## 旧客户端迁移
+## 旧客户端迁移与旧入口下线说明
 
-旧版地址在过渡期继续接受请求，使用相同的上传凭证与业务实现。请按下表更新客户端。
+> [!IMPORTANT]
+> 随 `#136` 关闭 `common` 应用 Web 入口，原兼容控制器 `tp6/app/common/controller/upload/Api.php`（`/common/upload.api/*`）已正式移除，请求将返回 `404`。所有外部与前台客户端必须按下表切换至 `api` 应用的显式上传接口（使用相同的上传 JWT 凭证与业务实现）。
 
-| 旧路径 | 新路径 |
+| 已移除旧路径 | 现行路径 |
 | --- | --- |
 | `/common/upload.api/getUploadConfig` | `GET /api/upload/config` |
 | `/common/upload.api/upload` | `POST /api/upload/file` |
