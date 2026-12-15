@@ -58,7 +58,7 @@ class RbacService extends BaseService
     }
 
     /**
-     * 校验角色权限缓存结构是否有效（允许空权限数组 []，拒绝非数组或损坏结构）
+     * 校验角色权限缓存结构是否有效（允许空权限数组 []，拒绝非数组、空中间层或键值不一致的损坏结构）
      *
      * @param mixed $cacheData 缓存读取结果
      * @return bool
@@ -68,16 +68,24 @@ class RbacService extends BaseService
         if (!is_array($cacheData)) {
             return false;
         }
-        foreach ($cacheData as $controllers) {
-            if (!is_array($controllers)) {
+        foreach ($cacheData as $appKey => $controllers) {
+            if (!is_array($controllers) || $controllers === []) {
                 return false;
             }
-            foreach ($controllers as $actions) {
-                if (!is_array($actions)) {
+            $appStr = (string) $appKey;
+            if (strtolower($appStr) !== $appStr) {
+                return false;
+            }
+            foreach ($controllers as $controllerKey => $actions) {
+                if (!is_array($actions) || $actions === []) {
                     return false;
                 }
-                foreach ($actions as $action) {
-                    if (!is_string($action)) {
+                $controllerStr = (string) $controllerKey;
+                if (strtolower($controllerStr) !== $controllerStr) {
+                    return false;
+                }
+                foreach ($actions as $actionKey => $actionValue) {
+                    if (!is_string($actionValue) || (string) $actionKey !== $actionValue || strtolower($actionValue) !== $actionValue) {
                         return false;
                     }
                 }

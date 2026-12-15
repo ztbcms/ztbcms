@@ -54,6 +54,7 @@ function assertRbacTreeBoundary(bool $condition, string $message): void
 
 $cacheDir = sys_get_temp_dir() . '/ztbcms_rbac_tree_boundary_cache_' . getmypid() . '_' . uniqid('', true) . '/';
 $executedSqls = [];
+$exitCode = 0;
 
 try {
     configureIsolatedTestFileCache($cacheDir);
@@ -128,6 +129,7 @@ try {
         ['id' => 1, 'name' => '超级管理员', 'parentid' => 0, 'status' => 1],
         ['id' => 2, 'name' => '有权限角色', 'parentid' => 1, 'status' => 1],
         ['id' => 3, 'name' => '空权限角色', 'parentid' => 1, 'status' => 1],
+        ['id' => 4, 'name' => '通配与数字权限角色', 'parentid' => 1, 'status' => 1],
     ]);
 
     Db::name('user')->insert([
@@ -145,12 +147,28 @@ try {
         ['id' => 13, 'name' => '四级菜单', 'parentid' => 12, 'app' => 'Admin', 'controller' => 'Logs', 'action' => 'level4', 'type' => 1, 'status' => 1],
     ]);
 
-    Db::name('access')->insert([
-        'role_id' => 2,
-        'app' => 'Admin',
-        'controller' => 'Logs',
-        'action' => 'index',
-        'status' => 1,
+    Db::name('access')->insertAll([
+        [
+            'role_id' => 2,
+            'app' => 'Admin',
+            'controller' => 'Logs',
+            'action' => 'index',
+            'status' => 1,
+        ],
+        [
+            'role_id' => 4,
+            'app' => 'Admin',
+            'controller' => '123',
+            'action' => '456',
+            'status' => 1,
+        ],
+        [
+            'role_id' => 4,
+            'app' => 'Admin',
+            'controller' => 'Wildcard',
+            'action' => '%',
+            'status' => 1,
+        ],
     ]);
 
     Db::listen(function ($sql) use (&$executedSqls): void {
@@ -211,7 +229,7 @@ try {
         '空权限角色调用 enableRoleAccess 应拒绝且不回源查库'
     );
 
-    // 2. 缓存返回异常类型或损坏数组结构时，不抛 TypeError，自动回源并修复缓存
+    // 2. 缓存返回异常类型或损坏数组结构时，不抛 TypeError、不产生错误授权，自动回源并修复缓存
     $corruptedPayloads = [
         'corrupted-string',
         12345,
@@ -222,18 +240,31 @@ try {
         ['admin' => 'not-array'],
         ['admin' => ['logs' => 'not-array']],
         ['admin' => ['logs' => ['index' => 999]]],
+        ['%' => []],
+        ['admin' => ['%' => []]],
+        ['admin' => ['logs' => []]],
+        ['admin' => ['logs' => ['index' => 'other']]],
+        ['admin' => ['logs' => ['index']]],
+        ['Admin' => ['logs' => ['index' => 'index']]],
     ];
 
     foreach ($corruptedPayloads as $idx => $payload) {
+        Cache::tag(RbacService::CacheTagName)->set($emptyRoleCacheKey, $payload);
+        $denyAfterCorrupt = $rbacService->enableRoleAccess(3, 'Admin', 'Logs', 'index');
+        assertRbacTreeBoundary(
+            ($denyAfterCorrupt['status'] ?? true) === false,
+            "空权限角色在损坏缓存 #{$idx} 下不得被错误放行"
+        );
+        assertRbacTreeBoundary(
+            Cache::get($emptyRoleCacheKey) === [],
+            "空权限角色在损坏缓存 #{$idx} 回源后应覆写为合法空数组缓存"
+        );
+
         Cache::tag(RbacService::CacheTagName)->set($emptyRoleCacheKey, $payload);
         $menuRes = MenuService::getMenuByRole(3);
         assertRbacTreeBoundary(
             ($menuRes['status'] ?? false) === true && $menuRes['data'] === [],
             "空权限角色在损坏缓存 #{$idx} 下调用 getMenuByRole 不应抛 TypeError 且应返回空数组"
-        );
-        assertRbacTreeBoundary(
-            Cache::get($emptyRoleCacheKey) === [],
-            "空权限角色在损坏缓存 #{$idx} 回源后应覆写为合法空数组缓存"
         );
 
         Cache::tag(RbacService::CacheTagName)->set($grantedRoleCacheKey, $payload);
@@ -244,12 +275,36 @@ try {
             && (int) $grantedMenuRes['data'][0]['id'] === 10,
             "有权限角色在损坏缓存 #{$idx} 下应自动回源重建正确权限并返回菜单 10"
         );
+        assertRbacTreeBoundary(
+            Cache::get($grantedRoleCacheKey) === ['admin' => ['logs' => ['index' => 'index']]],
+            "有权限角色在损坏缓存 #{$idx} 恢复后应覆写为完整正确的权限映射"
+        );
+        $executedSqls = [];
         $allowRes = $rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'index');
         assertRbacTreeBoundary(
-            ($allowRes['status'] ?? false) === true,
-            "有权限角色在损坏缓存 #{$idx} 恢复后应通过鉴权"
+            ($allowRes['status'] ?? false) === true && count($executedSqls) === 0,
+            "有权限角色在损坏缓存 #{$idx} 恢复后再次鉴权应命中缓存且零 SQL"
         );
     }
+
+    // 2.1 合法通配符与数字字符串控制器/操作名在加强校验后仍正常命中缓存（不反复回源）
+    $executedSqls = [];
+    $role4First = $rbacService->getRoleAccessList(4);
+    assertRbacTreeBoundary(
+        ($role4First['status'] ?? false) === true
+        && ($role4First['data']['admin']['123']['456'] ?? null) === '456'
+        && ($role4First['data']['admin']['wildcard']['%'] ?? null) === '%',
+        '角色 4 首次加载应包含数字字符串与通配符权限'
+    );
+    $executedSqls = [];
+    $role4NumAllow = $rbacService->enableRoleAccess(4, 'Admin', '123', '456');
+    $role4WildAllow = $rbacService->enableRoleAccess(4, 'Admin', 'Wildcard', 'anyAction');
+    assertRbacTreeBoundary(
+        ($role4NumAllow['status'] ?? false) === true
+        && ($role4WildAllow['status'] ?? false) === true
+        && count($executedSqls) === 0,
+        '数字字符串与通配符权限应正常命中缓存且零 SQL'
+    );
 
     // 3. 授权变更清缓存后，空权限角色立即获得新权限
     Session::set(AdminUserService::KEY_USER_ID, 1);
@@ -310,6 +365,8 @@ try {
         && $treeUnlimited[0]['children'][0]['children'][0]['children'][0]['children'] === [],
         'maxLevel=0 应完整返回全部四层'
     );
+    $treeUnlimitedStr = TreeHelper::arrayToTree($fourLevelNodes, 0, ['maxLevel' => '0']);
+    assertRbacTreeBoundary($treeUnlimitedStr === $treeUnlimited, 'arrayToTree maxLevel="0" 应与 0 行为一致');
 
     $treeNegative = TreeHelper::arrayToTree($fourLevelNodes, 0, ['maxLevel' => -1]);
     assertRbacTreeBoundary($treeNegative === [], 'maxLevel=-1 应安全返回空数组');
@@ -359,11 +416,30 @@ try {
         'arrayToTreeList maxLevel=1 应仅返回顶层节点'
     );
 
+    $listMax2 = TreeHelper::arrayToTreeList($fourLevelNodes, 0, ['maxLevel' => 2]);
+    assertRbacTreeBoundary(
+        array_column($listMax2, 'id') === [1, 2, 5] && array_column($listMax2, 'level') === [0, 1, 0],
+        'arrayToTreeList maxLevel=2 应返回前两层节点且顺序与 level 正确'
+    );
+
+    $listMax3 = TreeHelper::arrayToTreeList($fourLevelNodes, 0, ['maxLevel' => 3]);
+    assertRbacTreeBoundary(
+        array_column($listMax3, 'id') === [1, 2, 3, 5] && array_column($listMax3, 'level') === [0, 1, 2, 0],
+        'arrayToTreeList maxLevel=3 应返回前三层节点且顺序与 level 正确'
+    );
+
+    $listUnlimited = TreeHelper::arrayToTreeList($fourLevelNodes, 0, ['maxLevel' => 0]);
+    $listUnlimitedStr = TreeHelper::arrayToTreeList($fourLevelNodes, 0, ['maxLevel' => '0']);
+    assertRbacTreeBoundary(
+        array_column($listUnlimited, 'id') === [1, 2, 3, 4, 5] && $listUnlimitedStr === $listUnlimited,
+        'arrayToTreeList maxLevel="0" 应与 0 行为一致并返回全部四层'
+    );
+
     $listNegative = TreeHelper::arrayToTreeList($fourLevelNodes, 0, ['maxLevel' => -1]);
     assertRbacTreeBoundary($listNegative === [], 'arrayToTreeList maxLevel=-1 应返回空数组');
 } catch (Throwable $e) {
+    $exitCode = 1;
     fwrite(STDERR, 'TEST FAILED: ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
-    exit(1);
 } finally {
     Session::delete(AdminUserService::KEY_USER_ID);
     Session::delete(AdminUserService::KEY_USER_INFO);
@@ -378,6 +454,10 @@ try {
         }
         @rmdir($cacheDir);
     }
+}
+
+if ($exitCode !== 0) {
+    exit($exitCode);
 }
 
 echo "rbac_cache_and_tree_helper_test passed\n";
