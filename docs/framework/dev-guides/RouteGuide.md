@@ -93,7 +93,7 @@ Route::get('health', function () {
 
 ### 路由分工与命名约定
 
-- **后台管理页 / 内部模块页**：默认路由 `/应用/控制器/操作` 即可（子目录控制器用 `.` 分隔，如 `/common/cron.dashboard/index`）。
+- **后台管理页 / 内部模块页**：默认路由 `/应用/控制器/操作` 即可（子目录控制器用 `.` 分隔，如 `/admin/cron.dashboard/index`）。
 - **对外 API 与固定前台 URL**：在对应应用的 `tp6/app/{应用名}/route/*.php` 显式声明，必要时搭配 `->completeMatch()` 与兜底规则阻止未预期回退。
 - **URL 命名**：全小写、中划线分隔（如 `/api/upload/local-direct`），禁止大写与空格。
 

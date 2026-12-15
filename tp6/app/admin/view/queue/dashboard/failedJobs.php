@@ -137,7 +137,7 @@
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     var range = this.searchForm.daterange || [];
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/failedJobs')}",
+                        url: "{:api_url('/admin/queue.dashboard/failedJobs')}",
                         data: {
                             _action: "getList",
                             page: this.currentPage,
@@ -168,7 +168,7 @@
                 },
                 openDetail: function (id) {
                     var _this = this;
-                    var base = "{:api_url('/common/queue.dashboard/failedJobDetail')}";
+                    var base = "{:api_url('/admin/queue.dashboard/failedJobDetail')}";
                     var url = base + (base.indexOf("?") === -1 ? "?" : "&") + "id=" + encodeURIComponent(id);
                     layer.open({
                         type: 2,
@@ -214,8 +214,8 @@
                     this.submitting = true;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     var url = action === "retry"
-                        ? "{:api_url('/common/queue.dashboard/retryFailedJob')}"
-                        : "{:api_url('/common/queue.dashboard/deleteFailedJob')}";
+                        ? "{:api_url('/admin/queue.dashboard/retryFailedJob')}"
+                        : "{:api_url('/admin/queue.dashboard/deleteFailedJob')}";
                     $.ajax({
                         url: url,
                         data: { ids: ids },

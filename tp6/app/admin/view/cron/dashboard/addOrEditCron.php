@@ -202,7 +202,7 @@
                 getCronDetail: function () {
                     var _this = this;
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/addOrEditCron')}",
+                        url: "{:api_url('/admin/cron.dashboard/addOrEditCron')}",
                         data: {
                             cron_id: this.cronId,
                             _action : 'getCronDetail'
@@ -235,7 +235,7 @@
                     }
                     var _this = this;
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/addOrEditCron')}",
+                        url: "{:api_url('/admin/cron.dashboard/addOrEditCron')}",
                         data: {
                             cron_id: this.cronId,
                             form: this.form,

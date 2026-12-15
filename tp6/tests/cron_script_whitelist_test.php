@@ -1,7 +1,7 @@
 <?php
 
 use app\common\command\cron\Exec;
-use app\common\controller\cron\Dashboard;
+use app\admin\controller\cron\Dashboard;
 use app\common\cronscript\CronScript;
 use app\common\cronscript\DeleteCronLogScript;
 use app\common\model\cron\CronModel;

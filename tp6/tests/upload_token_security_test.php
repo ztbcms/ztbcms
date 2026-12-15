@@ -323,7 +323,7 @@ assertUploadSecurity(
     'Upload::$noNeedPermission 必须包含 getUploadToken，确保受限角色可使用上传面板'
 );
 
-$menuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
+$menuTree = require dirname(__DIR__) . '/app/admin/install/Menu.php';
 $routes = [];
 $collectRoutes = function (array $items) use (&$collectRoutes, &$routes) {
     foreach ($items as $item) {
@@ -336,9 +336,9 @@ $collectRoutes = function (array $items) use (&$collectRoutes, &$routes) {
     }
 };
 $collectRoutes($menuTree);
-assertUploadSecurity(in_array('admin/upload.upload/getUploadToken', $routes, true), 'common/install/Menu.php 应包含迁入 admin 后的 getUploadToken 路由');
-assertUploadSecurity(!in_array('common/upload.upload/demo', $routes, true), 'common/install/Menu.php 不应再包含已迁移的 demo 路由');
-assertUploadSecurity(!in_array('common/upload.upload/directUploadDemo', $routes, true), 'common/install/Menu.php 不应再包含已迁移的 directUploadDemo 路由');
+assertUploadSecurity(in_array('admin/upload.upload/getUploadToken', $routes, true), 'admin/install/Menu.php 应包含迁入 admin 后的 getUploadToken 路由');
+assertUploadSecurity(!in_array('common/upload.upload/demo', $routes, true), 'admin/install/Menu.php 不应再包含已迁移的 demo 路由');
+assertUploadSecurity(!in_array('common/upload.upload/directUploadDemo', $routes, true), 'admin/install/Menu.php 不应再包含已迁移的 directUploadDemo 路由');
 assertUploadSecurity(!$uploadRef->hasMethod('demo') && !$uploadRef->hasMethod('directUploadDemo'), 'admin Upload 控制器应不包含已迁移的示例方法');
 
 $demoMenuTree = require dirname(__DIR__) . '/app/demo/install/Menu.php';

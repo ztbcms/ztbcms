@@ -160,7 +160,7 @@
                     data['_action'] = 'getList'
                     data['page'] = this.currentPage
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/cronLog')}",
+                        url: "{:api_url('/admin/cron.dashboard/cronLog')}",
                         data: data,
                         dataType: 'json',
                         type: 'get',

@@ -2,19 +2,19 @@
     <el-card>
         <div style="margin-bottom: 20px;">
 
-            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'cron.dashboard', 'addOrEditCron')){ ?>
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'addOrEditCron')){ ?>
                 <el-button @click="createCron" type="primary" size="mini">
                     新增任务
                 </el-button>
             <?php } ?>
 
-            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'cron.dashboard', 'schedulingLog')){ ?>
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'schedulingLog')){ ?>
             <el-button @click="openSchedulingLog" type="primary" size="mini">
                 调度日志
             </el-button>
             <?php } ?>
 
-            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'cron.dashboard', 'cronLog')){ ?>
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'cronLog')){ ?>
             <el-button @click="openTaskLog"  type="primary" size="mini">
                 任务日志
             </el-button>
@@ -69,17 +69,21 @@
                     align="center"
                     label="操作">
                 <template slot-scope="props">
-                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'cron.dashboard', 'addOrEditCron')){ ?>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'addOrEditCron')){ ?>
                     <el-button @click="editCron(props.row.cron_id)" type="text" size="mini">
                         编辑
                     </el-button>
                     <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'runAction')){ ?>
                     <el-button @click="runCronAction(props.row.cron_id)" type="text" size="mini">立即执行
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'deleteCron')){ ?>
                     <el-button @click="deleteCron(props.row.cron_id)" type="text" size="mini" style="color: #F56C6C"> 删除
                     </el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
@@ -113,10 +117,9 @@
             methods: {
                 runCronAction: function (cronId) {
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/cron')}",
+                        url: "{:api_url('/admin/cron.dashboard/runAction')}",
                         data: {
-                            cron_id: cronId,
-                            _action : 'runAction'
+                            cron_id: cronId
                         },
                         dataType: 'json',
                         type: 'post',
@@ -134,10 +137,9 @@
                 doDeleteCron: function (cronId) {
                     var _this = this
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/cron')}",
+                        url: "{:api_url('/admin/cron.dashboard/deleteCron')}",
                         data: {
-                            cron_id: cronId,
-                            _action : 'deleteCron'
+                            cron_id: cronId
                         },
                         dataType: 'json',
                         type: 'post',
@@ -149,7 +151,7 @@
                 },
                 editCron: function (cronId) {
                     var _this = this
-                    var url = "{:api_url('/common/cron.dashboard/addOrEditCron')}?cron_id=" + cronId;
+                    var url = "{:api_url('/admin/cron.dashboard/addOrEditCron')}?cron_id=" + cronId;
                     layer.open({
                         type: 2,
                         title: '编辑计划任务',
@@ -163,7 +165,7 @@
                 },
                 createCron: function () {
                     var _this = this
-                    var url = "{:api_url('/common/cron.dashboard/addOrEditCron')}";
+                    var url = "{:api_url('/admin/cron.dashboard/addOrEditCron')}";
                     layer.open({
                         type: 2,
                         title: '新增计划任务',
@@ -176,10 +178,10 @@
                     });
                 },
                 openSchedulingLog: function(){
-                    Ztbcms.openNewIframeByUrl('调度日志', "{:api_url('/common/cron.dashboard/schedulingLog')}")
+                    Ztbcms.openNewIframeByUrl('调度日志', "{:api_url('/admin/cron.dashboard/schedulingLog')}")
                 },
                 openTaskLog: function(){
-                    Ztbcms.openNewIframeByUrl('任务日志', "{:api_url('/common/cron.dashboard/cronLog')}")
+                    Ztbcms.openNewIframeByUrl('任务日志', "{:api_url('/admin/cron.dashboard/cronLog')}")
                 },
                 currentPageChange: function (e) {
                     this.currentPage = e;
@@ -188,7 +190,7 @@
                 getList: function () {
                     var _this = this
                     $.ajax({
-                        url: "{:api_url('/common/cron.dashboard/cron')}",
+                        url: "{:api_url('/admin/cron.dashboard/cron')}",
                         data: {
                             page: this.currentPage,
                             _action : 'getCronList'

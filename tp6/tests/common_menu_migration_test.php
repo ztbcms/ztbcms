@@ -235,10 +235,14 @@ try {
     mkdir($cacheDir, 0755, true);
     configureIsolatedTestFileCache($cacheDir);
 
-    // 1. 核查权威映射表与系统管理内置菜单树（无论处于迁移前 common 或迁移后 admin）完全对齐
-    $repoCommonMenuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
-    $commonMenuTree = buildLegacyCommonMenuTree($repoCommonMenuTree);
-    $flatRepoNodes = flattenMenuNodes($repoCommonMenuTree);
+    // 1. 核查权威映射表与 admin/install/Menu.php 中的“系统管理”26 个内置菜单节点完全对齐，且全部目标控制器方法真实存在
+    $repoAdminMenuTree = require dirname(__DIR__) . '/app/admin/install/Menu.php';
+    $repoSystemMenuTree = array_values(array_filter($repoAdminMenuTree, function (array $item): bool {
+        return ($item['name'] ?? '') === '系统管理' && (int) ($item['parentid'] ?? -1) === 0;
+    }));
+    assertCommonMigration(count($repoSystemMenuTree) === 1, 'admin/install/Menu.php 应包含唯一的顶层“系统管理”菜单');
+    $commonMenuTree = buildLegacyCommonMenuTree($repoSystemMenuTree);
+    $flatRepoNodes = flattenMenuNodes($repoSystemMenuTree);
     $flatNodes = flattenMenuNodes($commonMenuTree);
     assertCommonMigration(count($flatNodes) === 26, '系统管理内置菜单树应包含 26 个内置菜单节点');
 
@@ -251,6 +255,20 @@ try {
             $ruleOldIndex[$t . '|' . $oldKey] = $rule;
             $ruleNewIndex[$t . '|' . $newKey] = $rule;
         }
+        // 验证每个映射目标对应的 admin 控制器与非静态 public 方法真实存在
+        $ctrlParts = explode('.', $rule['new_controller']);
+        $className = ucfirst((string) array_pop($ctrlParts));
+        $subNs = implode('\\', $ctrlParts);
+        $targetClass = 'app\\' . $rule['new_app'] . '\\controller\\' . ($subNs !== '' ? $subNs . '\\' : '') . $className;
+        assertCommonMigration(
+            class_exists($targetClass) && method_exists($targetClass, $rule['new_action']),
+            "迁移映射目标控制器方法不存在：{$targetClass}::{$rule['new_action']}"
+        );
+        $targetMethodRef = new ReflectionMethod($targetClass, $rule['new_action']);
+        assertCommonMigration(
+            $targetMethodRef->isPublic() && !$targetMethodRef->isStatic(),
+            "迁移映射目标控制器方法必须为非静态 public 方法：{$targetClass}::{$rule['new_action']}"
+        );
     }
     foreach ($flatNodes as $node) {
         $lookup = $node['type'] . '|' . strtolower($node['route']);
@@ -262,8 +280,8 @@ try {
     foreach ($flatRepoNodes as $node) {
         $lookup = $node['type'] . '|' . strtolower($node['route']);
         assertCommonMigration(
-            isset($ruleOldIndex[$lookup]) || isset($ruleNewIndex[$lookup]),
-            "CommonMenuMigrator 映射表未覆盖仓库当前菜单节点：{$node['name']} ({$node['route']}, type={$node['type']})"
+            isset($ruleNewIndex[$lookup]),
+            "CommonMenuMigrator 目标路由映射表未覆盖 admin/install/Menu.php 节点：{$node['name']} ({$node['route']}, type={$node['type']})"
         );
     }
 

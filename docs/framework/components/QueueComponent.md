@@ -289,7 +289,7 @@ php think queue:listen --queue downloader --sleep 3 -vvv
 
 ### 队列监控（管理后台）
 
-管理后台入口：**系统管理 → 队列监控**（`common/queue.dashboard/index`，仅支持 `database` 驱动）：
+管理后台入口：**系统管理 → 队列监控**（`admin/queue.dashboard/index`，仅支持 `database` 驱动）：
 
 - **概况**：按所选 `database` 连接实时统计待执行、延迟中、执行中、疑似卡死（`reserve_time` 超过 `retry_after`）及最长等待时间；展示区间吞吐量趋势、按任务类的成功率与平均/P95/最大耗时、活跃 Worker。
 - **执行记录**：每次任务尝试一条记录，通过 `MonitorDatabase` 注入的 `monitor_uuid` 串联同一任务的多次重试链路。

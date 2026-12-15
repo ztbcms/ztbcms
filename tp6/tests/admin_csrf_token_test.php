@@ -6,9 +6,9 @@ use think\facade\Session;
 use think\facade\View;
 use think\Request;
 use think\Response;
+use app\admin\controller\cron\Dashboard;
 use app\admin\controller\upload\Panel;
 use app\admin\controller\upload\Upload;
-use app\common\controller\cron\Dashboard;
 use app\common\middleware\AdminCsrf;
 
 require dirname(__DIR__) . '/vendor/autoload.php';

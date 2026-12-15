@@ -134,7 +134,7 @@
                     var _this = this;
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/monitorLog')}",
+                        url: "{:api_url('/admin/queue.dashboard/monitorLog')}",
                         data: { _action: "getOptions" },
                         dataType: "json",
                         type: "get",
@@ -171,7 +171,7 @@
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     var range = this.searchForm.daterange || [];
                     $.ajax({
-                        url: "{:api_url('/common/queue.dashboard/monitorLog')}",
+                        url: "{:api_url('/admin/queue.dashboard/monitorLog')}",
                         data: {
                             _action: "getList",
                             page: this.currentPage,
@@ -203,7 +203,7 @@
                     });
                 },
                 openDetail: function (id) {
-                    var base = "{:api_url('/common/queue.dashboard/monitorDetail')}";
+                    var base = "{:api_url('/admin/queue.dashboard/monitorDetail')}";
                     var url = base + (base.indexOf("?") === -1 ? "?" : "&") + "id=" + encodeURIComponent(id);
                     layer.open({
                         type: 2,
