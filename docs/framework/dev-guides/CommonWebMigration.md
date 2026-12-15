@@ -105,6 +105,7 @@ php think admin:migrate-common-menu --force --snapshot=/tmp/ztbcms_common_menu_s
 ```
 
 - 迁移在同一数据库事务内完成，不新增菜单节点，重复执行完全幂等（第二次执行变更数为 0）；
+- 为防止误覆盖历史快照，默认拒绝覆盖已存在的 `--snapshot` 文件；确需覆盖时必须显式附加 `--overwrite-snapshot`；
 - 提交成功后脚本自动清理 `Rbac` 标签缓存；若缓存清理提示失败，请手工执行 `php think clear` 后再登录后台复核菜单与角色权限。
 
 ### 3. 回滚方案

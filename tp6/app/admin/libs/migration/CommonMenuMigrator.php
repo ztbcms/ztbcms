@@ -331,8 +331,11 @@ class CommonMenuMigrator extends BaseService
     public function analyze(bool $reverse = false, ?string $snapshotFile = null): array
     {
         try {
-            if ($reverse && $snapshotFile !== null && $snapshotFile !== '') {
-                $snapshot = $this->loadSnapshotFile($snapshotFile);
+            if ($snapshotFile !== null && trim($snapshotFile) === '') {
+                throw new RuntimeException('回滚快照路径不能为空');
+            }
+            if ($reverse && $snapshotFile !== null) {
+                $snapshot = $this->loadSnapshotFile(trim($snapshotFile));
                 $plan = $this->analyzeSnapshotRollbackPlan($snapshot, false);
             } else {
                 $plan = $this->analyzeRulePlan($reverse, false);
@@ -353,28 +356,32 @@ class CommonMenuMigrator extends BaseService
      * @param bool        $reverse             true=逆向回滚，false=正向迁移
      * @param string|null $snapshotFile        正向迁移时保存回滚快照的路径；回滚时读取快照的路径
      * @param string|null $expectedFingerprint 可选预览阶段计划指纹，传入时校验数据未发生变化
+     * @param bool        $overwriteSnapshot   正向迁移时是否允许覆盖已存在的快照文件（默认拒绝覆盖）
      * @return array
      */
     public function execute(
         bool $reverse = false,
         ?string $snapshotFile = null,
-        ?string $expectedFingerprint = null
+        ?string $expectedFingerprint = null,
+        bool $overwriteSnapshot = false
     ): array {
-        $snapshotPath = ($snapshotFile !== null && trim($snapshotFile) !== '') ? trim($snapshotFile) : null;
+        if ($snapshotFile !== null && trim($snapshotFile) === '') {
+            return self::createReturn(false, ['data_committed' => false], '回滚快照路径不能为空');
+        }
+        $snapshotPath = $snapshotFile !== null ? trim($snapshotFile) : null;
         $loadedSnapshot = null;
 
         try {
             if ($reverse && $snapshotPath !== null) {
                 $loadedSnapshot = $this->loadSnapshotFile($snapshotPath);
             } elseif (!$reverse && $snapshotPath !== null) {
-                $this->assertSnapshotPathWritable($snapshotPath);
+                $this->assertSnapshotPathWritable($snapshotPath, $overwriteSnapshot);
             }
         } catch (Throwable $e) {
             return self::createReturn(false, ['data_committed' => false], $e->getMessage());
         }
 
         $tempSnapshotPath = null;
-        $snapshotWritten = false;
         $committed = false;
 
         Db::startTrans();
@@ -393,23 +400,24 @@ class CommonMenuMigrator extends BaseService
             if ($expectedFingerprint !== null && $expectedFingerprint !== '' && !hash_equals($expectedFingerprint, $plan['fingerprint'])) {
                 Db::rollback();
                 $plan['reason'] = 'fingerprint_changed';
-                return self::createReturn(false, $plan, '菜单或角色授权数据已变化，请重新预览后执行');
+                return self::createReturn(false, $plan, '菜单、角色授权或快照数据已变化，请重新预览后执行');
             }
 
             if ($plan['summary']['executable'] === 0) {
                 Db::commit();
                 return self::createReturn(true, [
-                    'direction'        => $plan['direction'],
-                    'mode'             => $plan['mode'],
-                    'summary'          => $plan['summary'],
-                    'fingerprint'      => $plan['fingerprint'],
-                    'snapshot_file'    => null,
-                    'data_committed'   => false,
-                    'cache_cleared'    => true,
+                    'direction'          => $plan['direction'],
+                    'mode'               => $plan['mode'],
+                    'summary'            => $plan['summary'],
+                    'fingerprint'        => $plan['fingerprint'],
+                    'snapshot_file'      => null,
+                    'temp_snapshot_file' => null,
+                    'data_committed'     => false,
+                    'cache_cleared'      => true,
                 ], '无需变更，所有内置菜单与角色授权均已处于目标状态');
             }
 
-            // 正向迁移且要求生成快照时，在提交前将快照写入临时文件，确保快照可持久化
+            // 正向迁移且要求生成快照时，在提交前将快照写入同目录临时文件
             if (!$reverse && $snapshotPath !== null) {
                 $snapshotPayload = $this->buildSnapshotPayload($plan);
                 $tempSnapshotPath = $this->writeTempSnapshotFile($snapshotPath, $snapshotPayload);
@@ -418,14 +426,6 @@ class CommonMenuMigrator extends BaseService
             $this->applyPlan($plan);
             Db::commit();
             $committed = true;
-
-            if ($tempSnapshotPath !== null && $snapshotPath !== null) {
-                if (!@rename($tempSnapshotPath, $snapshotPath)) {
-                    @unlink($tempSnapshotPath);
-                    throw new RuntimeException("数据已提交，但回滚快照落盘失败：{$snapshotPath}");
-                }
-                $snapshotWritten = true;
-            }
         } catch (Throwable $e) {
             if (!$committed) {
                 try {
@@ -442,24 +442,55 @@ class CommonMenuMigrator extends BaseService
             ], '迁移执行失败：' . $e->getMessage());
         }
 
+        // 数据提交后独立执行快照发布与 RBAC 缓存清理，互不短路
+        $snapshotWritten = false;
+        $snapshotError = null;
+        $preservedTempSnapshot = null;
+        if ($tempSnapshotPath !== null && $snapshotPath !== null) {
+            $publishRes = $this->publishSnapshotFile($tempSnapshotPath, $snapshotPath, $overwriteSnapshot);
+            if ($publishRes['ok']) {
+                $snapshotWritten = true;
+            } else {
+                $snapshotError = $publishRes['error'];
+                $preservedTempSnapshot = is_file($tempSnapshotPath) ? $tempSnapshotPath : null;
+            }
+        }
+
+        $cacheCleared = false;
+        $cacheError = null;
+        try {
+            if (Cache::tag(RbacService::CacheTagName)->clear()) {
+                $cacheCleared = true;
+            } else {
+                $cacheError = 'Cache::tag(Rbac)->clear() 返回 false';
+            }
+        } catch (Throwable $e) {
+            $cacheError = $e->getMessage();
+        }
+
         $result = [
-            'direction'      => $plan['direction'],
-            'mode'           => $plan['mode'],
-            'summary'        => $plan['summary'],
-            'fingerprint'    => $plan['fingerprint'],
-            'snapshot_file'  => $snapshotWritten ? $snapshotPath : null,
-            'data_committed' => true,
-            'cache_cleared'  => false,
+            'direction'          => $plan['direction'],
+            'mode'               => $plan['mode'],
+            'summary'            => $plan['summary'],
+            'fingerprint'        => $plan['fingerprint'],
+            'snapshot_file'      => $snapshotWritten ? $snapshotPath : null,
+            'temp_snapshot_file' => $preservedTempSnapshot,
+            'snapshot_error'     => $snapshotError,
+            'data_committed'     => true,
+            'cache_cleared'      => $cacheCleared,
+            'cache_error'        => $cacheError,
         ];
 
-        try {
-            if (!Cache::tag(RbacService::CacheTagName)->clear()) {
-                return self::createReturn(false, $result, '迁移数据已写入，但 RBAC 缓存清理失败，请人工清理缓存');
-            }
-            $result['cache_cleared'] = true;
-        } catch (Throwable $e) {
-            $result['cache_error'] = $e->getMessage();
-            return self::createReturn(false, $result, '迁移数据已写入，但 RBAC 缓存清理失败，请人工清理缓存');
+        $postErrors = [];
+        if ($snapshotError !== null) {
+            $tempHint = $preservedTempSnapshot !== null ? "（临时快照已保留在 {$preservedTempSnapshot}）" : '';
+            $postErrors[] = "回滚快照落盘失败：{$snapshotError}{$tempHint}";
+        }
+        if (!$cacheCleared) {
+            $postErrors[] = 'RBAC 缓存清理失败，请人工执行 php think clear';
+        }
+        if (!empty($postErrors)) {
+            return self::createReturn(false, $result, '迁移数据已写入，但' . implode('；', $postErrors));
         }
 
         return self::createReturn(true, $result, $reverse ? '菜单与角色授权回滚完成' : '菜单与角色授权迁移完成');
@@ -488,7 +519,7 @@ class CommonMenuMigrator extends BaseService
         $targetRouteSet = [];
         $type1SourceRuleMap = [];
         $type1TargetRouteSet = [];
-        // type=0 反向查找：按目标键列出对应的历史/标准源路由（用于补齐已先修改菜单但未同步 access 的场景）
+        // type=0 反向查找：按目标键列出对应的全部合法源路由（含历史 common/index/index 别名）
         $type0TargetToSources = [];
 
         foreach (self::MENU_ROUTE_MAPPINGS as $rule) {
@@ -565,15 +596,14 @@ class CommonMenuMigrator extends BaseService
             }
             if (isset($targetRouteSet[$type][$rKey])) {
                 $menuUnchanged[] = [
-                    'menu_id'  => $menu['id'],
-                    'type'     => $type,
-                    'path'     => $this->buildMenuPath($menu['id'], $menuById),
-                    'route'    => $this->routeText($menu['app'], $menu['controller'], $menu['action']),
-                    'menu'     => $menu,
+                    'menu_id' => $menu['id'],
+                    'type'    => $type,
+                    'path'    => $this->buildMenuPath($menu['id'], $menuById),
+                    'route'   => $this->routeText($menu['app'], $menu['controller'], $menu['action']),
+                    'menu'    => $menu,
                 ];
                 continue;
             }
-            // 正向迁移时，未命中的 common/* 菜单归为自定义项供人工核查
             if (!$reverse && strtolower($menu['app']) === 'common') {
                 $hint = self::NON_MENU_URL_HINTS[$rKey] ?? '未在内置菜单映射表中，请站点管理员确认是否需要手工迁移';
                 $customMenus[] = [
@@ -629,7 +659,6 @@ class CommonMenuMigrator extends BaseService
         }
 
         $menuUpdates = [];
-        $conflictedMenuIds = [];
         $conflictedType1SrcKeys = [];
         foreach ($candidateUpdates as $menuId => $candidate) {
             $menu = $candidate['menu'];
@@ -663,7 +692,6 @@ class CommonMenuMigrator extends BaseService
             }
 
             if (!empty($conflictReasons)) {
-                $conflictedMenuIds[$menuId] = true;
                 if ($menu['type'] === 1) {
                     $conflictedType1SrcKeys[$this->routeKey($menu['app'], $menu['controller'], $menu['action'])] = true;
                 }
@@ -698,70 +726,76 @@ class CommonMenuMigrator extends BaseService
             ];
         }
 
-        // 第三阶段：构建 type=0 目录菜单对应的 cms_access 映射索引（含已先修改菜单但 access 尚未同步的补齐）
+        // 第三阶段：对所有待更新与已就位 type=0 目录统一按目标路由反查全部合法历史源路由，构建 cms_access 映射
         $type0AccessSourceMap = [];
-        $type0AccessTargetSet = [];
+        $type0AccessTargetMap = [];
+        $registerType0AccessRules = function (
+            int $menuId,
+            string $dstApp,
+            string $dstCtrl,
+            string $dstAct,
+            ?array $currentSource = null
+        ) use (&$type0AccessSourceMap, &$type0AccessTargetMap, $type0TargetToSources): void {
+            $dstRouteKey = $this->routeKey($dstApp, $dstCtrl, $dstAct);
+            $dstAccessKey = $this->routeKey($dstApp, $dstCtrl . $menuId, $dstAct . $menuId);
+            $targetMeta = [
+                'menu_id'        => $menuId,
+                'dst_app'        => $dstApp,
+                'dst_controller' => $dstCtrl . $menuId,
+                'dst_action'     => $dstAct . $menuId,
+            ];
+            $type0AccessTargetMap[$dstAccessKey] = $targetMeta;
+
+            if ($currentSource !== null) {
+                $curSrcKey = $this->routeKey(
+                    $currentSource['app'],
+                    $currentSource['controller'] . $menuId,
+                    $currentSource['action'] . $menuId
+                );
+                $type0AccessSourceMap[$curSrcKey] = $targetMeta;
+            }
+
+            foreach ($type0TargetToSources[$dstRouteKey] ?? [] as $pair) {
+                $srcAccessKey = $this->routeKey(
+                    $pair['src_app'],
+                    $pair['src_controller'] . $menuId,
+                    $pair['src_action'] . $menuId
+                );
+                if (!isset($type0AccessSourceMap[$srcAccessKey])) {
+                    $type0AccessSourceMap[$srcAccessKey] = $targetMeta;
+                }
+            }
+        };
+
         foreach ($menuUpdates as $update) {
             if ($update['type'] !== 0) {
                 continue;
             }
-            $id = $update['menu_id'];
-            $srcAccessKey = $this->routeKey(
-                $update['old_app'],
-                $update['old_controller'] . $id,
-                $update['old_action'] . $id
-            );
-            $dstAccessKey = $this->routeKey(
+            $registerType0AccessRules(
+                $update['menu_id'],
                 $update['new_app'],
-                $update['new_controller'] . $id,
-                $update['new_action'] . $id
+                $update['new_controller'],
+                $update['new_action'],
+                [
+                    'app'        => $update['old_app'],
+                    'controller' => $update['old_controller'],
+                    'action'     => $update['old_action'],
+                ]
             );
-            $type0AccessSourceMap[$srcAccessKey] = [
-                'menu_id'        => $id,
-                'dst_app'        => $update['new_app'],
-                'dst_controller' => $update['new_controller'] . $id,
-                'dst_action'     => $update['new_action'] . $id,
-            ];
-            $type0AccessTargetSet[$dstAccessKey] = true;
         }
         foreach ($menuUnchanged as $unchanged) {
             if ($unchanged['type'] !== 0) {
                 continue;
             }
             $menu = $unchanged['menu'];
-            $id = $menu['id'];
-            $dstRouteKey = $this->routeKey($menu['app'], $menu['controller'], $menu['action']);
-            $dstAccessKey = $this->routeKey(
-                $menu['app'],
-                $menu['controller'] . $id,
-                $menu['action'] . $id
-            );
-            $type0AccessTargetSet[$dstAccessKey] = true;
-
-            foreach ($type0TargetToSources[$dstRouteKey] ?? [] as $pair) {
-                $srcAccessKey = $this->routeKey(
-                    $pair['src_app'],
-                    $pair['src_controller'] . $id,
-                    $pair['src_action'] . $id
-                );
-                if (!isset($type0AccessSourceMap[$srcAccessKey])) {
-                    $type0AccessSourceMap[$srcAccessKey] = [
-                        'menu_id'        => $id,
-                        'dst_app'        => $menu['app'],
-                        'dst_controller' => $menu['controller'] . $id,
-                        'dst_action'     => $menu['action'] . $id,
-                    ];
-                }
-            }
+            $registerType0AccessRules($menu['id'], $menu['app'], $menu['controller'], $menu['action'], null);
         }
 
-        // 第四阶段：扫描 cms_access，识别通配符、精确待更新、去重删除、已迁移与自定义授权
+        // 第四阶段：扫描 cms_access，按 (role_id, 归一化目标路由) 分组聚合全部源行与已有目标行
         $wildcardAccesses = [];
-        $accessCandidates = [];
-        $accessUnchanged = [];
         $customAccesses = [];
-        // 记录数据库中原本就属于目标态（非本次迁走）的 access 记录，按 role_id|routeKey 索引，用于去重判定
-        $existingTargetAccessByRoleKey = [];
+        $accessGroups = [];
+        $accessUnchanged = [];
 
         foreach ($accesses as $acc) {
             $appLower = strtolower($acc['app']);
@@ -786,49 +820,57 @@ class CommonMenuMigrator extends BaseService
                 continue;
             }
 
-            // 2. 命中 type=0 目录菜单授权映射
+            // 2. 命中 type=0 目录菜单源授权映射
             if (isset($type0AccessSourceMap[$accRouteKey])) {
                 $target = $type0AccessSourceMap[$accRouteKey];
-                $accessCandidates[] = [
-                    'access'         => $acc,
-                    'match_kind'     => 'menu_type_0',
-                    'menu_id'        => $target['menu_id'],
-                    'dst_app'        => $target['dst_app'],
-                    'dst_controller' => $target['dst_controller'],
-                    'dst_action'     => $target['dst_action'],
-                ];
+                $dstKey = $this->routeKey($target['dst_app'], $target['dst_controller'], $target['dst_action']);
+                $groupKey = $acc['role_id'] . '|' . $dstKey;
+                $accessGroups[$groupKey]['has_source'] = true;
+                $accessGroups[$groupKey]['match_kind'] = 'menu_type_0';
+                $accessGroups[$groupKey]['dst_app'] = $target['dst_app'];
+                $accessGroups[$groupKey]['dst_controller'] = $target['dst_controller'];
+                $accessGroups[$groupKey]['dst_action'] = $target['dst_action'];
+                $accessGroups[$groupKey]['rows'][] = ['access' => $acc, 'is_source' => true];
                 continue;
             }
 
-            // 3. 命中 type=1 权限节点授权映射
+            // 3. 命中 type=1 权限节点源授权映射
             if (isset($type1SourceRuleMap[$accRouteKey])) {
                 if (isset($conflictedType1SrcKeys[$accRouteKey])) {
                     continue;
                 }
                 $rule = $type1SourceRuleMap[$accRouteKey];
-                $accessCandidates[] = [
-                    'access'         => $acc,
-                    'match_kind'     => 'permission_type_1',
-                    'menu_id'        => null,
-                    'dst_app'        => $rule['dst_app'],
-                    'dst_controller' => $rule['dst_controller'],
-                    'dst_action'     => $rule['dst_action'],
-                ];
+                $dstKey = $this->routeKey($rule['dst_app'], $rule['dst_controller'], $rule['dst_action']);
+                $groupKey = $acc['role_id'] . '|' . $dstKey;
+                $accessGroups[$groupKey]['has_source'] = true;
+                $accessGroups[$groupKey]['match_kind'] = 'permission_type_1';
+                $accessGroups[$groupKey]['dst_app'] = $rule['dst_app'];
+                $accessGroups[$groupKey]['dst_controller'] = $rule['dst_controller'];
+                $accessGroups[$groupKey]['dst_action'] = $rule['dst_action'];
+                $accessGroups[$groupKey]['rows'][] = ['access' => $acc, 'is_source' => true];
                 continue;
             }
 
-            // 4. 已处于目标路由状态
-            if (isset($type0AccessTargetSet[$accRouteKey]) || isset($type1TargetRouteSet[$accRouteKey])) {
-                $accessUnchanged[] = [
-                    'access_id' => $acc['id'],
-                    'role_id'   => $acc['role_id'],
-                    'route'     => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
-                    'status'    => $acc['status'],
-                ];
-                $rk = $acc['role_id'] . '|' . $accRouteKey;
-                if (!isset($existingTargetAccessByRoleKey[$rk]) || $acc['status'] === 1) {
-                    $existingTargetAccessByRoleKey[$rk] = $acc;
-                }
+            // 4. 已处于目标路由状态（先归组，若同组存在源行则统一参与去重与状态合并）
+            if (isset($type0AccessTargetMap[$accRouteKey])) {
+                $target = $type0AccessTargetMap[$accRouteKey];
+                $groupKey = $acc['role_id'] . '|' . $accRouteKey;
+                $accessGroups[$groupKey]['has_source'] = $accessGroups[$groupKey]['has_source'] ?? false;
+                $accessGroups[$groupKey]['match_kind'] = 'menu_type_0';
+                $accessGroups[$groupKey]['dst_app'] = $target['dst_app'];
+                $accessGroups[$groupKey]['dst_controller'] = $target['dst_controller'];
+                $accessGroups[$groupKey]['dst_action'] = $target['dst_action'];
+                $accessGroups[$groupKey]['rows'][] = ['access' => $acc, 'is_source' => false];
+                continue;
+            }
+            if (isset($type1TargetRouteSet[$accRouteKey])) {
+                $groupKey = $acc['role_id'] . '|' . $accRouteKey;
+                $accessGroups[$groupKey]['has_source'] = $accessGroups[$groupKey]['has_source'] ?? false;
+                $accessGroups[$groupKey]['match_kind'] = $accessGroups[$groupKey]['match_kind'] ?? 'permission_type_1';
+                $accessGroups[$groupKey]['dst_app'] = $accessGroups[$groupKey]['dst_app'] ?? $acc['app'];
+                $accessGroups[$groupKey]['dst_controller'] = $accessGroups[$groupKey]['dst_controller'] ?? $acc['controller'];
+                $accessGroups[$groupKey]['dst_action'] = $accessGroups[$groupKey]['dst_action'] ?? $acc['action'];
+                $accessGroups[$groupKey]['rows'][] = ['access' => $acc, 'is_source' => false];
                 continue;
             }
 
@@ -845,85 +887,90 @@ class CommonMenuMigrator extends BaseService
             }
         }
 
-        // 第五阶段：对 accessCandidates 进行去重与状态合并规划
+        // 第五阶段：按分组确定唯一保留行、合并有效状态并删除组内全部其余重复行
         $accessOperations = [];
-        $promotedTargetIds = [];
-        $claimedTargetByRoleKey = $existingTargetAccessByRoleKey;
-
-        foreach ($accessCandidates as $candidate) {
-            $acc = $candidate['access'];
-            $oldRoute = $this->routeText($acc['app'], $acc['controller'], $acc['action']);
-            $newRoute = $this->routeText($candidate['dst_app'], $candidate['dst_controller'], $candidate['dst_action']);
-            $dstKey = $this->routeKey($candidate['dst_app'], $candidate['dst_controller'], $candidate['dst_action']);
-            $rk = $acc['role_id'] . '|' . $dstKey;
-
-            if (isset($claimedTargetByRoleKey[$rk])) {
-                $kept = $claimedTargetByRoleKey[$rk];
-                // 若保留行状态为 0 而待删旧行状态为 1，则先将保留行状态提升为 1，确保不丢失有效授权
-                if ((int) $kept['status'] === 0 && (int) $acc['status'] === 1 && !isset($promotedTargetIds[$kept['id']])) {
-                    $promotedTargetIds[$kept['id']] = true;
-                    $claimedTargetByRoleKey[$rk]['status'] = 1;
-                    $accessOperations[] = [
-                        'op'             => 'promote_status',
-                        'access_id'      => $kept['id'],
-                        'role_id'        => $kept['role_id'],
-                        'match_kind'     => $candidate['match_kind'],
-                        'old_app'        => $kept['app'],
-                        'old_controller' => $kept['controller'],
-                        'old_action'     => $kept['action'],
-                        'old_status'     => (int) $kept['status'],
-                        'new_app'        => $kept['app'],
-                        'new_controller' => $kept['controller'],
-                        'new_action'     => $kept['action'],
-                        'new_status'     => 1,
-                        'old_route'      => $this->routeText($kept['app'], $kept['controller'], $kept['action']),
-                        'new_route'      => $this->routeText($kept['app'], $kept['controller'], $kept['action']),
+        foreach ($accessGroups as $group) {
+            $rows = $group['rows'];
+            if (empty($group['has_source'])) {
+                foreach ($rows as $rowItem) {
+                    $acc = $rowItem['access'];
+                    $accessUnchanged[] = [
+                        'access_id' => $acc['id'],
+                        'role_id'   => $acc['role_id'],
+                        'route'     => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
+                        'status'    => $acc['status'],
                     ];
                 }
+                continue;
+            }
+
+            $mergedStatus = 0;
+            foreach ($rows as $rowItem) {
+                if ((int) $rowItem['access']['status'] === 1) {
+                    $mergedStatus = 1;
+                    break;
+                }
+            }
+
+            // 选出唯一保留主行：优先已有目标行且 status=1，其次已有目标行，其次源行且 status=1，最后最小 ID
+            $keeperIndex = $this->selectKeeperAccessIndex($rows);
+            $keeperItem = $rows[$keeperIndex];
+            $keeper = $keeperItem['access'];
+
+            $targetApp = $keeperItem['is_source'] ? $group['dst_app'] : $keeper['app'];
+            $targetCtrl = $keeperItem['is_source'] ? $group['dst_controller'] : $keeper['controller'];
+            $targetAct = $keeperItem['is_source'] ? $group['dst_action'] : $keeper['action'];
+            $keeperNeedsUpdate = $keeperItem['is_source'] || ((int) $keeper['status'] !== $mergedStatus);
+
+            if ($keeperNeedsUpdate) {
+                $accessOperations[] = [
+                    'op'             => 'update',
+                    'access_id'      => $keeper['id'],
+                    'role_id'        => $keeper['role_id'],
+                    'match_kind'     => $group['match_kind'],
+                    'old_app'        => $keeper['app'],
+                    'old_controller' => $keeper['controller'],
+                    'old_action'     => $keeper['action'],
+                    'old_status'     => (int) $keeper['status'],
+                    'new_app'        => $targetApp,
+                    'new_controller' => $targetCtrl,
+                    'new_action'     => $targetAct,
+                    'new_status'     => $mergedStatus,
+                    'old_route'      => $this->routeText($keeper['app'], $keeper['controller'], $keeper['action']),
+                    'new_route'      => $this->routeText($targetApp, $targetCtrl, $targetAct),
+                ];
+            } else {
+                $accessUnchanged[] = [
+                    'access_id' => $keeper['id'],
+                    'role_id'   => $keeper['role_id'],
+                    'route'     => $this->routeText($keeper['app'], $keeper['controller'], $keeper['action']),
+                    'status'    => (int) $keeper['status'],
+                ];
+            }
+
+            foreach ($rows as $idx => $rowItem) {
+                if ($idx === $keeperIndex) {
+                    continue;
+                }
+                $acc = $rowItem['access'];
                 $accessOperations[] = [
                     'op'             => 'delete_duplicate',
                     'access_id'      => $acc['id'],
                     'role_id'        => $acc['role_id'],
-                    'match_kind'     => $candidate['match_kind'],
+                    'match_kind'     => $group['match_kind'],
                     'old_app'        => $acc['app'],
                     'old_controller' => $acc['controller'],
                     'old_action'     => $acc['action'],
                     'old_status'     => (int) $acc['status'],
-                    'new_app'        => $candidate['dst_app'],
-                    'new_controller' => $candidate['dst_controller'],
-                    'new_action'     => $candidate['dst_action'],
-                    'new_status'     => (int) $acc['status'],
-                    'old_route'      => $oldRoute,
-                    'new_route'      => $newRoute,
-                    'kept_access_id' => $kept['id'],
+                    'new_app'        => $targetApp,
+                    'new_controller' => $targetCtrl,
+                    'new_action'     => $targetAct,
+                    'new_status'     => $mergedStatus,
+                    'old_route'      => $this->routeText($acc['app'], $acc['controller'], $acc['action']),
+                    'new_route'      => $this->routeText($targetApp, $targetCtrl, $targetAct),
+                    'kept_access_id' => $keeper['id'],
                 ];
-                continue;
             }
-
-            $claimedTargetByRoleKey[$rk] = [
-                'id'         => $acc['id'],
-                'role_id'    => $acc['role_id'],
-                'app'        => $candidate['dst_app'],
-                'controller' => $candidate['dst_controller'],
-                'action'     => $candidate['dst_action'],
-                'status'     => (int) $acc['status'],
-            ];
-            $accessOperations[] = [
-                'op'             => 'update',
-                'access_id'      => $acc['id'],
-                'role_id'        => $acc['role_id'],
-                'match_kind'     => $candidate['match_kind'],
-                'old_app'        => $acc['app'],
-                'old_controller' => $acc['controller'],
-                'old_action'     => $acc['action'],
-                'old_status'     => (int) $acc['status'],
-                'new_app'        => $candidate['dst_app'],
-                'new_controller' => $candidate['dst_controller'],
-                'new_action'     => $candidate['dst_action'],
-                'new_status'     => (int) $acc['status'],
-                'old_route'      => $oldRoute,
-                'new_route'      => $newRoute,
-            ];
         }
 
         // 清理 menuUnchanged 中内部字段，保持输出简洁
@@ -976,6 +1023,30 @@ class CommonMenuMigrator extends BaseService
     }
 
     /**
+     * 在同组授权记录中选择唯一保留主行索引
+     *
+     * 优先级：已有目标行(status=1) > 已有目标行(status=0) > 源行(status=1) > 源行(status=0)，同级按最小 ID。
+     *
+     * @param array $rows 分组行列表
+     * @return int
+     */
+    private function selectKeeperAccessIndex(array $rows): int
+    {
+        $bestIndex = 0;
+        $bestRank = null;
+        foreach ($rows as $idx => $item) {
+            $acc = $item['access'];
+            $tier = ($item['is_source'] ? 2 : 0) + ((int) $acc['status'] === 1 ? 0 : 1);
+            $rank = [$tier, (int) $acc['id']];
+            if ($bestRank === null || $rank < $bestRank) {
+                $bestRank = $rank;
+                $bestIndex = $idx;
+            }
+        }
+        return $bestIndex;
+    }
+
+    /**
      * 基于正向迁移快照构建精确回滚计划
      *
      * @param array $snapshot 快照数据
@@ -992,11 +1063,8 @@ class CommonMenuMigrator extends BaseService
             $menuById[$menu['id']] = $menu;
         }
         $accessById = [];
-        $accessByRoleRoute = [];
         foreach ($accesses as $acc) {
             $accessById[$acc['id']] = $acc;
-            $rk = $acc['role_id'] . '|' . $this->routeKey($acc['app'], $acc['controller'], $acc['action']);
-            $accessByRoleRoute[$rk][] = $acc;
         }
 
         $menuUpdates = [];
@@ -1004,7 +1072,7 @@ class CommonMenuMigrator extends BaseService
         $conflicts = [];
         $warnings = [];
 
-        // 收集本次快照中待还原的菜单 ID，排除自身后再做目标冲突检测
+        // 1. 校验并规划菜单精确回滚
         $candidateMenuEntries = [];
         $candidateMenuIds = [];
         foreach ($snapshot['menus'] as $entry) {
@@ -1014,9 +1082,6 @@ class CommonMenuMigrator extends BaseService
                 continue;
             }
             $current = $menuById[$menuId];
-            $currentKey = $this->routeKey($current['app'], $current['controller'], $current['action']);
-            $oldKey = $this->routeKey($entry['old_app'], $entry['old_controller'], $entry['old_action']);
-            $newKey = $this->routeKey($entry['new_app'], $entry['new_controller'], $entry['new_action']);
 
             if (
                 $current['app'] === $entry['old_app']
@@ -1031,7 +1096,10 @@ class CommonMenuMigrator extends BaseService
                 ];
                 continue;
             }
-            if ($currentKey !== $newKey && $currentKey !== $oldKey) {
+            $matchesExpectedPost = $current['app'] === $entry['new_app']
+                && $current['controller'] === $entry['new_controller']
+                && $current['action'] === $entry['new_action'];
+            if (!$matchesExpectedPost) {
                 $conflicts[] = [
                     'scope'     => 'menu',
                     'menu_id'   => $menuId,
@@ -1124,127 +1192,194 @@ class CommonMenuMigrator extends BaseService
             ];
         }
 
-        // 回滚 cms_access 记录
-        $accessOperations = [];
-        $accessUnchanged = [];
-        $plannedRestoreRoleRoutes = [];
-
+        // 2. 合并同一 access_id 的多条快照操作（兼容历史可能包含 update + promote_status 的快照）
+        $mergedUpdateEntries = [];
+        $deletedEntries = [];
         foreach ($snapshot['accesses'] as $entry) {
             $op = (string) ($entry['op'] ?? '');
             $accessId = (int) $entry['access_id'];
-            $roleId = (int) $entry['role_id'];
-
-            if ($op === 'update') {
-                if (!isset($accessById[$accessId])) {
-                    $warnings[] = "快照中的授权记录 #{$accessId}（role_id={$roleId}, {$entry['old_route']}）在当前数据库中已不存在，已跳过";
-                    continue;
-                }
-                $current = $accessById[$accessId];
-                if (
-                    $current['app'] === $entry['old_app']
-                    && $current['controller'] === $entry['old_controller']
-                    && $current['action'] === $entry['old_action']
-                ) {
-                    $accessUnchanged[] = [
-                        'access_id' => $accessId,
-                        'role_id'   => $roleId,
-                        'route'     => $this->routeText($current['app'], $current['controller'], $current['action']),
-                        'status'    => $current['status'],
+            if ($op === 'update' || $op === 'promote_status') {
+                if (!isset($mergedUpdateEntries[$accessId])) {
+                    $mergedUpdateEntries[$accessId] = [
+                        'access_id'      => $accessId,
+                        'role_id'        => (int) $entry['role_id'],
+                        'match_kind'     => (string) ($entry['match_kind'] ?? ''),
+                        'old_app'        => (string) $entry['old_app'],
+                        'old_controller' => (string) $entry['old_controller'],
+                        'old_action'     => (string) $entry['old_action'],
+                        'old_status'     => (int) $entry['old_status'],
+                        'new_app'        => (string) $entry['new_app'],
+                        'new_controller' => (string) $entry['new_controller'],
+                        'new_action'     => (string) $entry['new_action'],
+                        'new_status'     => (int) ($entry['new_status'] ?? $entry['old_status']),
                     ];
-                    continue;
+                } else {
+                    if ($op === 'promote_status') {
+                        $mergedUpdateEntries[$accessId]['new_status'] = (int) ($entry['new_status'] ?? 1);
+                    } else {
+                        $mergedUpdateEntries[$accessId]['new_app'] = (string) $entry['new_app'];
+                        $mergedUpdateEntries[$accessId]['new_controller'] = (string) $entry['new_controller'];
+                        $mergedUpdateEntries[$accessId]['new_action'] = (string) $entry['new_action'];
+                        $mergedUpdateEntries[$accessId]['new_status'] = (int) ($entry['new_status'] ?? $mergedUpdateEntries[$accessId]['new_status']);
+                    }
                 }
-                $curKey = $this->routeKey($current['app'], $current['controller'], $current['action']);
-                $expectedNewKey = $this->routeKey($entry['new_app'], $entry['new_controller'], $entry['new_action']);
-                $expectedOldKey = $this->routeKey($entry['old_app'], $entry['old_controller'], $entry['old_action']);
-                if ($curKey !== $expectedNewKey && $curKey !== $expectedOldKey) {
-                    $conflicts[] = [
-                        'scope'     => 'access',
-                        'menu_id'   => null,
-                        'type'      => null,
-                        'path'      => "role_id={$roleId} access#{$accessId}",
-                        'old_route' => $this->routeText($current['app'], $current['controller'], $current['action']),
-                        'new_route' => $entry['old_route'],
-                        'message'   => "授权记录 #{$accessId} 当前路由与快照预期不一致，已阻止回滚以避免覆盖人工修改",
-                    ];
-                    continue;
-                }
-                $accessOperations[] = [
-                    'op'             => 'update',
-                    'access_id'      => $accessId,
-                    'role_id'        => $roleId,
-                    'match_kind'     => $entry['match_kind'] ?? '',
-                    'old_app'        => $current['app'],
-                    'old_controller' => $current['controller'],
-                    'old_action'     => $current['action'],
-                    'old_status'     => (int) $current['status'],
-                    'new_app'        => $entry['old_app'],
-                    'new_controller' => $entry['old_controller'],
-                    'new_action'     => $entry['old_action'],
-                    'new_status'     => (int) $entry['old_status'],
-                    'old_route'      => $this->routeText($current['app'], $current['controller'], $current['action']),
-                    'new_route'      => $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']),
-                ];
-                $plannedRestoreRoleRoutes[$roleId . '|' . $expectedOldKey] = true;
-            } elseif ($op === 'promote_status') {
-                if (!isset($accessById[$accessId])) {
-                    $warnings[] = "快照中的状态提升授权记录 #{$accessId}（role_id={$roleId}）已不存在，已跳过";
-                    continue;
-                }
-                $current = $accessById[$accessId];
-                if ((int) $current['status'] === (int) $entry['old_status']) {
-                    $accessUnchanged[] = [
-                        'access_id' => $accessId,
-                        'role_id'   => $roleId,
-                        'route'     => $this->routeText($current['app'], $current['controller'], $current['action']),
-                        'status'    => $current['status'],
-                    ];
-                    continue;
-                }
-                $accessOperations[] = [
-                    'op'             => 'restore_status',
-                    'access_id'      => $accessId,
-                    'role_id'        => $roleId,
-                    'match_kind'     => $entry['match_kind'] ?? '',
-                    'old_app'        => $current['app'],
-                    'old_controller' => $current['controller'],
-                    'old_action'     => $current['action'],
-                    'old_status'     => (int) $current['status'],
-                    'new_app'        => $current['app'],
-                    'new_controller' => $current['controller'],
-                    'new_action'     => $current['action'],
-                    'new_status'     => (int) $entry['old_status'],
-                    'old_route'      => $this->routeText($current['app'], $current['controller'], $current['action']),
-                    'new_route'      => $this->routeText($current['app'], $current['controller'], $current['action']),
-                ];
             } elseif ($op === 'delete_duplicate') {
-                $oldRk = $roleId . '|' . $this->routeKey($entry['old_app'], $entry['old_controller'], $entry['old_action']);
-                if (!empty($accessByRoleRoute[$oldRk]) || isset($plannedRestoreRoleRoutes[$oldRk])) {
-                    $accessUnchanged[] = [
-                        'access_id' => $accessId,
-                        'role_id'   => $roleId,
-                        'route'     => $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']),
-                        'status'    => (int) $entry['old_status'],
-                    ];
-                    continue;
-                }
-                $plannedRestoreRoleRoutes[$oldRk] = true;
-                $accessOperations[] = [
-                    'op'             => 'restore',
+                $deletedEntries[$accessId] = [
                     'access_id'      => $accessId,
-                    'role_id'        => $roleId,
-                    'match_kind'     => $entry['match_kind'] ?? '',
-                    'old_app'        => $entry['new_app'],
-                    'old_controller' => $entry['new_controller'],
-                    'old_action'     => $entry['new_action'],
+                    'role_id'        => (int) $entry['role_id'],
+                    'match_kind'     => (string) ($entry['match_kind'] ?? ''),
+                    'old_app'        => (string) $entry['old_app'],
+                    'old_controller' => (string) $entry['old_controller'],
+                    'old_action'     => (string) $entry['old_action'],
                     'old_status'     => (int) $entry['old_status'],
-                    'new_app'        => $entry['old_app'],
-                    'new_controller' => $entry['old_controller'],
-                    'new_action'     => $entry['old_action'],
-                    'new_status'     => (int) $entry['old_status'],
-                    'old_route'      => '(deleted)',
-                    'new_route'      => $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']),
+                    'new_app'        => (string) $entry['new_app'],
+                    'new_controller' => (string) $entry['new_controller'],
+                    'new_action'     => (string) $entry['new_action'],
                 ];
             }
+        }
+
+        // 3. 按完整身份 (id, role_id, app, controller, action, status) 严格校验并规划授权精确回滚
+        $accessOperations = [];
+        $accessUnchanged = [];
+
+        foreach ($mergedUpdateEntries as $accessId => $entry) {
+            $roleId = $entry['role_id'];
+            $expectedOldRoute = $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']);
+            $expectedNewRoute = $this->routeText($entry['new_app'], $entry['new_controller'], $entry['new_action']);
+
+            if (!isset($accessById[$accessId])) {
+                $conflicts[] = [
+                    'scope'     => 'access',
+                    'menu_id'   => null,
+                    'type'      => null,
+                    'path'      => "role_id={$roleId} access#{$accessId}",
+                    'old_route' => '(missing)',
+                    'new_route' => $expectedOldRoute,
+                    'message'   => "授权记录 #{$accessId}（role_id={$roleId}）在当前数据库中已不存在，与快照预期不一致，已阻止回滚",
+                ];
+                continue;
+            }
+
+            $current = $accessById[$accessId];
+            $matchesOriginal = (int) $current['role_id'] === $roleId
+                && $current['app'] === $entry['old_app']
+                && $current['controller'] === $entry['old_controller']
+                && $current['action'] === $entry['old_action']
+                && (int) $current['status'] === (int) $entry['old_status'];
+
+            if ($matchesOriginal) {
+                $accessUnchanged[] = [
+                    'access_id' => $accessId,
+                    'role_id'   => $roleId,
+                    'route'     => $expectedOldRoute,
+                    'status'    => (int) $current['status'],
+                ];
+                continue;
+            }
+
+            $matchesPostMigration = (int) $current['role_id'] === $roleId
+                && $current['app'] === $entry['new_app']
+                && $current['controller'] === $entry['new_controller']
+                && $current['action'] === $entry['new_action']
+                && (int) $current['status'] === (int) $entry['new_status'];
+
+            if (!$matchesPostMigration) {
+                $conflicts[] = [
+                    'scope'     => 'access',
+                    'menu_id'   => null,
+                    'type'      => null,
+                    'path'      => "role_id={$roleId} access#{$accessId}",
+                    'old_route' => $this->routeText($current['app'], $current['controller'], $current['action']),
+                    'new_route' => $expectedOldRoute,
+                    'message'   => sprintf(
+                        '授权记录 #%d 当前为 (role_id=%d, %s, status=%d)，与快照预期 (role_id=%d, %s, status=%d) 不一致，已阻止回滚以避免覆盖人工修改',
+                        $accessId,
+                        $current['role_id'],
+                        $this->routeText($current['app'], $current['controller'], $current['action']),
+                        $current['status'],
+                        $roleId,
+                        $expectedNewRoute,
+                        $entry['new_status']
+                    ),
+                ];
+                continue;
+            }
+
+            $accessOperations[] = [
+                'op'             => 'update',
+                'access_id'      => $accessId,
+                'role_id'        => $roleId,
+                'match_kind'     => $entry['match_kind'],
+                'old_app'        => $current['app'],
+                'old_controller' => $current['controller'],
+                'old_action'     => $current['action'],
+                'old_status'     => (int) $current['status'],
+                'new_app'        => $entry['old_app'],
+                'new_controller' => $entry['old_controller'],
+                'new_action'     => $entry['old_action'],
+                'new_status'     => (int) $entry['old_status'],
+                'old_route'      => $this->routeText($current['app'], $current['controller'], $current['action']),
+                'new_route'      => $expectedOldRoute,
+            ];
+        }
+
+        foreach ($deletedEntries as $accessId => $entry) {
+            $roleId = $entry['role_id'];
+            $expectedOldRoute = $this->routeText($entry['old_app'], $entry['old_controller'], $entry['old_action']);
+
+            if (isset($accessById[$accessId])) {
+                $current = $accessById[$accessId];
+                $matchesOriginal = (int) $current['role_id'] === $roleId
+                    && $current['app'] === $entry['old_app']
+                    && $current['controller'] === $entry['old_controller']
+                    && $current['action'] === $entry['old_action']
+                    && (int) $current['status'] === (int) $entry['old_status'];
+
+                if ($matchesOriginal) {
+                    $accessUnchanged[] = [
+                        'access_id' => $accessId,
+                        'role_id'   => $roleId,
+                        'route'     => $expectedOldRoute,
+                        'status'    => (int) $current['status'],
+                    ];
+                    continue;
+                }
+
+                $conflicts[] = [
+                    'scope'     => 'access',
+                    'menu_id'   => null,
+                    'type'      => null,
+                    'path'      => "role_id={$roleId} access#{$accessId}",
+                    'old_route' => $this->routeText($current['app'], $current['controller'], $current['action']),
+                    'new_route' => $expectedOldRoute,
+                    'message'   => sprintf(
+                        '待恢复的授权主键 #%d 已被其他记录占用 (role_id=%d, %s, status=%d)，已阻止回滚',
+                        $accessId,
+                        $current['role_id'],
+                        $this->routeText($current['app'], $current['controller'], $current['action']),
+                        $current['status']
+                    ),
+                ];
+                continue;
+            }
+
+            $accessOperations[] = [
+                'op'             => 'restore',
+                'access_id'      => $accessId,
+                'role_id'        => $roleId,
+                'match_kind'     => $entry['match_kind'],
+                'old_app'        => $entry['new_app'],
+                'old_controller' => $entry['new_controller'],
+                'old_action'     => $entry['new_action'],
+                'old_status'     => (int) $entry['old_status'],
+                'new_app'        => $entry['old_app'],
+                'new_controller' => $entry['old_controller'],
+                'new_action'     => $entry['old_action'],
+                'new_status'     => (int) $entry['old_status'],
+                'old_route'      => '(deleted)',
+                'new_route'      => $expectedOldRoute,
+            ];
         }
 
         $accessUpdateCount = 0;
@@ -1271,7 +1406,7 @@ class CommonMenuMigrator extends BaseService
             'executable'       => count($menuUpdates) + count($accessOperations),
         ];
 
-        $fingerprint = $this->buildPlanFingerprint($menus, $accesses, 'rollback', 'snapshot');
+        $fingerprint = $this->buildPlanFingerprint($menus, $accesses, 'rollback', 'snapshot', $snapshot);
 
         return [
             'direction'         => 'rollback',
@@ -1324,15 +1459,6 @@ class CommonMenuMigrator extends BaseService
                 if ($affected === false) {
                     throw new RuntimeException("更新角色授权 #{$op['access_id']} 失败");
                 }
-            } elseif ($op['op'] === 'promote_status' || $op['op'] === 'restore_status') {
-                $affected = Db::name('access')
-                    ->where('id', '=', $op['access_id'])
-                    ->update([
-                        'status' => (int) $op['new_status'],
-                    ]);
-                if ($affected === false) {
-                    throw new RuntimeException("更新角色授权状态 #{$op['access_id']} 失败");
-                }
             } elseif ($op['op'] === 'delete_duplicate') {
                 $deleted = Db::name('access')
                     ->where('id', '=', $op['access_id'])
@@ -1342,6 +1468,7 @@ class CommonMenuMigrator extends BaseService
                 }
             } elseif ($op['op'] === 'restore') {
                 $inserted = Db::name('access')->insert([
+                    'id'         => (int) $op['access_id'],
                     'role_id'    => (int) $op['role_id'],
                     'app'        => $op['new_app'],
                     'controller' => $op['new_controller'],
@@ -1349,7 +1476,7 @@ class CommonMenuMigrator extends BaseService
                     'status'     => (int) $op['new_status'],
                 ]);
                 if (!$inserted) {
-                    throw new RuntimeException("恢复角色授权失败（role_id={$op['role_id']}）");
+                    throw new RuntimeException("恢复角色授权 #{$op['access_id']} 失败（role_id={$op['role_id']}）");
                 }
             }
         }
@@ -1430,12 +1557,13 @@ class CommonMenuMigrator extends BaseService
     }
 
     /**
-     * 校验快照输出路径是否可写
+     * 校验快照输出路径是否可写（默认拒绝覆盖已有文件）
      *
-     * @param string $snapshotPath 快照路径
+     * @param string $snapshotPath      快照路径
+     * @param bool   $overwriteSnapshot 是否允许覆盖已有文件
      * @return void
      */
-    private function assertSnapshotPathWritable(string $snapshotPath): void
+    private function assertSnapshotPathWritable(string $snapshotPath, bool $overwriteSnapshot = false): void
     {
         $dir = dirname($snapshotPath);
         if (!is_dir($dir)) {
@@ -1449,8 +1577,13 @@ class CommonMenuMigrator extends BaseService
         if (is_dir($snapshotPath)) {
             throw new RuntimeException("快照路径不能是目录：{$snapshotPath}");
         }
-        if (file_exists($snapshotPath) && !is_writable($snapshotPath)) {
-            throw new RuntimeException("快照文件不可写：{$snapshotPath}");
+        if (file_exists($snapshotPath)) {
+            if (!$overwriteSnapshot) {
+                throw new RuntimeException("回滚快照文件已存在，已拒绝覆盖（请指定新路径或显式传入 --overwrite-snapshot）：{$snapshotPath}");
+            }
+            if (!is_writable($snapshotPath)) {
+                throw new RuntimeException("快照文件不可写：{$snapshotPath}");
+            }
         }
     }
 
@@ -1472,6 +1605,33 @@ class CommonMenuMigrator extends BaseService
             throw new RuntimeException("写入回滚快照临时文件失败：{$tempPath}");
         }
         return $tempPath;
+    }
+
+    /**
+     * 原子发布快照文件（非覆盖模式通过硬链接避免覆盖已有快照，失败时保留临时文件）
+     *
+     * @param string $tempPath          临时快照路径
+     * @param string $targetPath        最终快照路径
+     * @param bool   $overwriteSnapshot 是否允许覆盖
+     * @return array{ok:bool,error:?string}
+     */
+    private function publishSnapshotFile(string $tempPath, string $targetPath, bool $overwriteSnapshot): array
+    {
+        if ($overwriteSnapshot) {
+            if (@rename($tempPath, $targetPath)) {
+                return ['ok' => true, 'error' => null];
+            }
+            return ['ok' => false, 'error' => "无法覆盖发布快照文件：{$targetPath}"];
+        }
+
+        if (@link($tempPath, $targetPath)) {
+            @unlink($tempPath);
+            return ['ok' => true, 'error' => null];
+        }
+        if (file_exists($targetPath)) {
+            return ['ok' => false, 'error' => "目标快照文件在提交期间已存在，拒绝覆盖：{$targetPath}"];
+        }
+        return ['ok' => false, 'error' => "无法发布快照文件：{$targetPath}"];
     }
 
     /**
@@ -1522,22 +1682,37 @@ class CommonMenuMigrator extends BaseService
     }
 
     /**
-     * 生成计划指纹（防止预览后数据库变更导致误写入）
+     * 生成计划指纹（覆盖数据库记录与快照内容，防止预览后变化导致误写入）
      *
-     * @param array  $menus     当前菜单全集
-     * @param array  $accesses  当前授权全集
-     * @param string $direction 方向
-     * @param string $mode      模式
+     * @param array      $menus     当前菜单全集
+     * @param array      $accesses  当前授权全集
+     * @param string     $direction 方向
+     * @param string     $mode      模式
+     * @param array|null $snapshot  快照回滚时纳入指纹的快照载荷
      * @return string
      */
-    private function buildPlanFingerprint(array $menus, array $accesses, string $direction, string $mode): string
-    {
-        $json = json_encode([
+    private function buildPlanFingerprint(
+        array $menus,
+        array $accesses,
+        string $direction,
+        string $mode,
+        ?array $snapshot = null
+    ): string {
+        $payload = [
             'direction' => $direction,
             'mode'      => $mode,
             'menus'     => $menus,
             'accesses'  => $accesses,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        ];
+        if ($snapshot !== null) {
+            $payload['snapshot'] = [
+                'schema_version' => $snapshot['schema_version'] ?? null,
+                'direction'      => $snapshot['direction'] ?? null,
+                'menus'          => $snapshot['menus'] ?? [],
+                'accesses'       => $snapshot['accesses'] ?? [],
+            ];
+        }
+        $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($json === false) {
             throw new RuntimeException('迁移计划指纹生成失败');
         }

@@ -34,6 +34,7 @@ class MigrateCommonMenuCommand extends Command
             ->addOption('force', 'f', Option::VALUE_NONE, '跳过交互确认直接执行')
             ->addOption('rollback', null, Option::VALUE_NONE, '执行逆向回滚（admin -> common）')
             ->addOption('snapshot', null, Option::VALUE_REQUIRED, '正向迁移时保存回滚快照路径；配合 --rollback 使用时按快照精确回滚')
+            ->addOption('overwrite-snapshot', null, Option::VALUE_NONE, '正向迁移时允许覆盖已存在的回滚快照文件（默认拒绝覆盖）')
             ->setDescription('原位迁移 common 内置系统管理菜单与角色授权至 admin（支持 dry-run 与回滚）');
     }
 
@@ -49,8 +50,16 @@ class MigrateCommonMenuCommand extends Command
         $dryRun = (bool) $input->getOption('dry-run');
         $force = (bool) $input->getOption('force');
         $rollback = (bool) $input->getOption('rollback');
+        $overwriteSnapshot = (bool) $input->getOption('overwrite-snapshot');
         $snapshotOption = $input->getOption('snapshot');
-        $snapshotFile = is_string($snapshotOption) && trim($snapshotOption) !== '' ? trim($snapshotOption) : null;
+        $snapshotFile = null;
+        if ($snapshotOption !== null) {
+            if (!is_string($snapshotOption) || trim($snapshotOption) === '') {
+                $output->writeln('<error>--snapshot 参数不能为空路径</error>');
+                return 1;
+            }
+            $snapshotFile = trim($snapshotOption);
+        }
 
         if (!$input->isInteractive() && !$dryRun && !$force) {
             $output->writeln('<error>非交互环境必须显式传入 --dry-run 或 --force</error>');
@@ -89,7 +98,7 @@ class MigrateCommonMenuCommand extends Command
             }
         }
 
-        $result = $migrator->execute($rollback, $snapshotFile, $plan['fingerprint']);
+        $result = $migrator->execute($rollback, $snapshotFile, $plan['fingerprint'], $overwriteSnapshot);
         $resultData = is_array($result['data'] ?? null) ? $result['data'] : [];
         if (($resultData['reason'] ?? '') === 'fingerprint_changed' && isset($resultData['summary'])) {
             $output->writeln('<warning>菜单或角色授权数据已变化，最新差异如下</warning>');

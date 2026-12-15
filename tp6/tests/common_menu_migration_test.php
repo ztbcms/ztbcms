@@ -475,9 +475,16 @@ try {
     assertCommonMigration($conflictExec['status'] === false, '存在目标冲突时 execute 必须阻断写入');
     Db::name('menu')->where('id', $conflictMenuId)->delete();
 
-    // 9. 标准正向迁移 + 无快照通用逆向回滚 + 手工修改后快照冲突保护
-    $forwardAgain = $migrator->execute(false, $snapshotPath);
-    assertCommonMigration($forwardAgain['status'] === true, '移除冲突后正向迁移应成功');
+    // 9. 标准正向迁移 + 快照防覆盖验证 + 手工修改后快照冲突保护 + 无快照通用逆向回滚
+    // 默认拒绝覆盖已有快照，且原快照文件内容保持不变
+    $originalSnapshotRaw = file_get_contents($snapshotPath);
+    $overwriteDenied = $migrator->execute(false, $snapshotPath);
+    assertCommonMigration($overwriteDenied['status'] === false, '默认应拒绝覆盖已存在的回滚快照文件');
+    assertCommonMigration(file_get_contents($snapshotPath) === $originalSnapshotRaw, '拒绝覆盖后原有快照内容必须保持不变');
+
+    // 显式开启 overwriteSnapshot 允许覆盖
+    $forwardAgain = $migrator->execute(false, $snapshotPath, null, true);
+    assertCommonMigration($forwardAgain['status'] === true, '显式允许覆盖快照时正向迁移应成功');
 
     // 手工改写一条菜单后，快照回滚必须识别并阻止覆盖人工修改
     Db::name('menu')->where('id', $attMenuId)->update(['action' => 'customAttachments']);
@@ -485,10 +492,112 @@ try {
     assertCommonMigration($tamperRollback['status'] === false && ($tamperRollback['data']['summary']['conflict'] ?? 0) === 1, '快照回滚应阻止覆盖人工改写过的菜单');
     Db::name('menu')->where('id', $attMenuId)->update(['action' => 'attachments']);
 
-    // 无快照通用逆向回滚（admin -> common）
+    // 手工修改授权的 role_id 与 status 后，快照回滚必须识别并阻断（防止覆盖人工修改）
+    $cronIndexAccess = Db::name('access')
+        ->where('role_id', 2)
+        ->where('app', 'admin')
+        ->where('controller', 'cron.dashboard')
+        ->where('action', 'index')
+        ->find();
+    assertCommonMigration(!empty($cronIndexAccess), '应存在迁移后的 cron.dashboard/index 授权记录');
+    Db::name('access')->where('id', (int) $cronIndexAccess['id'])->update(['role_id' => 3, 'status' => 0]);
+    $tamperAccessRollback = $migrator->analyze(true, $snapshotPath);
+    assertCommonMigration($tamperAccessRollback['status'] === false && ($tamperAccessRollback['data']['summary']['conflict'] ?? 0) >= 1, '修改授权 role_id/status 后快照回滚必须报冲突阻断');
+    Db::name('access')->where('id', (int) $cronIndexAccess['id'])->update(['role_id' => 2, 'status' => 1]);
+
+    // 预览快照回滚后，若快照文件被替换，旧指纹必须被拒绝
+    $snapPreviewBeforeReplace = $migrator->analyze(true, $snapshotPath);
+    assertCommonMigration($snapPreviewBeforeReplace['status'] === true, '替换快照前预览应成功');
+    $savedSnapshotContent = (string) file_get_contents($snapshotPath);
+    $mutatedSnapshot = json_decode($savedSnapshotContent, true);
+    $mutatedSnapshot['menus'] = array_slice($mutatedSnapshot['menus'], 0, 1);
+    file_put_contents($snapshotPath, json_encode($mutatedSnapshot, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    $staleSnapExec = $migrator->execute(true, $snapshotPath, $snapPreviewBeforeReplace['data']['fingerprint']);
+    assertCommonMigration(
+        $staleSnapExec['status'] === false && (($staleSnapExec['data']['reason'] ?? '') === 'fingerprint_changed'),
+        '预览后快照文件被修改必须触发 fingerprint_changed 阻断'
+    );
+    file_put_contents($snapshotPath, $savedSnapshotContent);
+
+    // 验证快照回滚完整恢复（逐字段与迁移前一致）
+    $exactBack = $migrator->execute(true, $snapshotPath);
+    assertCommonMigration($exactBack['status'] === true, '快照回滚应成功');
+    assertCommonMigration(
+        Db::name('menu')->order('id', 'ASC')->select()->toArray() === $beforeMenus,
+        '快照回滚后菜单全集必须与迁移前逐字段一致'
+    );
+    assertCommonMigration(
+        Db::name('access')->order('id', 'ASC')->select()->toArray() === $beforeAccesses,
+        '快照回滚后授权全集（含主键与状态）必须与迁移前逐字段一致'
+    );
+
+    // 9.1 专项回归：当前 common 目录路由与历史 index{id} 授权不一致 + 多条源/目标重复授权合并与精确回滚 + 主键占用阻断
+    setupMigrationTestDatabase();
+    $menuModel->installModuleMenu($commonMenuTree, ['module' => 'common']);
+    $newRoot = Db::name('menu')->where('parentid', 0)->where('name', '系统管理')->find();
+    $newRootId = (int) $newRoot['id'];
+    // 目录路由已经是 common/cron.dashboard/index，但历史授权仍保留 common/index{id}/index{id}
+    Db::name('access')->insertAll([
+        ['id' => 101, 'role_id' => 2, 'app' => 'common', 'controller' => 'index' . $newRootId, 'action' => 'index' . $newRootId, 'status' => 1],
+        // 多条源 + 多条目标混合状态：cron.dashboard/index
+        ['id' => 201, 'role_id' => 2, 'app' => 'common', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 1],
+        ['id' => 202, 'role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 1],
+        ['id' => 203, 'role_id' => 2, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'status' => 0],
+        // 多条同路由源授权（无既有目标行），status 混合（0 和 1）
+        ['id' => 301, 'role_id' => 2, 'app' => 'common', 'controller' => 'upload.upload', 'action' => 'setting', 'status' => 0],
+        ['id' => 302, 'role_id' => 2, 'app' => 'common', 'controller' => 'upload.Upload', 'action' => 'setting', 'status' => 1],
+    ]);
+    $edgeBeforeMenus = Db::name('menu')->order('id', 'ASC')->select()->toArray();
+    $edgeBeforeAccesses = Db::name('access')->order('id', 'ASC')->select()->toArray();
+    $edgeSnapshot = $tempDir . '/edge_snapshot.json';
+
+    $edgeExec = $migrator->execute(false, $edgeSnapshot);
+    assertCommonMigration($edgeExec['status'] === true, '边界场景正向迁移应成功: ' . ($edgeExec['msg'] ?? ''));
+    // 历史 index{id} 授权必须在第一次执行即完成迁移，第二次执行零变更
+    $edgeSecond = $migrator->execute(false);
+    assertCommonMigration(($edgeSecond['data']['summary']['executable'] ?? -1) === 0, '含历史 index{id} 目录授权的场景第一次执行后必须完全幂等');
+    $migratedRootAcc = Db::name('access')->where('id', 101)->find();
+    assertCommonMigration(
+        $migratedRootAcc['app'] === 'admin'
+        && $migratedRootAcc['controller'] === 'cron.dashboard' . $newRootId
+        && $migratedRootAcc['action'] === 'index' . $newRootId,
+        '历史目录授权应一次性迁移至 admin/cron.dashboard{id}/index{id}'
+    );
+    // 多条已有目标行 + 源行应合并为唯一有效行（保留 id=202，删除 201 与 203）
+    $cronAccRows = Db::name('access')
+        ->where('role_id', 2)
+        ->whereRaw("LOWER(controller) = 'cron.dashboard' AND LOWER(action) = 'index'")
+        ->select()
+        ->toArray();
+    assertCommonMigration(count($cronAccRows) === 1 && (int) $cronAccRows[0]['id'] === 202 && (int) $cronAccRows[0]['status'] === 1, '多条源/目标重复授权应合并为唯一有效行 id=202');
+    // 多条源授权混合状态应合并为唯一有效行（保留 id=302 status=1，删除 id=301）
+    $settingAccRows = Db::name('access')
+        ->where('role_id', 2)
+        ->whereRaw("LOWER(controller) = 'upload.upload' AND LOWER(action) = 'setting'")
+        ->select()
+        ->toArray();
+    assertCommonMigration(count($settingAccRows) === 1 && (int) $settingAccRows[0]['status'] === 1, '多条源授权混合状态合并后应保留唯一有效行');
+
+    // 占用被删主键 id=301 后，快照回滚必须检测冲突并阻断
+    Db::name('access')->insert(['id' => 301, 'role_id' => 3, 'app' => 'demo', 'controller' => 'other', 'action' => 'index', 'status' => 1]);
+    $pkCollisionRollback = $migrator->analyze(true, $edgeSnapshot);
+    assertCommonMigration($pkCollisionRollback['status'] === false && ($pkCollisionRollback['data']['summary']['conflict'] ?? 0) >= 1, '原授权主键被占用时必须阻断快照回滚');
+    Db::name('access')->where('id', 301)->delete();
+
+    // 正常执行快照回滚，完整集合（含主键、大小写与状态）必须与迁移前 100% 逐字段一致
+    $edgeRollback = $migrator->execute(true, $edgeSnapshot);
+    assertCommonMigration($edgeRollback['status'] === true, '边界场景快照回滚应成功: ' . ($edgeRollback['msg'] ?? ''));
+    assertCommonMigration(
+        Db::name('menu')->order('id', 'ASC')->select()->toArray() === $edgeBeforeMenus
+        && Db::name('access')->order('id', 'ASC')->select()->toArray() === $edgeBeforeAccesses,
+        '边界场景快照精确回滚后菜单与授权全集必须与迁移前逐字段一致'
+    );
+
+    // 9.2 无快照通用逆向回滚（admin -> common）
+    $migrator->execute(false);
     $ruleRollback = $migrator->execute(true);
     assertCommonMigration($ruleRollback['status'] === true, '无快照通用逆向回滚应成功: ' . ($ruleRollback['msg'] ?? ''));
-    $rootAfterRuleRollback = Db::name('menu')->where('id', $rootMenuId)->find();
+    $rootAfterRuleRollback = Db::name('menu')->where('id', $newRootId)->find();
     assertCommonMigration(
         $rootAfterRuleRollback['app'] === 'common'
         && $rootAfterRuleRollback['controller'] === 'cron.dashboard'
@@ -498,9 +607,14 @@ try {
     $ruleRollbackAgain = $migrator->execute(true);
     assertCommonMigration($ruleRollbackAgain['status'] === true && ($ruleRollbackAgain['data']['summary']['executable'] ?? -1) === 0, '重复无快照逆向回滚必须幂等');
 
-    // 10. CLI 命令端到端验证
+    // 10. CLI 命令端到端验证（含空 --snapshot 拒绝与 --overwrite-snapshot）
     $noFlagCli = runMigrateCommand($app, []);
     assertCommonMigration($noFlagCli['code'] === 1, '非交互环境未传 --dry-run 或 --force 必须返回退出码 1');
+
+    $emptySnapForwardCli = runMigrateCommand($app, ['--force', '--snapshot=']);
+    assertCommonMigration($emptySnapForwardCli['code'] === 1, '正向执行显式传入空 --snapshot= 必须拒绝并返回退出码 1');
+    $blankSnapRollbackCli = runMigrateCommand($app, ['--rollback', '--force', '--snapshot=   ']);
+    assertCommonMigration($blankSnapRollbackCli['code'] === 1, '回滚显式传入纯空白 --snapshot 必须拒绝并返回退出码 1');
 
     $dryCli = runMigrateCommand($app, ['--dry-run']);
     assertCommonMigration($dryCli['code'] === 0 && strpos($dryCli['output'], '仅预览差异') !== false, 'CLI --dry-run 应成功并输出预览提示');
@@ -513,6 +627,12 @@ try {
     $rollbackCli = runMigrateCommand($app, ['--rollback', '--force', '--snapshot=' . $cliSnapshot]);
     assertCommonMigration($rollbackCli['code'] === 0, 'CLI --rollback --force --snapshot 应成功: ' . $rollbackCli['output']);
     assertCommonMigration(Db::name('user_operate_log')->where('source_type', 'admin_menu_migration')->count() === 2, 'CLI 回滚应记录操作日志');
+
+    // 已有快照不传 --overwrite-snapshot 必须拒绝，传入则允许覆盖
+    $cliDenyOverwrite = runMigrateCommand($app, ['--force', '--snapshot=' . $cliSnapshot]);
+    assertCommonMigration($cliDenyOverwrite['code'] === 1, 'CLI 已有快照文件未传 --overwrite-snapshot 应拒绝执行');
+    $cliAllowOverwrite = runMigrateCommand($app, ['--force', '--overwrite-snapshot', '--snapshot=' . $cliSnapshot]);
+    assertCommonMigration($cliAllowOverwrite['code'] === 0, 'CLI 显式传 --overwrite-snapshot 应允许覆盖执行: ' . $cliAllowOverwrite['output']);
 
     echo "common_menu_migration_test passed\n";
 } catch (Throwable $e) {
