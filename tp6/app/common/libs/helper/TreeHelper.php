@@ -36,7 +36,7 @@ class TreeHelper
             'idKey'       => isset($config['idKey']) ? $config['idKey'] : 'id',// 节点的ID字段名
             'parentKey'   => isset($config['parentKey']) ? $config['parentKey'] : 'pid', // 父节点的ID字段名
             'childrenKey' => isset($config['childrenKey']) ? $config['childrenKey'] : 'children', // 子列表的key名
-            'maxLevel'    => isset($config['maxLevel']) ? $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
+            'maxLevel'    => isset($config['maxLevel']) ? (int) $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
             'levelKey'    => isset($config['levelKey']) ? $config['levelKey'] : 'level',// 层级的key名，按从0开始
         ];
         $childrenByParent = null;
@@ -79,24 +79,25 @@ class TreeHelper
      */
     private static function buildTree(array $array, $pid, array $config, $level, ?array $childrenByParent): array
     {
+        if ($config['maxLevel'] !== 0 && $level + 1 > $config['maxLevel']) {
+            return [];
+        }
         $children = $childrenByParent === null ? $array : ($childrenByParent[$pid] ?? []);
         $nodeList = [];
         foreach ($children as $item) {
             if ($childrenByParent === null && $item[$config['parentKey']] != $pid) {
                 continue;
             }
-            if ($config['maxLevel'] === 0 || $level + 1 <= $config['maxLevel']) {
-                if (!empty($config['levelKey'])) {
-                    $item[$config['levelKey']] = $level;
-                }
-                $item[$config['childrenKey']] = self::buildTree(
-                    $array,
-                    $item[$config['idKey']],
-                    $config,
-                    $level + 1,
-                    $childrenByParent
-                );
+            if (!empty($config['levelKey'])) {
+                $item[$config['levelKey']] = $level;
             }
+            $item[$config['childrenKey']] = self::buildTree(
+                $array,
+                $item[$config['idKey']],
+                $config,
+                $level + 1,
+                $childrenByParent
+            );
             $nodeList[] = $item;
         }
         return $nodeList;
@@ -124,7 +125,7 @@ class TreeHelper
         $curConfig = [
             'idKey'       => isset($config['idKey']) ? $config['idKey'] : 'id',// 节点的ID字段名
             'parentKey'   => isset($config['parentKey']) ? $config['parentKey'] : 'pid', // 父节点的ID字段名
-            'maxLevel'    => isset($config['maxLevel']) ? $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
+            'maxLevel'    => isset($config['maxLevel']) ? (int) $config['maxLevel'] : 0,// 最大层级，0为不限制。父节点算一层
             'levelKey'    => isset($config['levelKey']) ? $config['levelKey'] : 'level',// 层级的key名，按从0开始
         ];
         $result_list = [];
@@ -144,17 +145,18 @@ class TreeHelper
      */
     private static function buildTreeList(array $array, $pid, array $curConfig, int $level, array &$result_list): void
     {
+        if ($curConfig['maxLevel'] !== 0 && $level + 1 > $curConfig['maxLevel']) {
+            return;
+        }
         foreach ($array as $index => $item) {
             if ($item[$curConfig['parentKey']] == $pid) {
                 // 寻找下一级
-                if ($curConfig['maxLevel'] === 0 || $level + 1 <= $curConfig['maxLevel']) {
-                    if (!empty($curConfig['levelKey'])) {
-                        $item[$curConfig['levelKey']] = $level;
-                    }
-                    $result_list[] = $item;
-                    unset($array[$index]);
-                    self::buildTreeList($array, $item[$curConfig['idKey']], $curConfig, $level + 1, $result_list);
+                if (!empty($curConfig['levelKey'])) {
+                    $item[$curConfig['levelKey']] = $level;
                 }
+                $result_list[] = $item;
+                unset($array[$index]);
+                self::buildTreeList($array, $item[$curConfig['idKey']], $curConfig, $level + 1, $result_list);
             }
         }
     }
