@@ -5,6 +5,9 @@ use Throwable;
 
 /**
  * 管理后台api异常处理
+ *
+ * @deprecated 计划于 v5.0 移除，请改用 \app\common\exception\BaseApiException 或 BaseController::returnErrorJson()
+ *
  * Class AdminApiException
  * @package app\common\exception
  */
