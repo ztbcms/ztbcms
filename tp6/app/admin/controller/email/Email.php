@@ -17,7 +17,20 @@ use think\Request;
 class Email extends AdminController
 {
     /**
-     * 邮件配置
+     * 邮件配置白名单字段
+     */
+    private const MAIL_CONFIG_FIELDS = [
+        'mail_server',
+        'mail_port',
+        'mail_from',
+        'mail_fname',
+        'mail_auth',
+        'mail_user',
+        'mail_password',
+    ];
+
+    /**
+     * 邮件配置页面与只读详情查询（仅限 GET；保存走独立 POST 接口 saveConfig）
      *
      * @param  Request  $request
      *
@@ -28,35 +41,80 @@ class Email extends AdminController
      */
     function config(Request $request)
     {
-        $adminConfigService = new AdminConfigService();
-        if ($request->isPost()) {
-            $data = [
-                'mail_server'   => $request->post("mail_server"),
-                'mail_port'     => $request->post("mail_port"),
-                'mail_from'     => $request->post("mail_from"),
-                'mail_fname'    => $request->post("mail_fname"),
-                'mail_auth'     => $request->post("mail_auth"),
-                'mail_user'     => $request->post("mail_user"),
-                'mail_password' => $request->post("mail_password"),
-            ];
-            $res = $adminConfigService->updateConfig($data);
-            return json($res);
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
 
         if ($request->get('_action') === 'getDetail') {
-            // 获取详情
+            $adminConfigService = new AdminConfigService();
             $_config = $adminConfigService->getConfig(null, false)['data'];
-            $fields = [
-                'mail_server', 'mail_port', 'mail_from', 'mail_fname', 'mail_auth', 'mail_user', 'mail_password'
-            ];
             $config = [];
-            foreach ($fields as $i => $key) {
-                $config[$key] = $_config[$key];
+            foreach (self::MAIL_CONFIG_FIELDS as $key) {
+                $config[$key] = $_config[$key] ?? '';
             }
             return self::makeJsonReturn(true, $config);
         }
 
         return view('config');
+    }
+
+    /**
+     * 保存邮件配置（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     * @throws \Throwable
+     */
+    public function saveConfig(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+
+        $rawPost = $request->post();
+        if (!is_array($rawPost)) {
+            return self::returnErrorJson('参数异常');
+        }
+
+        $data = [];
+        foreach (self::MAIL_CONFIG_FIELDS as $field) {
+            if (!array_key_exists($field, $rawPost)) {
+                continue;
+            }
+            $value = $rawPost[$field];
+            if ($field === 'mail_password') {
+                if (!is_string($value)) {
+                    return self::returnErrorJson('参数格式非法');
+                }
+                // 密码原样保留（允许合法首尾空格），不执行 trim
+                $data[$field] = $value;
+                continue;
+            }
+            if ($value === null || !is_scalar($value)) {
+                return self::returnErrorJson('参数格式非法');
+            }
+            $data[$field] = is_string($value) ? trim($value) : (string) $value;
+        }
+        if (empty($data)) {
+            return self::returnErrorJson('请提供有效的邮件配置参数');
+        }
+
+        if (isset($data['mail_port']) && $data['mail_port'] !== '') {
+            if (!ctype_digit($data['mail_port']) || (int) $data['mail_port'] < 1 || (int) $data['mail_port'] > 65535) {
+                return self::returnErrorJson('邮件发送端口非法');
+            }
+        }
+        if (isset($data['mail_auth']) && $data['mail_auth'] !== '' && !in_array($data['mail_auth'], ['0', '1'], true)) {
+            return self::returnErrorJson('密码验证开关参数非法');
+        }
+        if (isset($data['mail_from']) && $data['mail_from'] !== '' && filter_var($data['mail_from'], FILTER_VALIDATE_EMAIL) === false) {
+            return self::returnErrorJson('发件人地址格式非法');
+        }
+
+        $adminConfigService = new AdminConfigService();
+        $res = $adminConfigService->updateConfig($data);
+        return json($res);
     }
 
     /**
@@ -138,7 +196,7 @@ class Email extends AdminController
     }
 
     /**
-     * 发送邮件
+     * 发送邮件页面（仅限 GET；发送走独立 POST 接口 doSendEmail）
      *
      * @param  Request  $request
      *
@@ -146,13 +204,47 @@ class Email extends AdminController
      */
     function sendEmail(Request $request)
     {
-        if ($request->isPost() && $request->post('_action') === 'doSendEmail') {
-            $to_email = input('to_email', '', 'trim');
-            $subject = input('subject', '', 'trim');
-            $content = input('content', '', 'trim');
-            return json(EmailService::send($to_email, $subject, $content));
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
         return view('sendEmail');
+    }
+
+    /**
+     * 执行发送邮件（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function doSendEmail(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        $rawPost = $request->post();
+        if (!is_array($rawPost)) {
+            return self::returnErrorJson('参数异常');
+        }
+        $rawTo = $rawPost['to_email'] ?? null;
+        $rawSubject = $rawPost['subject'] ?? null;
+        $rawContent = $rawPost['content'] ?? null;
+        if (!is_string($rawTo) || !is_string($rawSubject) || !is_string($rawContent)) {
+            return self::returnErrorJson('参数异常');
+        }
+        $to_email = trim($rawTo);
+        $subject = trim($rawSubject);
+        $content = trim($rawContent);
+        if ($to_email === '' || mb_strlen($to_email, 'UTF-8') > 64 || filter_var($to_email, FILTER_VALIDATE_EMAIL) === false) {
+            return self::returnErrorJson('接收邮箱格式非法或长度超限');
+        }
+        if ($subject === '' || mb_strlen($subject, 'UTF-8') > 256) {
+            return self::returnErrorJson('邮件标题不能为空且长度不超过 256 字符');
+        }
+        if ($content === '' || strlen($content) > 65535) {
+            return self::returnErrorJson('邮件内容不能为空且长度不超过 65535 字节');
+        }
+        return json(EmailService::send($to_email, $subject, $content));
     }
 
 }

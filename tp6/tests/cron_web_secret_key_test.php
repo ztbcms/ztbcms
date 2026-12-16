@@ -334,11 +334,10 @@ try {
     $raceReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $raceReq->setMethod('POST');
     $raceReq->withPost([
-        '_action' => 'setCronSecretKey',
         'secret_key' => "\u{E000}race_final_secret\u{E000}",
     ]);
     $app->instance('request', $raceReq);
-    $raceRes = $dashboard->index($raceReq);
+    $raceRes = $dashboard->setCronSecretKey($raceReq)->getData();
     assertCronWebSecret($raceTriggered === true, '并发唯一键冲突测试应触发 BeforeInsert 模拟竞态');
     assertCronWebSecret(($raceRes['status'] ?? false) === true, '并发唯一键冲突时 setCronSecretKey 重试分支应返回成功');
     assertCronWebSecret(
@@ -353,11 +352,10 @@ try {
     $saveReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $saveReq->setMethod('POST');
     $saveReq->withPost([
-        '_action' => 'setCronSecretKey',
         'secret_key' => "\u{3000} new_trimmed_secret.html \u{00A0}",
     ]);
     $app->instance('request', $saveReq);
-    $saveRes = $dashboard->index($saveReq);
+    $saveRes = $dashboard->setCronSecretKey($saveReq)->getData();
     assertCronWebSecret(($saveRes['status'] ?? false) === true, 'setCronSecretKey 在配置行缺失时也应保存成功');
     assertCronWebSecret(
         Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'new_trimmed_secret.html',
@@ -369,11 +367,10 @@ try {
     $saveReq2->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $saveReq2->setMethod('POST');
     $saveReq2->withPost([
-        '_action' => 'setCronSecretKey',
         'secret_key' => 'second_secret.html',
     ]);
     $app->instance('request', $saveReq2);
-    $saveRes2 = $dashboard->index($saveReq2);
+    $saveRes2 = $dashboard->setCronSecretKey($saveReq2)->getData();
     assertCronWebSecret(($saveRes2['status'] ?? false) === true, 'setCronSecretKey 重复保存应成功');
     assertCronWebSecret(
         Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->count() === 1
@@ -385,11 +382,10 @@ try {
     $badTypeReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $badTypeReq->setMethod('POST');
     $badTypeReq->withPost([
-        '_action' => 'setCronSecretKey',
         'secret_key' => ['bad_array'],
     ]);
     $app->instance('request', $badTypeReq);
-    $badTypeRes = $dashboard->index($badTypeReq);
+    $badTypeRes = $dashboard->setCronSecretKey($badTypeReq)->getData();
     assertCronWebSecret(($badTypeRes['status'] ?? true) === false, 'setCronSecretKey 传入数组时应返回失败');
     assertCronWebSecret(
         Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value') === 'second_secret.html',

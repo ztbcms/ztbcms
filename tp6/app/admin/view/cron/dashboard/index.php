@@ -5,18 +5,24 @@
             <el-form-item label="启用状态">
                 <template v-if="cron_config.enable_cron == 1">
                     <span style="color: green">启用中 </span>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'setCronEnable')){ ?>
                     <el-button type="danger" size="mini" @click="toSetCronEnable(0)">停用</el-button>
+                    <?php } ?>
                 </template>
                 <template v-else>
                     <span style="color: red">停用中 </span>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'setCronEnable')){ ?>
                     <el-button type="success" size="mini" @click="toSetCronEnable(1)">启用</el-button>
+                    <?php } ?>
                 </template>
                 <p style="margin: 0;font-size: 12px;color: grey"><span style="color: red;">*</span> 停用计划任务是平滑进行。需要等待该轮的任务调度执行完成后，再完全停止。</p>
             </el-form-item>
 
             <el-form-item label="密钥">
                 <el-input v-model="cron_config.secret_key">
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'setCronSecretKey')){ ?>
                     <el-button slot="append" @click="toSetSecretKey">更新</el-button>
+                    <?php } ?>
                 </el-input>
             </el-form-item>
 
@@ -102,11 +108,10 @@
                 setCronEnable: function (value) {
                     var that = this;
                     var data = {
-                        enable: value,
-                        '_action': 'setCronEnable'
+                        enable: value
                     };
                     $.ajax({
-                        url: "{:api_url('/admin/cron.dashboard/index')}",
+                        url: "{:api_url('/admin/cron.dashboard/setCronEnable')}",
                         data: data,
                         dataType: 'json',
                         type: 'post',
@@ -129,11 +134,10 @@
                 setSecretKey: function () {
                     var that = this;
                     var data = {
-                        secret_key: that.cron_config.secret_key,
-                        '_action' : 'setCronSecretKey'
+                        secret_key: that.cron_config.secret_key
                     };
                     $.ajax({
-                        url: "{:api_url('/admin/cron.dashboard/index')}",
+                        url: "{:api_url('/admin/cron.dashboard/setCronSecretKey')}",
                         data: data,
                         dataType: 'json',
                         type: 'post',

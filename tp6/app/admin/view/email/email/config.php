@@ -40,9 +40,11 @@
                             <el-input v-model="formData.mail_password" placeholder="请输入验证密码" clearable :style="{width: '100%'}">
                             </el-input>
                         </el-form-item>
+                        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'email.Email', 'saveConfig')){ ?>
                         <el-form-item size="large">
                             <el-button type="primary" @click="submitForm">保存</el-button>
                         </el-form-item>
+                        <?php } ?>
                     </el-form>
 
         </el-col>
@@ -115,7 +117,7 @@
                     var that = this
                     this.$refs['elForm'].validate(function(valid){
                         if (!valid) return
-                        that.httpPost(that.request_url, that.formData, function(res){
+                        that.httpPost("{:api_url('/admin/email.Email/saveConfig')}", that.formData, function(res){
                             layer.msg(res.msg)
                         })
                     })

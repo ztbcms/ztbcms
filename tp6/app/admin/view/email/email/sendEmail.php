@@ -16,9 +16,11 @@
                     </el-input>
                 </el-form-item>
 
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'email.Email', 'doSendEmail')){ ?>
                 <el-form-item >
                     <el-button type="primary" @click="submitForm">发送</el-button>
                 </el-form-item>
+                <?php } ?>
             </el-form>
         </el-col>
     </el-card>
@@ -47,9 +49,7 @@
             methods: {
                 submitForm: function() {
                     var that = this
-                    var form = that.formData
-                    form['_action'] = 'doSendEmail'
-                    that.httpPost(that.request_url, form, function(res){
+                    that.httpPost("{:api_url('/admin/email.Email/doSendEmail')}", that.formData, function(res){
                         layer.msg(res.msg)
                     })
                 }
