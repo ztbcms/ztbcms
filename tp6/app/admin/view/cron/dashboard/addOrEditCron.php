@@ -119,9 +119,11 @@
                     <?php endforeach; ?>
                 </el-select>
             </el-form-item>
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'submitCron')){ ?>
             <el-form-item>
                 <el-button @click="submit" type="primary">保存</el-button>
             </el-form-item>
+            <?php } ?>
         </el-form>
     </el-card>
 </div>
@@ -235,12 +237,11 @@
                     }
                     var _this = this;
                     $.ajax({
-                        url: "{:api_url('/admin/cron.dashboard/addOrEditCron')}",
+                        url: "{:api_url('/admin/cron.dashboard/submitCron')}",
                         data: {
                             cron_id: this.cronId,
                             form: this.form,
-                            loop_data: this.loop_data,
-                            _action : 'submitCron'
+                            loop_data: this.loop_data
                         },
                         dataType: 'json',
                         type: 'post',

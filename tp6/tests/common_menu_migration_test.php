@@ -153,6 +153,25 @@ function flattenMenuNodes(array $tree): array
 }
 
 /**
+ * 迁入 admin 后新拆分的独立写操作权限节点（历史 common 模块中不存在，不属于 common->admin 迁移范围）
+ *
+ * @return array<int, string>
+ */
+function getPostMigrationAdminOnlySplitRoutes(): array
+{
+    return [
+        'admin/cron.dashboard/setcronenable',
+        'admin/cron.dashboard/setcronsecretkey',
+        'admin/cron.dashboard/submitcron',
+        'admin/upload.upload/savesetting',
+        'admin/upload.upload/deleteattachment',
+        'admin/upload.upload/batchdeleteattachments',
+        'admin/email.email/saveconfig',
+        'admin/email.email/dosendemail',
+    ];
+}
+
+/**
  * 构建存量旧版站点（迁入 admin 之前）的 26 个内置 common 菜单树，用于模拟升级前数据库状态
  *
  * @param array $currentTree 当前系统管理菜单树
@@ -160,9 +179,13 @@ function flattenMenuNodes(array $tree): array
  */
 function buildLegacyCommonMenuTree(array $currentTree): array
 {
-    $convert = function (array $items) use (&$convert): array {
+    $adminOnlyRoutes = getPostMigrationAdminOnlySplitRoutes();
+    $convert = function (array $items) use (&$convert, $adminOnlyRoutes): array {
         $result = [];
         foreach ($items as $item) {
+            if (!empty($item['route']) && in_array(strtolower((string) $item['route']), $adminOnlyRoutes, true)) {
+                continue;
+            }
             if (!empty($item['route']) && strpos($item['route'], 'admin/') === 0) {
                 $item['route'] = 'common/' . substr($item['route'], strlen('admin/'));
             }
@@ -277,7 +300,11 @@ try {
             "CommonMenuMigrator 旧路由映射表缺少内置菜单节点：{$node['name']} ({$node['route']}, type={$node['type']})"
         );
     }
+    $adminOnlySplitRoutes = getPostMigrationAdminOnlySplitRoutes();
     foreach ($flatRepoNodes as $node) {
+        if (in_array(strtolower($node['route']), $adminOnlySplitRoutes, true)) {
+            continue;
+        }
         $lookup = $node['type'] . '|' . strtolower($node['route']);
         assertCommonMigration(
             isset($ruleNewIndex[$lookup]),

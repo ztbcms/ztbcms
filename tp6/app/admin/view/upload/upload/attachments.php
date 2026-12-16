@@ -96,14 +96,18 @@
                 label="操作">
                 <template slot-scope="scope">
                     <el-button @click="doPreview(scope.row.fileurl)" type="text" size="mini">预览</el-button>
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'upload.upload', 'deleteAttachment')){ ?>
                     <el-button @click="doDelete(scope.row)" type="text" size="mini" style="color:#F56C6C">删除</el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
 
+        <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'upload.upload', 'batchDeleteAttachments')){ ?>
         <div style="margin-top: 15px;">
             <el-button type="danger" @click="doBatchDelete" size="mini">删除</el-button>
         </div>
+        <?php } ?>
 
         <div style="text-align: left;margin-top: 20px">
             <el-pagination
@@ -191,8 +195,7 @@
                 // 删除单个
                 doDelete: function(item) {
                     var that = this
-                    this.httpPost(this.request_url, {
-                        _action: 'doDelete',
+                    this.httpPost("{:api_url('/admin/upload.upload/deleteAttachment')}", {
                         aid: item.aid
                     }, function(res) {
                         if (res.status) {
@@ -206,8 +209,7 @@
                 // 批量删除
                 doBatchDelete: function() {
                     var that = this
-                    this.httpPost(this.request_url, {
-                        _action: 'doBatchDelete',
+                    this.httpPost("{:api_url('/admin/upload.upload/batchDeleteAttachments')}", {
                         aids: that.selectIds
                     }, function(res) {
                         if (res.status) {

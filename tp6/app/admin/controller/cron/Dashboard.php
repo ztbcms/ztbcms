@@ -158,60 +158,74 @@ class Dashboard extends AdminController
     }
 
     /**
-     * 新增、编辑计划任务
+     * 新增、编辑计划任务页面与只读详情查询（仅限 GET；保存走独立 POST 接口 submitCron）
      *
      * @param  Request  $request
      *
-     * @return array|string
+     * @return array|string|\think\response\Json
      */
     function addOrEditCron(Request $request)
     {
-        $_action = input('_action');
-        if ($request->isGet() && $_action == 'getCronDetail') {
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $_action = trim((string) $request->get('_action', ''));
+        if ($_action === 'getCronDetail') {
             return $this->getCronDetail($request);
-        } else {
-            if ($request->isPost() && $_action == 'submitCron') {
-                $cronId = $request->post('cron_id', '');
-                $loopType = $request->post('form.loop_type');
-                $loopData = $request->post('loop_data');
-                $cronFile = CronService::normalizeCronClass((string) $request->post('form.cron_file', ''));
-                if (!CronService::isValidCronClass($cronFile, true)) {
-                    return self::createReturn(false, [], '非法的计划任务脚本类');
-                }
-                //通过循环的类型和参数，获取下次执行时间和统一循环格式。
-                $loopRes = CronModel::getLoopData($loopType, $loopData);
-                if (!is_array($loopRes)) {
-                    return self::createReturn(false, [], '循环执行时间参数非法');
-                }
-                list($nextTime, $loopDaytime) = $loopRes;
-                $cronModel = CronModel::where('cron_id', $cronId)->findOrEmpty();
-                $isNew = $cronModel->isEmpty();
-                $cronModel->type = $request->post('form.type');
-                $cronModel->subject = $request->post('form.subject');
-                $cronModel->loop_type = $request->post('form.loop_type');
-                $cronModel->cron_file = $cronFile;
-                $cronModel->isopen = $request->post('form.isopen');
-                $cronModel->loop_daytime = $loopDaytime;
-                $cronModel->next_time = $nextTime;
-                if ($isNew) {
-                    // 新增：设置创建时间
-                    $cronModel->created_time = time();
-                    $cronModel->modified_time = 0;
-                } else {
-                    // 编辑：保留原创建时间，更新修改时间
-                    $cronModel->modified_time = time();
-                }
-                if ($cronModel->save()) {
-                    return self::createReturn(true, [], '操作成功');
-                } else {
-                    return self::createReturn(false, [], '操作失败');
-                }
-            }
         }
 
         return View::fetch('addOrEditCron', [
             'cronFileList' => CronService::getAllowedCronFiles()
         ]);
+    }
+
+    /**
+     * 保存新增或编辑的计划任务（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function submitCron(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+
+        $cronId = $request->post('cron_id', '');
+        $loopType = $request->post('form.loop_type');
+        $loopData = $request->post('loop_data');
+        $cronFile = CronService::normalizeCronClass((string) $request->post('form.cron_file', ''));
+        if (!CronService::isValidCronClass($cronFile, true)) {
+            return json(self::createReturn(false, [], '非法的计划任务脚本类'));
+        }
+        //通过循环的类型和参数，获取下次执行时间和统一循环格式。
+        $loopRes = CronModel::getLoopData($loopType, $loopData);
+        if (!is_array($loopRes)) {
+            return json(self::createReturn(false, [], '循环执行时间参数非法'));
+        }
+        list($nextTime, $loopDaytime) = $loopRes;
+        $cronModel = CronModel::where('cron_id', $cronId)->findOrEmpty();
+        $isNew = $cronModel->isEmpty();
+        $cronModel->type = $request->post('form.type');
+        $cronModel->subject = $request->post('form.subject');
+        $cronModel->loop_type = $request->post('form.loop_type');
+        $cronModel->cron_file = $cronFile;
+        $cronModel->isopen = $request->post('form.isopen');
+        $cronModel->loop_daytime = $loopDaytime;
+        $cronModel->next_time = $nextTime;
+        if ($isNew) {
+            // 新增：设置创建时间
+            $cronModel->created_time = time();
+            $cronModel->modified_time = 0;
+        } else {
+            // 编辑：保留原创建时间，更新修改时间
+            $cronModel->modified_time = time();
+        }
+        if ($cronModel->save()) {
+            return json(self::createReturn(true, [], '操作成功'));
+        }
+        return json(self::createReturn(false, [], '操作失败'));
     }
 
     private function getCronList()
@@ -237,48 +251,68 @@ class Dashboard extends AdminController
         return View::fetch('cron');
     }
 
-    // 状态
+    /**
+     * 计划任务概况页与状态查询（仅限只读 GET；启停与密钥更新分别走独立 POST 接口 setCronEnable / setCronSecretKey）
+     *
+     * @param  Request  $request
+     *
+     * @return array|string|\think\response\Json
+     */
     function index(Request $request)
     {
-        $_action = input('_action');
-        if ($_action == 'getCronStatus') {
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $_action = trim((string) $request->get('_action', ''));
+        if ($_action === 'getCronStatus') {
             //获取定时任务状态
             return $this->getCronStatus();
-        } else {
-            if ($_action == 'setCronEnable') {
-                //开启或者关闭计划任务
-                return $this->setCronEnable($request);
-            } else {
-                if ($_action == 'setCronSecretKey') {
-                    //设置计划任务秘钥
-                    return $this->setCronSecretKey($request);
-                }
-            }
         }
 
         return View::fetch('index');
     }
 
-    private function setCronEnable(Request $request)
+    /**
+     * 开启或关闭计划任务总开关（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function setCronEnable(Request $request)
     {
-        if (!$request->isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $enable = $request->param('enable');
+        $rawEnable = $request->post('enable', null);
+        if (!is_int($rawEnable) && !is_string($rawEnable)) {
+            return json(self::createReturn(false, null, '参数异常'));
+        }
+        $enable = trim((string) $rawEnable);
+        if ($enable !== '0' && $enable !== '1') {
+            return json(self::createReturn(false, null, '参数异常'));
+        }
         $res = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_CRON)->update([
             'value' => $enable
         ]);
-        return self::createReturn(true, $res, '更新成功');
+        return json(self::createReturn(true, $res, '更新成功'));
     }
 
-    private function setCronSecretKey(Request $request)
+    /**
+     * 设置计划任务 Web 调度密钥（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function setCronSecretKey(Request $request)
     {
-        if (!$request->isPost()) {
-            return self::returnMethodNotAllowedJson();
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
         }
-        $rawSecretKey = $request->param('secret_key', '');
+        $rawSecretKey = $request->post('secret_key', '');
         if (!is_string($rawSecretKey)) {
-            return self::createReturn(false, null, '密钥格式非法');
+            return json(self::createReturn(false, null, '密钥格式非法'));
         }
         $secretKey = CronService::trimSecretKey($rawSecretKey);
         $exists = CronConfigModel::where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->findOrEmpty();
@@ -304,7 +338,7 @@ class Dashboard extends AdminController
                 'value' => $secretKey,
             ]);
         }
-        return self::createReturn(true, $res, '更新成功');
+        return json(self::createReturn(true, $res, '更新成功'));
     }
 
     private function getCronStatus()

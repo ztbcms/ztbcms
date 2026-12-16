@@ -17,7 +17,20 @@ use think\Request;
 class Email extends AdminController
 {
     /**
-     * 邮件配置
+     * 邮件配置白名单字段
+     */
+    private const MAIL_CONFIG_FIELDS = [
+        'mail_server',
+        'mail_port',
+        'mail_from',
+        'mail_fname',
+        'mail_auth',
+        'mail_user',
+        'mail_password',
+    ];
+
+    /**
+     * 邮件配置页面与只读详情查询（仅限 GET；保存走独立 POST 接口 saveConfig）
      *
      * @param  Request  $request
      *
@@ -28,35 +41,44 @@ class Email extends AdminController
      */
     function config(Request $request)
     {
-        $adminConfigService = new AdminConfigService();
-        if ($request->isPost()) {
-            $data = [
-                'mail_server'   => $request->post("mail_server"),
-                'mail_port'     => $request->post("mail_port"),
-                'mail_from'     => $request->post("mail_from"),
-                'mail_fname'    => $request->post("mail_fname"),
-                'mail_auth'     => $request->post("mail_auth"),
-                'mail_user'     => $request->post("mail_user"),
-                'mail_password' => $request->post("mail_password"),
-            ];
-            $res = $adminConfigService->updateConfig($data);
-            return json($res);
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
 
         if ($request->get('_action') === 'getDetail') {
-            // 获取详情
+            $adminConfigService = new AdminConfigService();
             $_config = $adminConfigService->getConfig(null, false)['data'];
-            $fields = [
-                'mail_server', 'mail_port', 'mail_from', 'mail_fname', 'mail_auth', 'mail_user', 'mail_password'
-            ];
             $config = [];
-            foreach ($fields as $i => $key) {
-                $config[$key] = $_config[$key];
+            foreach (self::MAIL_CONFIG_FIELDS as $key) {
+                $config[$key] = $_config[$key] ?? '';
             }
             return self::makeJsonReturn(true, $config);
         }
 
         return view('config');
+    }
+
+    /**
+     * 保存邮件配置（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     * @throws \Throwable
+     */
+    public function saveConfig(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+
+        $data = [];
+        foreach (self::MAIL_CONFIG_FIELDS as $field) {
+            $data[$field] = $request->post($field);
+        }
+        $adminConfigService = new AdminConfigService();
+        $res = $adminConfigService->updateConfig($data);
+        return json($res);
     }
 
     /**
@@ -138,7 +160,7 @@ class Email extends AdminController
     }
 
     /**
-     * 发送邮件
+     * 发送邮件页面（仅限 GET；发送走独立 POST 接口 doSendEmail）
      *
      * @param  Request  $request
      *
@@ -146,13 +168,34 @@ class Email extends AdminController
      */
     function sendEmail(Request $request)
     {
-        if ($request->isPost() && $request->post('_action') === 'doSendEmail') {
-            $to_email = input('to_email', '', 'trim');
-            $subject = input('subject', '', 'trim');
-            $content = input('content', '', 'trim');
-            return json(EmailService::send($to_email, $subject, $content));
+        if (!self::isStrictHttpMethod('GET', $request)) {
+            return self::returnMethodNotAllowedJson('GET');
         }
         return view('sendEmail');
+    }
+
+    /**
+     * 执行发送邮件（独立写操作 POST 接口）
+     *
+     * @param  Request  $request
+     *
+     * @return \think\response\Json
+     */
+    public function doSendEmail(Request $request)
+    {
+        if (!self::isStrictHttpMethod('POST', $request)) {
+            return self::returnMethodNotAllowedJson('POST');
+        }
+        $rawTo = $request->post('to_email', '');
+        $rawSubject = $request->post('subject', '');
+        $rawContent = $request->post('content', '');
+        if (!is_scalar($rawTo) || !is_scalar($rawSubject) || !is_scalar($rawContent)) {
+            return self::returnErrorJson('参数异常');
+        }
+        $to_email = trim((string) $rawTo);
+        $subject = trim((string) $rawSubject);
+        $content = trim((string) $rawContent);
+        return json(EmailService::send($to_email, $subject, $content));
     }
 
 }

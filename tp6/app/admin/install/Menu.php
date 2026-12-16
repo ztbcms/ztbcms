@@ -425,6 +425,18 @@ return [
                         "name" => "概况",
                     ],
                     [
+                        "route" => "admin/cron.dashboard/setCronEnable",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "启停计划任务",
+                    ],
+                    [
+                        "route" => "admin/cron.dashboard/setCronSecretKey",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "更新调度密钥",
+                    ],
+                    [
                         "route" => "admin/cron.dashboard/cron",
                         "type" => 1,
                         "status" => 1,
@@ -435,6 +447,12 @@ return [
                         "type" => 1,
                         "status" => 0,
                         "name" => "新增编辑任务",
+                    ],
+                    [
+                        "route" => "admin/cron.dashboard/submitCron",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存计划任务",
                     ],
                     [
                         "route" => "admin/cron.dashboard/runAction",
@@ -525,10 +543,28 @@ return [
                         "name" => "上传配置",
                     ],
                     [
+                        "route" => "admin/upload.upload/saveSetting",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存上传配置",
+                    ],
+                    [
                         "route" => "admin/upload.upload/attachments",
                         "type" => 1,
                         "status" => 1,
                         "name" => "附件管理",
+                    ],
+                    [
+                        "route" => "admin/upload.upload/deleteAttachment",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "删除附件",
+                    ],
+                    [
+                        "route" => "admin/upload.upload/batchDeleteAttachments",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "批量删除附件",
                     ],
                     [
                         "route" => "admin/upload.upload/getUploadToken",
@@ -551,6 +587,12 @@ return [
                         "name" => "配置",
                     ],
                     [
+                        "route" => "admin/email.Email/saveConfig",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "保存邮件配置",
+                    ],
+                    [
                         "route" => "admin/email.Email/sendLog",
                         "type" => 1,
                         "status" => 1,
@@ -561,6 +603,12 @@ return [
                         "type" => 1,
                         "status" => 0,
                         "name" => "发送邮件",
+                    ],
+                    [
+                        "route" => "admin/email.Email/doSendEmail",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "执行发送邮件",
                     ],
                 ],
             ],

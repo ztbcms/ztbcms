@@ -227,9 +227,11 @@
                                     </div>
                                 </el-form-item>
                             </template>
+                            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'upload.upload', 'saveSetting')){ ?>
                             <el-form-item size="large">
                                 <el-button type="primary" @click="submitForm">保存</el-button>
                             </el-form-item>
+                            <?php } ?>
                         </el-form>
                     </div>
                 </template>
@@ -303,7 +305,7 @@
                         this.$refs['elForm'].validate(function(valid) {
                             if (!valid) return;
                             $.ajax({
-                                url: "{:api_url('admin/upload.upload/setting')}",
+                                url: "{:api_url('admin/upload.upload/saveSetting')}",
                                 method: 'post',
                                 dataType: 'json',
                                 data: that.formData,
