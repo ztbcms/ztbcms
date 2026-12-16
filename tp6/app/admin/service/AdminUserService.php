@@ -143,7 +143,13 @@ class AdminUserService extends BaseService
             ->where('id', $userId)
             ->withoutField('password,verify')
             ->findOrEmpty();
-        $freshData = $freshUser->isEmpty() ? null : $freshUser->toArray();
+        if ($freshUser->isEmpty()) {
+            $freshData = null;
+        } else {
+            // 保持与数据库原始字段一致，避免 auto_timestamp 将 create_time/update_time 转为日期字符串
+            $freshUser->setDateFormat(false);
+            $freshData = $freshUser->toArray();
+        }
 
         if ($request !== null) {
             $cache = $request->adminUserRuntimeCache ?? null;
@@ -337,7 +343,11 @@ class AdminUserService extends BaseService
      */
     public function isAdministrator()
     {
-        $userInfo = $this->getInfo();
+        try {
+            $userInfo = $this->getRealtimeOperatorInfo();
+        } catch (\Throwable $e) {
+            return false;
+        }
         if (!empty($userInfo)
             && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE
             && (int) $userInfo['role_id'] === RoleModel::SUPER_ADMIN_ROLE_ID

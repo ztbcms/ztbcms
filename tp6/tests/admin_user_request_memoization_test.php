@@ -1,5 +1,6 @@
 <?php
 
+use app\admin\controller\AdminApi;
 use app\admin\middleware\AdminAuth;
 use app\admin\model\AdminUserModel;
 use app\admin\model\OperationlogModel;
@@ -109,31 +110,38 @@ function bindMemoRequest(App $app, array $options = []): Request
 }
 
 /**
- * 递归删除临时测试目录
+ * 递归删除临时测试目录，失败时返回具体错误原因
  *
  * @param string $dir 目录路径
- * @return void
+ * @return string|null 清理失败说明，成功返回 null
  */
-function cleanupMemoDir(string $dir): void
+function cleanupMemoDir(string $dir): ?string
 {
     if (!is_dir($dir)) {
-        return;
+        return null;
     }
     $items = scandir($dir);
-    if (is_array($items)) {
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
+    if (!is_array($items)) {
+        return '无法读取目录: ' . $dir;
+    }
+    foreach ($items as $item) {
+        if ($item === '.' || $item === '..') {
+            continue;
+        }
+        $path = $dir . DIRECTORY_SEPARATOR . $item;
+        if (is_dir($path) && !is_link($path)) {
+            $err = cleanupMemoDir($path);
+            if ($err !== null) {
+                return $err;
             }
-            $path = $dir . DIRECTORY_SEPARATOR . $item;
-            if (is_dir($path)) {
-                cleanupMemoDir($path);
-            } else {
-                @unlink($path);
-            }
+        } elseif (!unlink($path)) {
+            return '无法删除文件: ' . $path;
         }
     }
-    @rmdir($dir);
+    if (!rmdir($dir)) {
+        return '无法删除目录: ' . $dir;
+    }
+    return is_dir($dir) ? ('目录清理后仍存在: ' . $dir) : null;
 }
 
 /**
@@ -230,76 +238,88 @@ function seedMemoTestData(): void
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'role', 'action' => 'roleedit', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'role', 'action' => 'roledetail', 'status' => 1],
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'role', 'action' => 'authorize', 'status' => 1],
+        ['role_id' => 3, 'app' => 'admin', 'controller' => 'role', 'action' => 'index', 'status' => 1],
     ]);
 
     $verify = 'ab12cd';
     Db::name('user')->insertAll([
         [
-            'id'       => 1,
-            'username' => 'super_admin',
-            'nickname' => '超管',
-            'password' => PasswordHelper::hashPassword('AdminPass123!', $verify),
-            'verify'   => $verify,
-            'email'    => 'super@example.com',
-            'role_id'  => 1,
-            'status'   => AdminUserModel::STATUS_ENABLE,
-            'remark'   => 'root',
+            'id'          => 1,
+            'username'    => 'super_admin',
+            'nickname'    => '超管',
+            'password'    => PasswordHelper::hashPassword('AdminPass123!', $verify),
+            'verify'      => $verify,
+            'email'       => 'super@example.com',
+            'role_id'     => 1,
+            'status'      => AdminUserModel::STATUS_ENABLE,
+            'remark'      => 'root',
+            'create_time' => 1700000100,
+            'update_time' => 1700000200,
         ],
         [
-            'id'       => 2,
-            'username' => 'operator',
-            'nickname' => '运营A',
-            'password' => PasswordHelper::hashPassword('OperPass123!', $verify),
-            'verify'   => $verify,
-            'email'    => 'operator@example.com',
-            'role_id'  => 2,
-            'status'   => AdminUserModel::STATUS_ENABLE,
-            'remark'   => 'op',
+            'id'          => 2,
+            'username'    => 'operator',
+            'nickname'    => '运营A',
+            'password'    => PasswordHelper::hashPassword('OperPass123!', $verify),
+            'verify'      => $verify,
+            'email'       => 'operator@example.com',
+            'role_id'     => 2,
+            'status'      => AdminUserModel::STATUS_ENABLE,
+            'remark'      => 'op',
+            'create_time' => 1700000300,
+            'update_time' => 1700000400,
         ],
         [
-            'id'       => 3,
-            'username' => 'viewer',
-            'nickname' => '观察员',
-            'password' => PasswordHelper::hashPassword('ViewPass123!', $verify),
-            'verify'   => $verify,
-            'email'    => 'viewer@example.com',
-            'role_id'  => 3,
-            'status'   => AdminUserModel::STATUS_ENABLE,
-            'remark'   => 'view',
+            'id'          => 3,
+            'username'    => 'viewer',
+            'nickname'    => '观察员',
+            'password'    => PasswordHelper::hashPassword('ViewPass123!', $verify),
+            'verify'      => $verify,
+            'email'       => 'viewer@example.com',
+            'role_id'     => 3,
+            'status'      => AdminUserModel::STATUS_ENABLE,
+            'remark'      => 'view',
+            'create_time' => 1700000500,
+            'update_time' => 1700000600,
         ],
     ]);
 }
 
-$app = new class (dirname(__DIR__)) extends App {
-    /** @var bool 是否模拟 CLI 运行态 */
-    public bool $simulateConsole = false;
-
-    /**
-     * 控制测试运行态（HTTP / CLI）
-     *
-     * @return bool
-     */
-    public function runningInConsole(): bool
-    {
-        return $this->simulateConsole;
-    }
-};
-$app->initialize();
-
-$cachePath = sys_get_temp_dir() . '/ztbcms_admin_user_memo_' . uniqid('', true);
-configureIsolatedTestFileCache($cachePath);
-
+$cachePath = sys_get_temp_dir() . '/ztbcms_admin_user_memo_' . getmypid() . '_' . uniqid('', true);
+$cacheConfigured = false;
 $exitCode = 0;
 
 try {
+    $app = new class (dirname(__DIR__)) extends App {
+        /** @var bool 是否模拟 CLI 运行态 */
+        public bool $simulateConsole = false;
+
+        /**
+         * 控制测试运行态（HTTP / CLI）
+         *
+         * @return bool
+         */
+        public function runningInConsole(): bool
+        {
+            return $this->simulateConsole;
+        }
+    };
+    $app->initialize();
+    configureIsolatedTestFileCache($cachePath);
+    $cacheConfigured = true;
+
     Config::set([
-        'default'     => 'admin_user_memo_test',
-        'connections' => [
+        'default'         => 'admin_user_memo_test',
+        'auto_timestamp'  => true,
+        'datetime_format' => 'Y-m-d H:i:s',
+        'connections'     => [
             'admin_user_memo_test' => [
-                'type'        => 'sqlite',
-                'database'    => ':memory:',
-                'prefix'      => '',
-                'trigger_sql' => true,
+                'type'            => 'sqlite',
+                'database'        => ':memory:',
+                'prefix'          => '',
+                'trigger_sql'     => true,
+                'auto_timestamp'  => true,
+                'datetime_format' => 'Y-m-d H:i:s',
             ],
         ],
     ], 'database');
@@ -319,14 +339,14 @@ try {
     $rbacService = new RbacService();
     $auth = new AdminAuth();
 
-    // ==================== 1. 登录并模拟单次 HTTP 页面请求（AdminAuth + 6 次 hasPermission + getInfo + getRealtimeOperatorRoleId + getAdminUserInfoById + OperationlogModel::record） ====================
+    // ==================== 1. 单次 HTTP 请求链路复用（AdminAuth + 6 次 hasPermission + 服务读取 + OperationlogModel::record） ====================
     bindMemoRequest($app, ['method' => 'POST', 'controller' => 'Login', 'action' => 'doLogin', 'base_url' => '/admin/Login/doLogin']);
     assertMemoSame(true, $service->login('operator', 'OperPass123!'), '普通运营登录应成功');
 
     // 预热 RBAC 权限缓存，聚焦统计 user 表查询次数
     $rbacService->getRoleAccessList(2);
+    $rbacService->getRoleAccessList(3);
 
-    // 模拟一次完整后台页面 + 写审计链路请求
     $req1 = bindMemoRequest($app, [
         'method'     => 'POST',
         'controller' => 'Role',
@@ -352,6 +372,7 @@ try {
         $info = $service->getInfo();
         assertMemoSame(2, (int) ($info['id'] ?? 0), 'getInfo 应返回用户 2');
         assertMemoSame(2, $service->getRealtimeOperatorRoleId(), 'getRealtimeOperatorRoleId 应返回角色 2');
+        assertMemoSame(false, $service->isAdministrator(), '普通运营 isAdministrator 应返回 false');
         $operator = $service->getRealtimeOperatorInfo();
         assertMemoTrue(is_array($operator) && !array_key_exists('password', $operator) && !array_key_exists('verify', $operator), '操作者资料不应暴露 password/verify');
 
@@ -365,9 +386,34 @@ try {
     });
 
     assertMemoSame(true, $passed, 'AdminAuth 应放行已授权运营账号');
-    // 模拟请求结束阶段审计日志记录
     assertMemoSame(true, OperationlogModel::record($resp), 'OperationlogModel::record 应成功落库');
     assertMemoSame(1, $userSelectCount, '单次 HTTP 请求内（AdminAuth + 6 次 hasPermission + 控制器/服务 + OperationlogModel::record）对 user 表应仅执行 1 次 SELECT');
+
+    // ==================== 1.1 真实 AdminApi::getAdminUserInfo 链路仅 1 次 user SELECT 且保留原始时间戳 ====================
+    $adminApiRef = new ReflectionClass(AdminApi::class);
+    /** @var AdminApi $adminApi */
+    $adminApi = $adminApiRef->newInstanceWithoutConstructor();
+
+    $reqApi = bindMemoRequest($app, [
+        'method'           => 'GET',
+        'controller'       => 'AdminApi',
+        'action'           => 'getAdminUserInfo',
+        'base_url'         => '/admin/AdminApi/getAdminUserInfo',
+        'noNeedPermission' => ['getAdminUserInfo'],
+        'ajax'             => true,
+    ]);
+    $userSelectCount = 0;
+    $apiResp = $auth->handle($reqApi, function () use ($adminApi): Response {
+        return $adminApi->getAdminUserInfo();
+    });
+    $apiPayload = $apiResp->getData();
+    assertMemoSame(true, $apiPayload['status'] ?? false, 'AdminApi::getAdminUserInfo 应返回成功');
+    assertMemoSame('operator', $apiPayload['data']['username'] ?? '', 'AdminApi::getAdminUserInfo 应返回当前登录管理员');
+    assertMemoSame('普通运营', $apiPayload['data']['role_name'] ?? '', 'AdminApi::getAdminUserInfo 应附带 role_name');
+    assertMemoSame('1700000300', (string) ($apiPayload['data']['create_time'] ?? ''), 'auto_timestamp 开启时 create_time 应保持原始时间戳');
+    assertMemoSame('1700000400', (string) ($apiPayload['data']['update_time'] ?? ''), 'auto_timestamp 开启时 update_time 应保持原始时间戳');
+    assertMemoTrue(!array_key_exists('password', $apiPayload['data']) && !array_key_exists('verify', $apiPayload['data']), 'AdminApi::getAdminUserInfo 不得暴露敏感字段');
+    assertMemoSame(1, $userSelectCount, '经过 AdminAuth 进入 AdminApi::getAdminUserInfo 整条请求链对 user 表应仅执行 1 次 SELECT');
 
     // 验证同请求内查询不存在用户 ID 的负缓存（连续查两次仅 1 次 SELECT）
     $userSelectCount = 0;
@@ -382,9 +428,31 @@ try {
     assertMemoSame(3, (int) ($other['data']['id'] ?? 0), '应能查询到用户 3');
     assertMemoSame(2, (int) (Session::get(AdminUserService::KEY_USER_INFO)['id'] ?? 0), 'getAdminUserInfoById 查询其他用户不得覆盖当前登录会话');
 
-    // ==================== 2. 跨 HTTP 请求自动隔离：外部禁用/变更角色后下一次请求立即生效 ====================
-    Db::name('user')->where('id', 2)->update(['status' => AdminUserModel::STATUS_DISABLE]);
+    // ==================== 2. 跨 HTTP 请求隔离：角色降级与外部禁用在下一次请求立即生效 ====================
+    // 2.1 保留旧 Session，数据库中将运营账号角色降级为只读观察员（role_id=3，无 Role/roleAdd 权限）
+    Db::name('user')->where('id', 2)->update(['role_id' => 3]);
+    $reqDowngrade = bindMemoRequest($app, [
+        'method'     => 'GET',
+        'controller' => 'Role',
+        'action'     => 'roleAdd',
+        'base_url'   => '/admin/Role/roleAdd',
+        'ajax'       => true,
+    ]);
+    $userSelectCount = 0;
+    $downgradePassed = false;
+    $downgradeResp = $auth->handle($reqDowngrade, function () use (&$downgradePassed): Response {
+        $downgradePassed = true;
+        return Response::create('ok', 'html');
+    });
+    assertMemoSame(false, $downgradePassed, '跨请求角色降级后，新 HTTP 请求必须立即拒绝原有权限');
+    assertMemoSame(1, $userSelectCount, '跨请求角色降级验证应重新查库 1 次');
+    $downgradeBody = $downgradeResp->getData();
+    assertMemoSame(403, (int) ($downgradeBody['code'] ?? 0), '角色降级后无权限请求应返回 403');
+    assertMemoSame(false, $service->hasPermission('admin', 'Role', 'roleAdd'), '同请求内 hasPermission 应反映降级后新角色');
+    assertMemoSame(1, $userSelectCount, '降级后同请求内 hasPermission 应复用新快照，不重复查库');
 
+    // 2.2 外部禁用账号后，下一次 HTTP 请求必须立即被拒绝并清理会话
+    Db::name('user')->where('id', 2)->update(['status' => AdminUserModel::STATUS_DISABLE]);
     $req2 = bindMemoRequest($app, [
         'method'     => 'GET',
         'controller' => 'Role',
@@ -400,13 +468,19 @@ try {
     });
     assertMemoSame(false, $req2Passed, '外部禁用账号后，新 HTTP 请求必须立即被 AdminAuth 拒绝');
     assertMemoSame(1, $userSelectCount, '新 HTTP 请求必须重新查库 1 次');
-    $req2Body = json_decode($req2Resp->getContent(), true);
+    $req2Body = $req2Resp->getData();
     assertMemoSame(403, (int) ($req2Body['code'] ?? 0), '被禁用账号 AJAX 请求应返回 403');
     assertMemoSame(0, $service->isLogin(), '被禁用账号会话应被清理');
 
     // ==================== 3. 同请求内写操作主动失效快照 ====================
+    // 3.0 登录前预热用户 1 快照，登录后同请求内再查必须重新 SELECT（验证 registerLogin 失效缓存）
     bindMemoRequest($app, ['method' => 'POST', 'controller' => 'Login', 'action' => 'doLogin', 'base_url' => '/admin/Login/doLogin']);
+    assertMemoSame(true, $service->getAdminUserInfoById(1)['status'] ?? false, '登录前预热用户 1 快照应成功');
     assertMemoSame(true, $service->login('super_admin', 'AdminPass123!'), '超管登录应成功');
+    $userSelectCount = 0;
+    $afterLoginUser = $service->getRealtimeUserInfoById(1);
+    assertMemoSame(1, $userSelectCount, 'registerLogin 清理快照后，同请求再次读取应重新 SELECT 1 次');
+    assertMemoTrue((int) ($afterLoginUser['last_login_time'] ?? 0) > 0, '登录后重新读取应拿到最新 last_login_time');
 
     bindMemoRequest($app, ['method' => 'POST', 'controller' => 'AdminManager', 'action' => 'myBasicsInfo', 'base_url' => '/admin/AdminManager/myBasicsInfo']);
     $beforeUpdate = $service->getInfo();
@@ -452,6 +526,21 @@ try {
     assertMemoSame(true, $delRes['status'] ?? false, '删除管理员应成功');
     assertMemoSame(false, $service->getAdminUserInfoById(4)['status'] ?? true, '同请求内删除管理员后应立即返回不存在');
 
+    // 3.5 changePassword 后同请求内快照应失效，再次读取必须重新 SELECT
+    assertMemoSame(true, $service->getAdminUserInfoById(1)['status'] ?? false, '改密前预热用户 1 快照');
+    $pwdRes = $service->changePassword(1, 'AdminPass456!', 'AdminPass123!');
+    assertMemoSame(true, $pwdRes['status'] ?? false, 'changePassword 应成功');
+    $userSelectCount = 0;
+    assertMemoSame(true, $service->getAdminUserInfoById(1)['status'] ?? false, '改密后再次读取应成功');
+    assertMemoSame(1, $userSelectCount, 'changePassword 清理快照后，同请求再次按 ID 读取应重新 SELECT 1 次');
+
+    // 3.6 logout 后同请求内快照与会话均应清空，按 ID 再查不得复用旧快照
+    assertMemoSame(true, $service->logout(), 'logout 应成功');
+    assertMemoSame(0, $service->isLogin(), 'logout 后会话应清空');
+    $userSelectCount = 0;
+    assertMemoSame(true, $service->getAdminUserInfoById(1)['status'] ?? false, 'logout 后按 ID 查询应正常回库');
+    assertMemoSame(1, $userSelectCount, 'logout 清理快照后，同请求再次按 ID 查询必须重新 SELECT 1 次');
+
     // ==================== 4. CLI 运行态不启用请求级快照 ====================
     $app->simulateConsole = true;
     $userSelectCount = 0;
@@ -461,7 +550,12 @@ try {
     assertMemoSame(2, $userSelectCount, 'CLI 模式下两次读取应执行 2 次 SELECT');
     $app->simulateConsole = false;
 
-    // ==================== 5. 数据库异常时保持 fail-closed 且不缓存失败结果 ====================
+    // ==================== 5. 数据库异常时保持 fail-closed（含 isAdministrator）且不缓存失败结果 ====================
+    bindMemoRequest($app, ['method' => 'POST', 'controller' => 'Login', 'action' => 'doLogin', 'base_url' => '/admin/Login/doLogin']);
+    assertMemoSame(true, $service->login('super_admin', 'AdminPass456!'), '超管用新密码登录应成功');
+    assertMemoSame(true, $service->isAdministrator(), '正常状态下超管 isAdministrator 应返回 true');
+
+    // 切换至新 Request 并破坏 user 表，验证旧超管 Session 绝不得被信任
     bindMemoRequest($app, ['method' => 'GET', 'controller' => 'Role', 'action' => 'index', 'base_url' => '/admin/Role/index']);
     Db::execute('DROP TABLE user');
     $dbExceptionThrown = false;
@@ -471,23 +565,35 @@ try {
         $dbExceptionThrown = true;
     }
     assertMemoSame(true, $dbExceptionThrown, '数据库表缺失时 getRealtimeUserInfoById 必须 fail-closed 抛出异常');
+    assertMemoSame(false, $service->isAdministrator(), '数据库异常时持旧超管 Session 调用 isAdministrator 必须 fail-closed 返回 false');
 
     // 恢复表结构，同请求内重查不应命中任何错误缓存
     seedMemoTestData();
     $recovered = $service->getRealtimeUserInfoById(1);
     assertMemoSame('super_admin', $recovered['username'] ?? '', '异常未写入缓存，表恢复后同请求重查应成功返回用户数据');
-
-    echo "admin_user_request_memoization_test passed\n";
+    assertMemoSame(true, $service->isAdministrator(), '表恢复后同请求调用 isAdministrator 应恢复返回 true');
 } catch (\Throwable $e) {
     fwrite(STDERR, 'FAIL: ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
     $exitCode = 1;
 } finally {
     restore_error_handler();
-    try {
-        Cache::store()->clear();
-    } catch (\Throwable $e) {
+    if ($cacheConfigured) {
+        try {
+            Cache::store()->clear();
+        } catch (\Throwable $cleanupEx) {
+            fwrite(STDERR, 'CLEANUP FAIL (cache): ' . $cleanupEx->getMessage() . "\n");
+            $exitCode = 1;
+        }
     }
-    cleanupMemoDir($cachePath);
+    $cleanupErr = cleanupMemoDir($cachePath);
+    if ($cleanupErr !== null) {
+        fwrite(STDERR, 'CLEANUP FAIL (dir): ' . $cleanupErr . "\n");
+        $exitCode = 1;
+    }
+}
+
+if ($exitCode === 0) {
+    echo "admin_user_request_memoization_test passed\n";
 }
 
 exit($exitCode);
