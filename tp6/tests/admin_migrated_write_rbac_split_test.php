@@ -3,12 +3,14 @@
 use app\admin\controller\cron\Dashboard as CronDashboard;
 use app\admin\controller\email\Email as EmailController;
 use app\admin\controller\upload\Upload as UploadController;
+use app\admin\libs\migration\CommonMenuMigrator;
 use app\admin\middleware\AdminAuth;
 use app\admin\model\AdminUserModel;
 use app\admin\service\AdminUserService;
 use app\common\cronscript\DeleteCronLogScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\upload\AttachmentModel;
+use app\common\service\email\EmailService;
 use think\App;
 use think\facade\Cache;
 use think\facade\Config;
@@ -257,11 +259,22 @@ try {
         update_time INTEGER NOT NULL DEFAULT 0
     )');
     Db::execute('CREATE TABLE access (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         role_id INTEGER NOT NULL,
         app VARCHAR(64) NOT NULL DEFAULT "",
         controller VARCHAR(64) NOT NULL DEFAULT "",
         action VARCHAR(64) NOT NULL DEFAULT "",
         status INTEGER NOT NULL DEFAULT 1
+    )');
+    Db::execute('CREATE TABLE user_operate_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL DEFAULT 0,
+        user_name VARCHAR(64) NOT NULL DEFAULT "",
+        create_time INTEGER NOT NULL DEFAULT 0,
+        ip VARCHAR(45) NOT NULL DEFAULT "",
+        source_type VARCHAR(64) NOT NULL DEFAULT "",
+        source VARCHAR(64) NOT NULL DEFAULT "",
+        content TEXT
     )');
     Db::execute('CREATE TABLE menu (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -330,6 +343,16 @@ try {
         module VARCHAR(32) PRIMARY KEY,
         modulename VARCHAR(64) NOT NULL DEFAULT "",
         disabled INTEGER NOT NULL DEFAULT 0
+    )');
+    Db::execute('CREATE TABLE email_send_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        to_email VARCHAR(255) NOT NULL DEFAULT "",
+        from_email VARCHAR(255) NOT NULL DEFAULT "",
+        subject VARCHAR(255) NOT NULL DEFAULT "",
+        content TEXT,
+        status INTEGER NOT NULL DEFAULT 0,
+        error_msg TEXT,
+        send_time INTEGER NOT NULL DEFAULT 0
     )');
 
     Db::name('role')->insertAll([
@@ -439,13 +462,30 @@ try {
     assertMigratedSplitSame(true, $delOk->getData()['status'] ?? false, '授权角色 POST deleteAttachment 应成功');
     assertMigratedSplitSame(2, AttachmentModel::count(), '删除后应剩余 2 条有效附件');
 
+    // 标量 aids 与混合非法元素应整体拒绝，不得部分删除
+    $scalarBatch = dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'batchDeleteAttachments', [], ['aids' => '2'], 3);
+    assertMigratedSplitSame(false, $scalarBatch->getData()['status'] ?? true, 'batchDeleteAttachments 传入标量 aids 应拒绝');
+    $mixedBatch = dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'batchDeleteAttachments', [], ['aids' => ['2', 'invalid']], 3);
+    assertMigratedSplitSame(false, $mixedBatch->getData()['status'] ?? true, 'batchDeleteAttachments 含非法元素时应整体拒绝');
+    assertMigratedSplitSame(2, AttachmentModel::count(), '非法批量删除请求不得删除任何附件');
+
     $batchOk = dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'batchDeleteAttachments', [], ['aids' => ['2', '3']], 3);
     assertMigratedSplitSame(true, $batchOk->getData()['status'] ?? false, '授权角色 POST batchDeleteAttachments 应成功');
     assertMigratedSplitSame(0, AttachmentModel::count(), '批量删除后有效附件应为空');
 
+    // saveSetting 参数合法性校验（空体、非法驱动、数组类型、超范围数值均拒绝且不改库）
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], [], 3)->getData()['status'] ?? true, 'saveSetting 空 Body 应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['sitename' => 'X'], 3)->getData()['status'] ?? true, 'saveSetting 仅含非白名单字段应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['attachment_driver' => 'UnknownCloud'], 3)->getData()['status'] ?? true, 'saveSetting 不支持的驱动应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['uploadallowext' => ['jpg']], 3)->getData()['status'] ?? true, 'saveSetting 传入数组值应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['watermarkpct' => '150'], 3)->getData()['status'] ?? true, 'saveSetting 水印透明度超范围应拒绝');
+    assertMigratedSplitSame('Local', Db::name('config')->where('varname', 'attachment_driver')->value('value'), 'saveSetting 校验失败不得修改配置');
+
     $saveUploadOk = dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], [
         'attachment_driver' => 'Qiniu',
         'uploadallowext'    => 'jpg|svg|png',
+        'watermarkenable'   => '1',
+        'watermarkpct'      => '80',
         'sitename'          => 'HACKED_SITE',
     ], 3);
     assertMigratedSplitSame(true, $saveUploadOk->getData()['status'] ?? false, '授权角色 POST saveSetting 应成功');
@@ -478,9 +518,61 @@ try {
     assertMigratedSplitSame(true, $okEnable->getData()['status'] ?? false, '授权角色 POST setCronEnable 应成功');
     assertMigratedSplitSame('0', Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_CRON)->value('value'), '开关值应更新为 0');
 
+    // setCronSecretKey：缺字段/仅 Query 不得清空原密钥，显式空字符串才禁用，合法字符串正常更新
+    $missingSecret = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'setCronSecretKey', ['secret_key' => 'from_query'], [], 3);
+    assertMigratedSplitSame(false, $missingSecret->getData()['status'] ?? true, 'setCronSecretKey POST 缺失 secret_key（仅 Query）应拒绝');
+    assertMigratedSplitSame('init_secret', Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value'), '缺失 secret_key 不得清空原调度密钥');
+
+    $clearSecret = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'setCronSecretKey', [], ['secret_key' => ''], 3);
+    assertMigratedSplitSame(true, $clearSecret->getData()['status'] ?? false, 'setCronSecretKey 显式传空字符串应允许禁用 Web 调度');
+    assertMigratedSplitSame('', Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value'), '显式空字符串应清空调度密钥');
+
     $okSecret = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'setCronSecretKey', [], ['secret_key' => 'new_secret_key'], 3);
     assertMigratedSplitSame(true, $okSecret->getData()['status'] ?? false, '授权角色 POST setCronSecretKey 应成功');
     assertMigratedSplitSame('new_secret_key', Db::name('cron_config')->where('key', CronConfigModel::KEY_ENABLE_SECRET_KEY)->value('value'), '调度密钥应更新');
+
+    // submitCron：不存在的 cron_id 拒绝转为新增；非法字段拒绝；新增与编辑已有任务均正常
+    $missingCronEdit = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
+        'cron_id'   => '999',
+        'form'      => [
+            'type'      => 0,
+            'subject'   => '编辑不存在任务',
+            'loop_type' => 'hour',
+            'cron_file' => DeleteCronLogScript::class,
+            'isopen'    => 1,
+        ],
+        'loop_data' => ['hour_minute' => 15],
+    ], 3);
+    assertMigratedSplitSame(false, $missingCronEdit->getData()['status'] ?? true, 'submitCron 编辑不存在的 cron_id 必须拒绝而非转为新增');
+    assertMigratedSplitSame(1, Db::name('cron')->count(), '编辑不存在任务不得新增记录');
+
+    $badCronSubject = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
+        'cron_id'   => '',
+        'form'      => [
+            'type'      => 0,
+            'subject'   => '   ',
+            'loop_type' => 'hour',
+            'cron_file' => DeleteCronLogScript::class,
+            'isopen'    => 1,
+        ],
+        'loop_data' => ['hour_minute' => 15],
+    ], 3);
+    assertMigratedSplitSame(false, $badCronSubject->getData()['status'] ?? true, 'submitCron 空标题应拒绝');
+
+    $editCronOk = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
+        'cron_id'   => '1',
+        'form'      => [
+            'type'      => 0,
+            'subject'   => '已更新标题',
+            'loop_type' => 'hour',
+            'cron_file' => DeleteCronLogScript::class,
+            'isopen'    => 0,
+        ],
+        'loop_data' => ['hour_minute' => 30],
+    ], 3);
+    assertMigratedSplitSame(true, $editCronOk->getData()['status'] ?? false, 'submitCron 编辑已有任务应成功');
+    assertMigratedSplitSame(1, Db::name('cron')->count(), '编辑已有任务不应改变记录总数');
+    assertMigratedSplitSame('已更新标题', Db::name('cron')->where('cron_id', 1)->value('subject'), '编辑后任务标题应更新');
 
     $okCronSubmit = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
         'cron_id'   => '',
@@ -505,6 +597,19 @@ try {
 
     assertMigratedSplitSame(403, (int) (dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], ['mail_server' => 'evil'], 2)->getData()['code'] ?? 0), '只读角色调用 saveConfig 必须返回 403');
     assertMigratedSplitSame(403, (int) (dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], ['to_email' => 'a@b.com'], 2)->getData()['code'] ?? 0), '只读角色调用 doSendEmail 必须返回 403');
+    assertMigratedSplitSame('smtp.old.local', Db::name('config')->where('varname', 'mail_server')->value('value'), '只读角色越权尝试不得修改邮件配置');
+
+    // saveConfig：空体/非法端口/非法邮箱/部分更新不得清空其他字段为 NULL
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], [], 3)->getData()['status'] ?? true, 'saveConfig 空 Body 应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], ['mail_port' => '99999'], 3)->getData()['status'] ?? true, 'saveConfig 非法端口应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], ['mail_from' => 'not-an-email'], 3)->getData()['status'] ?? true, 'saveConfig 非法发件人邮箱应拒绝');
+
+    $partialMailSave = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], [
+        'mail_port' => '587',
+    ], 3);
+    assertMigratedSplitSame(true, $partialMailSave->getData()['status'] ?? false, 'saveConfig 部分字段提交应成功');
+    assertMigratedSplitSame('587', Db::name('config')->where('varname', 'mail_port')->value('value'), '部分提交应更新 mail_port');
+    assertMigratedSplitSame('old_pwd', Db::name('config')->where('varname', 'mail_password')->value('value'), '部分提交绝不得将未提交的 mail_password 清空为 NULL');
 
     $okMailSave = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'saveConfig', [], [
         'mail_server'   => 'smtp.new.local',
@@ -520,12 +625,34 @@ try {
     assertMigratedSplitSame('smtp.new.local', Db::name('config')->where('varname', 'mail_server')->value('value'), 'saveConfig 应更新邮件服务器');
     assertMigratedSplitSame('OriginalSite', Db::name('config')->where('varname', 'sitename')->value('value'), 'saveConfig 不得覆盖 sitename');
 
+    // doSendEmail 参数校验与 EmailService 异常兜底
     $badMailSend = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
         'to_email' => ['invalid_array'],
         'subject'  => 'hi',
         'content'  => 'body',
     ], 3);
     assertMigratedSplitSame(false, $badMailSend->getData()['status'] ?? true, 'doSendEmail 传入非标量参数必须拒绝');
+
+    $badEmailFormat = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
+        'to_email' => 'invalid-email',
+        'subject'  => 'hi',
+        'content'  => 'body',
+    ], 3);
+    assertMigratedSplitSame(false, $badEmailFormat->getData()['status'] ?? true, 'doSendEmail 非法邮箱格式必须返回业务错误而非抛异常');
+
+    $emptySubject = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
+        'to_email' => 'valid@example.com',
+        'subject'  => '   ',
+        'content'  => 'body',
+    ], 3);
+    assertMigratedSplitSame(false, $emptySubject->getData()['status'] ?? true, 'doSendEmail 空标题必须拒绝');
+
+    // 验证 EmailService 在配置发件地址非法时不抛未捕获异常而是返回结构化失败并记日志
+    Db::name('config')->where('varname', 'mail_from')->update(['value' => 'bad-from-address']);
+    \app\common\service\ConfigService::getInstance()->clearConfigCache();
+    $svcErrRes = EmailService::send('valid@example.com', 'test subject', 'test body');
+    assertMigratedSplitSame(false, $svcErrRes['status'] ?? true, 'EmailService 遇到非法 mail_from 应捕获 PHPMailer 异常并返回失败数组');
+    assertMigratedSplitSame(1, Db::name('email_send_log')->where('status', 0)->count(), 'EmailService 异常失败应记录发送失败日志');
 
     // ==================== 4. 视图按钮权限守卫与请求地址验证 ====================
     $tp6Root = dirname(__DIR__);
@@ -595,27 +722,70 @@ try {
         assertMigratedSplitTrue(in_array($r, $registeredRoutes, true), "admin/install/Menu.php 应包含新权限节点 {$r}");
     }
 
-    // 模拟升级前菜单表（含 1 条手工预置的 saveSetting 节点，验证 down() 不误删手工节点）
+    // 5.1 模拟已迁入 admin 的菜单表（含 1 条手工预置 saveSetting、1 条同路由 type=0 目录、1 条无关节点复用 remark 标记）
     Db::name('menu')->insertAll([
         ['id' => 10, 'name' => '计划任务', 'parentid' => 1, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'type' => 0, 'status' => 1, 'remark' => ''],
         ['id' => 11, 'name' => '概况', 'parentid' => 10, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'index', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 12, 'name' => '同路由目录', 'parentid' => 10, 'app' => 'admin', 'controller' => 'cron.dashboard', 'action' => 'submitCron', 'type' => 0, 'status' => 0, 'remark' => ''],
         ['id' => 20, 'name' => '上传管理', 'parentid' => 1, 'app' => 'admin', 'controller' => 'upload.upload', 'action' => 'setting', 'type' => 0, 'status' => 1, 'remark' => ''],
         ['id' => 21, 'name' => '附件管理', 'parentid' => 20, 'app' => 'admin', 'controller' => 'upload.upload', 'action' => 'attachments', 'type' => 1, 'status' => 1, 'remark' => ''],
         ['id' => 22, 'name' => '手工上传保存', 'parentid' => 20, 'app' => 'admin', 'controller' => 'upload.upload', 'action' => 'saveSetting', 'type' => 1, 'status' => 0, 'remark' => 'manual'],
         ['id' => 30, 'name' => '邮件服务', 'parentid' => 1, 'app' => 'admin', 'controller' => 'email.Email', 'action' => 'config', 'type' => 0, 'status' => 1, 'remark' => ''],
         ['id' => 31, 'name' => '配置', 'parentid' => 30, 'app' => 'admin', 'controller' => 'email.Email', 'action' => 'config', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 99, 'name' => '无关标记节点', 'parentid' => 1, 'app' => 'admin', 'controller' => 'Custom', 'action' => 'other', 'type' => 1, 'status' => 0, 'remark' => SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG],
     ]);
     $accessCountBefore = Db::name('access')->count();
 
     $migration = new TestableSplitMigratedAdminWritePermissions('test', 20261216001000);
     $migration->up();
     $migration->up(); // 幂等重复执行
-    assertMigratedSplitSame(7, Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->count(), 'up() 幂等执行应精确插入 7 条缺失节点（保留手工 saveSetting）');
+    assertMigratedSplitSame(
+        7,
+        Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->where('id', '<>', 99)->count(),
+        'up() 幂等执行应精确插入 7 条缺失 type=1 节点（同路由 type=0 目录不得阻塞，保留手工 saveSetting）'
+    );
     assertMigratedSplitSame($accessCountBefore, Db::name('access')->count(), 'up() 不得自动授予只读角色任何新写权限');
 
     $migration->down();
-    assertMigratedSplitSame(0, Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->count(), 'down() 应清理所有本次迁移新建菜单');
+    assertMigratedSplitSame(
+        0,
+        Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->where('id', '<>', 99)->count(),
+        'down() 应清理所有本次迁移新建的 7 条节点'
+    );
     assertMigratedSplitSame(1, Db::name('menu')->where('id', 22)->count(), 'down() 不得误删迁移前已存在的手工菜单节点');
+    assertMigratedSplitSame(1, Db::name('menu')->where('id', 99)->count(), 'down() 按路由与类型精准匹配，不得误删无关节点');
+
+    // 5.2 模拟旧站升级顺序：先运行数据库迁移（菜单仍为 common），再运行 CommonMenuMigrator 迁入 admin
+    Db::execute('DELETE FROM menu');
+    Db::name('menu')->insertAll([
+        ['id' => 100, 'name' => '计划任务', 'parentid' => 1, 'app' => 'common', 'controller' => 'cron.dashboard', 'action' => 'index', 'type' => 0, 'status' => 1, 'remark' => ''],
+        ['id' => 101, 'name' => '概况', 'parentid' => 100, 'app' => 'common', 'controller' => 'cron.dashboard', 'action' => 'index', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 200, 'name' => '上传管理', 'parentid' => 1, 'app' => 'common', 'controller' => 'upload.upload', 'action' => 'setting', 'type' => 0, 'status' => 1, 'remark' => ''],
+        ['id' => 201, 'name' => '附件管理', 'parentid' => 200, 'app' => 'common', 'controller' => 'upload.upload', 'action' => 'attachments', 'type' => 1, 'status' => 1, 'remark' => ''],
+        ['id' => 300, 'name' => '邮件服务', 'parentid' => 1, 'app' => 'common', 'controller' => 'email.Email', 'action' => 'config', 'type' => 0, 'status' => 1, 'remark' => ''],
+        ['id' => 301, 'name' => '配置', 'parentid' => 300, 'app' => 'common', 'controller' => 'email.Email', 'action' => 'config', 'type' => 1, 'status' => 1, 'remark' => ''],
+    ]);
+    $migration->up();
+    assertMigratedSplitSame(
+        8,
+        Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->count(),
+        '旧站先跑数据库迁移时应兼容 common 锚点，完整补建全部 8 个 admin 写权限节点'
+    );
+    // 随后执行历史 common->admin 菜单迁移，验证 8 个节点完好保留且无重复
+    $migrator = new CommonMenuMigrator();
+    $migExec = $migrator->execute(false);
+    assertMigratedSplitSame(true, $migExec['status'] ?? false, 'CommonMenuMigrator::execute(false) 应执行成功: ' . ($migExec['msg'] ?? ''));
+    assertMigratedSplitSame(
+        8,
+        Db::name('menu')->where('remark', SplitMigratedAdminWritePermissions::MIGRATION_REMARK_TAG)->count(),
+        '后续运行 CommonMenuMigrator 后，8 个独立写权限节点应保持完整且无重复'
+    );
+    assertMigratedSplitSame(
+        0,
+        Db::name('menu')->whereRaw("LOWER(app) = 'common'")->count(),
+        'CommonMenuMigrator 完成后历史 common 菜单应全部迁入 admin'
+    );
+    assertMigratedSplitSame($accessCountBefore, Db::name('access')->count(), '两种升级顺序均不得自动授权只读角色');
 } catch (\Throwable $e) {
     fwrite(STDERR, 'FAIL: ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
     $exitCode = 1;

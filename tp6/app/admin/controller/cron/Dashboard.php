@@ -192,36 +192,104 @@ class Dashboard extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
 
-        $cronId = $request->post('cron_id', '');
-        $loopType = $request->post('form.loop_type');
-        $loopData = $request->post('loop_data');
-        $cronFile = CronService::normalizeCronClass((string) $request->post('form.cron_file', ''));
+        $rawPost = $request->post();
+        if (!is_array($rawPost)) {
+            return json(self::createReturn(false, [], '参数异常'));
+        }
+
+        $rawCronId = $rawPost['cron_id'] ?? '';
+        $isNew = true;
+        $cronId = 0;
+        if ($rawCronId !== '' && $rawCronId !== null && $rawCronId !== 0 && $rawCronId !== '0') {
+            if (is_int($rawCronId) && $rawCronId > 0) {
+                $cronId = $rawCronId;
+                $isNew = false;
+            } elseif (is_string($rawCronId)) {
+                $trimmedId = trim($rawCronId);
+                if ($trimmedId !== '' && $trimmedId !== '0') {
+                    if (!ctype_digit($trimmedId) || (int) $trimmedId <= 0) {
+                        return json(self::createReturn(false, [], '计划任务 ID 非法'));
+                    }
+                    $cronId = (int) $trimmedId;
+                    $isNew = false;
+                }
+            } else {
+                return json(self::createReturn(false, [], '计划任务 ID 非法'));
+            }
+        }
+
+        $form = $rawPost['form'] ?? null;
+        if (!is_array($form)) {
+            return json(self::createReturn(false, [], '任务表单参数缺失'));
+        }
+
+        $rawSubject = $form['subject'] ?? null;
+        if (!is_string($rawSubject)) {
+            return json(self::createReturn(false, [], '任务标题格式非法'));
+        }
+        $subject = trim($rawSubject);
+        if ($subject === '' || mb_strlen($subject, 'UTF-8') > 100) {
+            return json(self::createReturn(false, [], '任务标题不能为空且长度不超过 100 字符'));
+        }
+
+        $rawType = $form['type'] ?? 0;
+        if (is_int($rawType) && $rawType >= 0) {
+            $type = $rawType;
+        } elseif (is_string($rawType) && ctype_digit(trim($rawType))) {
+            $type = (int) trim($rawType);
+        } else {
+            return json(self::createReturn(false, [], '任务类型参数非法'));
+        }
+
+        $rawIsOpen = $form['isopen'] ?? null;
+        if (is_int($rawIsOpen) && ($rawIsOpen === 0 || $rawIsOpen === 1)) {
+            $isOpen = $rawIsOpen;
+        } elseif (is_string($rawIsOpen) && in_array(trim($rawIsOpen), ['0', '1'], true)) {
+            $isOpen = (int) trim($rawIsOpen);
+        } else {
+            return json(self::createReturn(false, [], '开启状态参数非法'));
+        }
+
+        $rawCronFile = $form['cron_file'] ?? null;
+        if (!is_string($rawCronFile)) {
+            return json(self::createReturn(false, [], '非法的计划任务脚本类'));
+        }
+        $cronFile = CronService::normalizeCronClass($rawCronFile);
         if (!CronService::isValidCronClass($cronFile, true)) {
             return json(self::createReturn(false, [], '非法的计划任务脚本类'));
         }
+
+        $loopType = $form['loop_type'] ?? null;
+        if (!is_string($loopType)) {
+            return json(self::createReturn(false, [], '循环执行时间参数非法'));
+        }
+        $loopData = $rawPost['loop_data'] ?? null;
         //通过循环的类型和参数，获取下次执行时间和统一循环格式。
         $loopRes = CronModel::getLoopData($loopType, $loopData);
         if (!is_array($loopRes)) {
             return json(self::createReturn(false, [], '循环执行时间参数非法'));
         }
         list($nextTime, $loopDaytime) = $loopRes;
-        $cronModel = CronModel::where('cron_id', $cronId)->findOrEmpty();
-        $isNew = $cronModel->isEmpty();
-        $cronModel->type = $request->post('form.type');
-        $cronModel->subject = $request->post('form.subject');
-        $cronModel->loop_type = $request->post('form.loop_type');
-        $cronModel->cron_file = $cronFile;
-        $cronModel->isopen = $request->post('form.isopen');
-        $cronModel->loop_daytime = $loopDaytime;
-        $cronModel->next_time = $nextTime;
+
         if ($isNew) {
-            // 新增：设置创建时间
+            $cronModel = new CronModel();
             $cronModel->created_time = time();
             $cronModel->modified_time = 0;
         } else {
-            // 编辑：保留原创建时间，更新修改时间
+            $cronModel = CronModel::where('cron_id', $cronId)->findOrEmpty();
+            if ($cronModel->isEmpty()) {
+                return json(self::createReturn(false, [], '计划任务不存在'));
+            }
             $cronModel->modified_time = time();
         }
+        $cronModel->type = $type;
+        $cronModel->subject = $subject;
+        $cronModel->loop_type = $loopType;
+        $cronModel->cron_file = $cronFile;
+        $cronModel->isopen = $isOpen;
+        $cronModel->loop_daytime = $loopDaytime;
+        $cronModel->next_time = $nextTime;
+
         if ($cronModel->save()) {
             return json(self::createReturn(true, [], '操作成功'));
         }
@@ -310,7 +378,11 @@ class Dashboard extends AdminController
         if (!self::isStrictHttpMethod('POST', $request)) {
             return self::returnMethodNotAllowedJson('POST');
         }
-        $rawSecretKey = $request->post('secret_key', '');
+        $rawPost = $request->post();
+        if (!is_array($rawPost) || !array_key_exists('secret_key', $rawPost)) {
+            return json(self::createReturn(false, null, '缺少密钥参数'));
+        }
+        $rawSecretKey = $rawPost['secret_key'];
         if (!is_string($rawSecretKey)) {
             return json(self::createReturn(false, null, '密钥格式非法'));
         }

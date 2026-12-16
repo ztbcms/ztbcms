@@ -29,42 +29,46 @@ class EmailService extends BaseService
     static function send($email, $subject, $message)
     {
         $config = ConfigService::getInstance()->getConfigList();
-        $mail = new PHPMailer(true);
-        $mail->CharSet = 'UTF-8';
-        $mail->isSMTP(); // Set mailer to use SMTP
-        $mail->Host = $config['mail_server'];
-        $mail->SMTPAuth = $config['mail_auth'] == 1;
-        $mail->Username = $config['mail_user']; // SMTP username
-        $mail->Password = $config['mail_password'];
-        $mail->Port = $config['mail_port'];
-        $mail->setFrom($config['mail_from'], $config['mail_fname']);
-        $mail->addAddress($email);
-        $mail->isHTML(true);
-        $mail->Subject = $subject;
-        $mail->Body = $message;
+        $fromEmail = (string) ($config['mail_from'] ?? '');
+        $fromName = (string) ($config['mail_fname'] ?? '');
 
         $logModel = new EmailSendLogModel();
         $log = [
-            'to_email'   => $email,
-            'from_email' => $config['mail_from'],
-            'subject'    => $subject,
-            'content'    => $message,
+            'to_email'   => (string) $email,
+            'from_email' => $fromEmail,
+            'subject'    => (string) $subject,
+            'content'    => (string) $message,
             'status'     => 1,
             'error_msg'  => '',
             'send_time'  => time()
         ];
+
         try {
+            $mail = new PHPMailer(true);
+            $mail->CharSet = 'UTF-8';
+            $mail->isSMTP(); // Set mailer to use SMTP
+            $mail->Host = (string) ($config['mail_server'] ?? '');
+            $mail->SMTPAuth = ($config['mail_auth'] ?? 0) == 1;
+            $mail->Username = (string) ($config['mail_user'] ?? ''); // SMTP username
+            $mail->Password = (string) ($config['mail_password'] ?? '');
+            $mail->Port = (int) ($config['mail_port'] ?? 0);
+            $mail->setFrom($fromEmail, $fromName);
+            $mail->addAddress((string) $email);
+            $mail->isHTML(true);
+            $mail->Subject = (string) $subject;
+            $mail->Body = (string) $message;
+
             $result = $mail->send();
             if ($result) {
                 $logModel->insert($log);
                 return self::createReturn(true, null, '发送成功');
-            } else {
-                $log['status'] = 0;
-                $log['error_msg'] = $mail->ErrorInfo;
-                $logModel->insert($log);
-                return self::createReturn(false, null, '发送失败: '.$mail->ErrorInfo);
             }
-        } catch (\Exception $e) {
+
+            $log['status'] = 0;
+            $log['error_msg'] = $mail->ErrorInfo;
+            $logModel->insert($log);
+            return self::createReturn(false, null, '发送失败: '.$mail->ErrorInfo);
+        } catch (\Throwable $e) {
             $log['status'] = 0;
             $log['error_msg'] = $e->getMessage();
             $logModel->insert($log);

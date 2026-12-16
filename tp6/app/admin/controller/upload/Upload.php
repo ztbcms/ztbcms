@@ -149,14 +149,69 @@ class Upload extends AdminController
 
         $postData = [];
         foreach (self::SETTING_FIELDS as $field) {
-            if (array_key_exists($field, $rawPost)) {
-                $postData[$field] = $rawPost[$field];
+            if (!array_key_exists($field, $rawPost)) {
+                continue;
+            }
+            $value = $rawPost[$field];
+            if ($value === null || (!is_string($value) && !is_int($value) && !is_float($value))) {
+                return self::returnErrorJson('参数格式非法: ' . $field);
+            }
+            $postData[$field] = is_string($value) ? trim($value) : (string) $value;
+        }
+        if (empty($postData)) {
+            return self::returnErrorJson('请提供有效的上传配置参数');
+        }
+
+        if (isset($postData['attachment_driver']) && $postData['attachment_driver'] !== ''
+            && !in_array($postData['attachment_driver'], ['Local', 'Aliyun', 'Qiniu'], true)
+        ) {
+            return self::returnErrorJson('不支持的存储方式');
+        }
+        foreach (['attachment_aliyun_is_direct', 'watermarkenable'] as $switchField) {
+            if (isset($postData[$switchField]) && $postData[$switchField] !== ''
+                && !in_array($postData[$switchField], ['0', '1'], true)
+            ) {
+                return self::returnErrorJson('开关参数非法: ' . $switchField);
             }
         }
-        if (isset($postData['uploadallowext']) && is_string($postData['uploadallowext'])) {
+        foreach (['attachment_aliyun_privilege', 'attachment_qiniu_privilege'] as $privField) {
+            if (isset($postData[$privField]) && $postData[$privField] !== ''
+                && !in_array($postData[$privField], ['1', '2'], true)
+            ) {
+                return self::returnErrorJson('读写权限参数非法: ' . $privField);
+            }
+        }
+        if (isset($postData['watermarkpos']) && $postData['watermarkpos'] !== ''
+            && (!ctype_digit($postData['watermarkpos']) || (int) $postData['watermarkpos'] < 0 || (int) $postData['watermarkpos'] > 9)
+        ) {
+            return self::returnErrorJson('水印位置参数非法');
+        }
+        foreach (['watermarkpct', 'watermarkquality'] as $percentField) {
+            if (isset($postData[$percentField]) && $postData[$percentField] !== ''
+                && (!ctype_digit($postData[$percentField]) || (int) $postData[$percentField] < 0 || (int) $postData[$percentField] > 100)
+            ) {
+                return self::returnErrorJson('水印数值参数非法: ' . $percentField);
+            }
+        }
+        foreach ([
+            'uploadmaxsize',
+            'qtuploadmaxsize',
+            'attachment_aliyun_expire_time',
+            'attachment_qiniu_expire_time',
+            'watermarkminwidth',
+            'watermarkminheight',
+        ] as $nonNegField) {
+            if (isset($postData[$nonNegField]) && $postData[$nonNegField] !== ''
+                && !ctype_digit($postData[$nonNegField])
+            ) {
+                return self::returnErrorJson('数值参数非法: ' . $nonNegField);
+            }
+        }
+
+        if (isset($postData['uploadallowext'])) {
             $postData['uploadallowext'] = UploadService::sanitizeAllowExtString($postData['uploadallowext']);
         }
-        if (isset($postData['qtuploadallowext']) && is_string($postData['qtuploadallowext'])) {
+        if (isset($postData['qtuploadallowext'])) {
             $postData['qtuploadallowext'] = UploadService::sanitizeAllowExtString($postData['qtuploadallowext']);
         }
 
@@ -271,7 +326,8 @@ class Upload extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
 
-        $rawAids = $request->post('aids/a', []);
+        $rawPost = $request->post();
+        $rawAids = is_array($rawPost) ? ($rawPost['aids'] ?? null) : null;
         if (!is_array($rawAids) || empty($rawAids)) {
             return self::makeJsonReturn(false, null, '请选择附件');
         }
@@ -281,15 +337,15 @@ class Upload extends AdminController
                 $aidList[] = $item;
             } elseif (is_string($item)) {
                 $trimmed = trim($item);
-                if ($trimmed !== '' && ctype_digit($trimmed) && (int) $trimmed > 0) {
-                    $aidList[] = (int) $trimmed;
+                if ($trimmed === '' || !ctype_digit($trimmed) || (int) $trimmed <= 0) {
+                    return self::makeJsonReturn(false, null, '请选择有效附件');
                 }
+                $aidList[] = (int) $trimmed;
+            } else {
+                return self::makeJsonReturn(false, null, '请选择有效附件');
             }
         }
         $aidList = array_values(array_unique($aidList));
-        if (empty($aidList)) {
-            return self::makeJsonReturn(false, null, '请选择有效附件');
-        }
 
         $attachments = AttachmentModel::where('aid', 'in', $aidList)
             ->select();

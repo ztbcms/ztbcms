@@ -72,10 +72,38 @@ class Email extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
 
+        $rawPost = $request->post();
+        if (!is_array($rawPost)) {
+            return self::returnErrorJson('参数异常');
+        }
+
         $data = [];
         foreach (self::MAIL_CONFIG_FIELDS as $field) {
-            $data[$field] = $request->post($field);
+            if (!array_key_exists($field, $rawPost)) {
+                continue;
+            }
+            $value = $rawPost[$field];
+            if ($value === null || !is_scalar($value)) {
+                return self::returnErrorJson('参数格式非法');
+            }
+            $data[$field] = is_string($value) ? trim($value) : (string) $value;
         }
+        if (empty($data)) {
+            return self::returnErrorJson('请提供有效的邮件配置参数');
+        }
+
+        if (isset($data['mail_port']) && $data['mail_port'] !== '') {
+            if (!ctype_digit($data['mail_port']) || (int) $data['mail_port'] < 1 || (int) $data['mail_port'] > 65535) {
+                return self::returnErrorJson('邮件发送端口非法');
+            }
+        }
+        if (isset($data['mail_auth']) && $data['mail_auth'] !== '' && !in_array($data['mail_auth'], ['0', '1'], true)) {
+            return self::returnErrorJson('密码验证开关参数非法');
+        }
+        if (isset($data['mail_from']) && $data['mail_from'] !== '' && filter_var($data['mail_from'], FILTER_VALIDATE_EMAIL) === false) {
+            return self::returnErrorJson('发件人地址格式非法');
+        }
+
         $adminConfigService = new AdminConfigService();
         $res = $adminConfigService->updateConfig($data);
         return json($res);
@@ -186,15 +214,28 @@ class Email extends AdminController
         if (!self::isStrictHttpMethod('POST', $request)) {
             return self::returnMethodNotAllowedJson('POST');
         }
-        $rawTo = $request->post('to_email', '');
-        $rawSubject = $request->post('subject', '');
-        $rawContent = $request->post('content', '');
-        if (!is_scalar($rawTo) || !is_scalar($rawSubject) || !is_scalar($rawContent)) {
+        $rawPost = $request->post();
+        if (!is_array($rawPost)) {
             return self::returnErrorJson('参数异常');
         }
-        $to_email = trim((string) $rawTo);
-        $subject = trim((string) $rawSubject);
-        $content = trim((string) $rawContent);
+        $rawTo = $rawPost['to_email'] ?? null;
+        $rawSubject = $rawPost['subject'] ?? null;
+        $rawContent = $rawPost['content'] ?? null;
+        if (!is_string($rawTo) || !is_string($rawSubject) || !is_string($rawContent)) {
+            return self::returnErrorJson('参数异常');
+        }
+        $to_email = trim($rawTo);
+        $subject = trim($rawSubject);
+        $content = trim($rawContent);
+        if ($to_email === '' || filter_var($to_email, FILTER_VALIDATE_EMAIL) === false) {
+            return self::returnErrorJson('接收邮箱格式非法');
+        }
+        if ($subject === '') {
+            return self::returnErrorJson('邮件标题不能为空');
+        }
+        if ($content === '') {
+            return self::returnErrorJson('邮件内容不能为空');
+        }
         return json(EmailService::send($to_email, $subject, $content));
     }
 
