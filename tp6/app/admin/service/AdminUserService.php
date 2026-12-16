@@ -6,7 +6,9 @@
 
 namespace app\admin\service;
 
+use think\facade\App;
 use think\facade\Session;
+use think\Request;
 
 use app\admin\model\AdminUserModel;
 use app\admin\model\LoginlogModel;
@@ -62,9 +64,9 @@ class AdminUserService extends BaseService
 
         if (!empty($sessionUserInfo['id'])) {
             try {
-                $freshUser = (new AdminUserModel())->where('id', (int) $sessionUserInfo['id'])->findOrEmpty();
-                if (!$freshUser->isEmpty()) {
-                    $sessionUserInfo = $this->syncSessionUserInfo($sessionUserInfo, $freshUser->toArray());
+                $freshData = $this->fetchUserRecordById((int) $sessionUserInfo['id']);
+                if ($freshData !== null) {
+                    $sessionUserInfo = $this->syncSessionUserInfo($sessionUserInfo, $freshData);
                 } else {
                     $sessionUserInfo['role_id'] = 0;
                     $sessionUserInfo['status'] = AdminUserModel::STATUS_DISABLE;
@@ -80,6 +82,86 @@ class AdminUserService extends BaseService
     }
 
     /**
+     * 清理当前 HTTP 请求内的管理员资料快照缓存
+     *
+     * @param int|null $userId 指定管理员 ID；为 null 时清空当前请求全部管理员快照
+     * @return void
+     */
+    public function clearRuntimeUserCache(?int $userId = null): void
+    {
+        $request = $this->getRuntimeCacheRequest();
+        if ($request === null) {
+            return;
+        }
+        $cache = $request->adminUserRuntimeCache ?? null;
+        if (!is_array($cache)) {
+            return;
+        }
+        if ($userId === null) {
+            $request->adminUserRuntimeCache = [];
+            return;
+        }
+        unset($cache[$userId]);
+        $request->adminUserRuntimeCache = $cache;
+    }
+
+    /**
+     * 获取当前请求级缓存宿主（仅 HTTP 请求启用，CLI 任务始终直查数据库）
+     *
+     * @return Request|null
+     */
+    private function getRuntimeCacheRequest(): ?Request
+    {
+        if (App::runningInConsole() || !App::has('request')) {
+            return null;
+        }
+        $request = App::get('request');
+        return $request instanceof Request ? $request : null;
+    }
+
+    /**
+     * 按管理员 ID 读取数据库记录，并在同一 HTTP 请求生命周期内复用快照（不缓存异常，保持 fail-closed）
+     *
+     * @param int $userId 管理员 ID
+     * @return array|null
+     */
+    private function fetchUserRecordById(int $userId): ?array
+    {
+        if ($userId <= 0) {
+            return null;
+        }
+
+        $request = $this->getRuntimeCacheRequest();
+        if ($request !== null) {
+            $cache = $request->adminUserRuntimeCache ?? null;
+            if (is_array($cache) && array_key_exists($userId, $cache)) {
+                return $cache[$userId];
+            }
+        }
+
+        $freshUser = (new AdminUserModel())
+            ->where('id', $userId)
+            ->withoutField('password,verify')
+            ->findOrEmpty();
+        if ($freshUser->isEmpty()) {
+            $freshData = null;
+        } else {
+            // 保持与数据库原始字段一致，避免 auto_timestamp 将 create_time/update_time 转为日期字符串
+            $freshUser->setDateFormat(false);
+            $freshData = $freshUser->toArray();
+        }
+
+        if ($request !== null) {
+            $cache = $request->adminUserRuntimeCache ?? null;
+            $cache = is_array($cache) ? $cache : [];
+            $cache[$userId] = $freshData;
+            $request->adminUserRuntimeCache = $cache;
+        }
+
+        return $freshData;
+    }
+
+    /**
      * 按管理员 ID 从数据库实时获取最新资料（不捕获数据库异常，确保 fail-closed）
      *
      * @param int $userId 管理员 ID
@@ -92,15 +174,11 @@ class AdminUserService extends BaseService
             return null;
         }
 
-        $freshUser = (new AdminUserModel())
-            ->where('id', $userId)
-            ->withoutField('password,verify')
-            ->findOrEmpty();
-        if ($freshUser->isEmpty()) {
+        $freshData = $this->fetchUserRecordById($userId);
+        if ($freshData === null) {
             return null;
         }
 
-        $freshData = $freshUser->toArray();
         $sessionUserInfo = session(self::KEY_USER_INFO);
         if (!is_array($sessionUserInfo) || (int) ($sessionUserInfo['id'] ?? 0) !== $userId) {
             $sessionUserInfo = [];
@@ -128,13 +206,11 @@ class AdminUserService extends BaseService
             return null;
         }
 
-        $adminUserModel = new AdminUserModel();
-        $freshUser = $adminUserModel->where('id', $userId)->findOrEmpty();
-        if ($freshUser->isEmpty()) {
+        $freshData = $this->fetchUserRecordById($userId);
+        if ($freshData === null) {
             return null;
         }
 
-        $freshData = $freshUser->toArray();
         if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
             return null;
         }
@@ -267,7 +343,11 @@ class AdminUserService extends BaseService
      */
     public function isAdministrator()
     {
-        $userInfo = $this->getInfo();
+        try {
+            $userInfo = $this->getRealtimeOperatorInfo();
+        } catch (\Throwable $e) {
+            return false;
+        }
         if (!empty($userInfo)
             && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE
             && (int) $userInfo['role_id'] === RoleModel::SUPER_ADMIN_ROLE_ID
@@ -285,6 +365,7 @@ class AdminUserService extends BaseService
     public function logout()
     {
         self::$userInfo = [];
+        $this->clearRuntimeUserCache();
         Session::destroy();
         return true;
     }
@@ -334,6 +415,7 @@ class AdminUserService extends BaseService
             'last_login_time' => time(),
             'last_login_ip'   => ClientIpHelper::getClientIp(),
         ]);
+        $this->clearRuntimeUserCache((int) $userInfo['id']);
     }
 
     /**
@@ -347,8 +429,25 @@ class AdminUserService extends BaseService
         if (empty($user_id)) {
             return null;
         }
+        $normalizedId = null;
+        if (is_int($user_id) && $user_id > 0) {
+            $normalizedId = $user_id;
+        } elseif (is_string($user_id)) {
+            $trimmed = trim($user_id);
+            if ($trimmed !== '' && ctype_digit($trimmed) && (int) $trimmed > 0) {
+                $normalizedId = (int) $trimmed;
+            }
+        }
+        if ($normalizedId !== null) {
+            $userData = $this->fetchUserRecordById($normalizedId);
+            if ($userData !== null) {
+                return self::createReturn(true, $userData);
+            }
+            return self::createReturn(false, null, '找不到信息');
+        }
+
         $adminUserModel = new AdminUserModel();
-        $res = $adminUserModel->where('id', $user_id)->findOrEmpty();
+        $res = $adminUserModel->where('id', $user_id)->withoutField('password,verify')->findOrEmpty();
         if (!$res->isEmpty()) {
             return self::createReturn(true, $res->toArray());
         }
@@ -364,13 +463,25 @@ class AdminUserService extends BaseService
      *
      * @return mixed
      */
-    function hasPermission($app, $controller, $action){
-        $userInfo = $this->getInfo();
-        if (empty($userInfo) || empty($userInfo['id'])) {
+    function hasPermission($app, $controller, $action)
+    {
+        $sessionUserInfo = session(self::KEY_USER_INFO);
+        if (empty($sessionUserInfo) || !is_array($sessionUserInfo) || empty($sessionUserInfo['id'])) {
+            return false;
+        }
+        $userId = (int) $sessionUserInfo['id'];
+        if ($userId <= 0) {
+            return false;
+        }
+        $userInfo = $this->getRealtimeUserInfoById($userId);
+        if (empty($userInfo)
+            || (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
+            || empty($userInfo['role_id'])
+        ) {
             return false;
         }
         $rbacService = new RbacService();
-        return $rbacService->enableUserAccess($userInfo['id'], $app, $controller, $action)['status'];
+        return $rbacService->enableRoleAccess($userInfo['role_id'], $app, $controller, $action)['status'];
     }
 
     /**
@@ -402,7 +513,8 @@ class AdminUserService extends BaseService
             'password' => PasswordHelper::hashPassword($newPassword, $verify),
             'verify' => $verify
         ]);
-        if($res){
+        if ($res) {
+            $this->clearRuntimeUserCache((int) $userInfo['id']);
             return self::createReturn(true, null, '密码修改成功');
         }
         return self::createReturn(false, null, '更新密码异常');
