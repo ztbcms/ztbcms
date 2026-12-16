@@ -41,25 +41,16 @@ if (!function_exists('createReturn')) {
     /**
      * 统一返回的格式
      *
-     * @param $status
-     * @param  array|null  $data  返回的内容
-     * @param  string  $msg  提示的文案
+     * @param  bool             $status
+     * @param  mixed            $data  返回的内容
+     * @param  string           $msg   提示的文案
      * @param  string|int|null  $code  状态值
      *
      * @return array
      */
     function createReturn($status, $data = [], $msg = '', $code = null)
     {
-        //默认成功则为200 错误则为400
-        if (empty($code)) {
-            $code = $status ? 200 : 400;
-        }
-        return [
-            'status' => $status,
-            'code'   => $code,
-            'data'   => $data,
-            'msg'    => $msg,
-        ];
+        return \app\common\service\BaseService::createReturn($status, $data, $msg, $code);
     }
 }
 
@@ -113,6 +104,9 @@ if (!function_exists('generateUniqueId')) {
 if (!function_exists('now_ms')) {
     /**
      * 获取当前毫秒时间（Millisecond） 1s=1000ms
+     *
+     * @deprecated 计划于 v5.0 移除，请直接使用 (int) floor(microtime(true) * 1000) 或 hrtime(true)
+     *
      * @return int
      */
     function now_ms()
@@ -124,7 +118,10 @@ if (!function_exists('now_ms')) {
 
 if (!function_exists('now_us')) {
     /**
-     * 获取当前微妙(Microsecond) 1s=1000000us
+     * 获取当前微秒时间（Microsecond） 1s=1000000us
+     *
+     * @deprecated 计划于 v5.0 移除，请直接使用 (int) floor(microtime(true) * 1000000) 或 hrtime(true)
+     *
      * @return int
      */
     function now_us()

@@ -54,14 +54,9 @@ class ExceptionHandle extends Handle
      */
     public function render($request, Throwable $e): Response
     {
-        // 添加自定义异常处理机制
-        if ($e instanceof BaseApiException) {
-            //基础api异常处理
-            return json(['status' => false, 'msg' => $e->getMessage(), 'code' => $e->getCode(), 'data' => $e->getData()]);
-        }
-
-        if ($e instanceof AdminApiException) {
-            //基础api异常处理
+        // 添加自定义异常处理机制（AdminApiException 已弃用，计划于 v5.0 随该兼容分支一并移除）
+        if ($e instanceof BaseApiException || $e instanceof AdminApiException) {
+            // 基础api异常处理
             return json(['status' => false, 'msg' => $e->getMessage(), 'code' => $e->getCode(), 'data' => $e->getData()]);
         }
         // 其他错误交给系统处理

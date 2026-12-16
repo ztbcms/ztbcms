@@ -2,6 +2,8 @@
 
 namespace app\common\cronscript;
 
+use app\common\service\BaseService;
+
 /**
  * 计划任务基类
  *
@@ -17,23 +19,22 @@ abstract class CronScript
      *
      * @param  string  $cronId
      *
-     * @return array 返回格式请参考 slef::createReturn
+     * @return array 返回格式请参考 self::createReturn
      */
     abstract public function run($cronId);
 
     /**
      * 统一返回的结构
      *
-     * @param $status
-     * @param  array  $data
-     * @param  string  $msg
-     * @param  null  $code
-     * @param  string  $url
+     * @param  bool             $status
+     * @param  mixed            $data
+     * @param  string           $msg
+     * @param  string|int|null  $code
      *
      * @return array
      */
-    static function createReturn($status, $data = [], $msg = '', $code = null)
+    public static function createReturn($status, $data = [], $msg = '', $code = null)
     {
-        return createReturn($status, $data, $msg, $code);
+        return BaseService::createReturn($status, $data, $msg, $code);
     }
 }
