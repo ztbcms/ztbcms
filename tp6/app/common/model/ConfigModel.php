@@ -3,7 +3,7 @@ namespace app\common\model;
 
 
 use think\Model;
-use app\admin\service\AdminConfigService;
+use app\common\service\ConfigService;
 
 /**
  *  网站配置
@@ -22,7 +22,7 @@ class ConfigModel extends Model
     /**
      * 保存旧接口传入的配置，并使全量快照失效。
      *
-     * @deprecated 请使用AdminConfigService
+     * @deprecated 请使用 ConfigService
      * @param $configs
      *
      * @return array|mixed
@@ -38,7 +38,7 @@ class ConfigModel extends Model
         }
         $configModel = new self();
         $configModel->saveAll($updataData);
-        AdminConfigService::getInstance()->clearConfigCache();
+        ConfigService::getInstance()->clearConfigCache();
         return self::getConfigs(true);
     }
 
@@ -54,6 +54,6 @@ class ConfigModel extends Model
      */
     static function getConfigs($force = false)
     {
-        return AdminConfigService::getInstance()->getConfig(null, !$force)['data'];
+        return ConfigService::getInstance()->getConfigList(!$force);
     }
 }

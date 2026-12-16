@@ -190,7 +190,7 @@
                 getUploadToken() {
                     return new Promise(function (resolve, reject) {
                         $.ajax({
-                            url: "{:api_url('common/upload.upload/getUploadToken')}",
+                            url: "{:api_url('admin/upload.upload/getUploadToken')}",
                             type: 'GET',
                             dataType: 'json',
                             success: function (res) {
@@ -252,7 +252,7 @@
                         type: 2,
                         title: '',
                         closeBtn: false,
-                        content: "{:api_url('common/upload.panel/index')}?module=image",
+                        content: "{:api_url('admin/upload.panel/index')}?module=image",
                         area: ['670px', '550px'],
                     })
                 },

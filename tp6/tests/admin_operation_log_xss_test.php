@@ -37,7 +37,7 @@ assertOpLogXss(
     'loginLogList.php 应使用安全文本插值渲染 info'
 );
 
-$cronLogView = file_get_contents(dirname(__DIR__) . '/app/common/view/cron/dashboard/cronLog.php');
+$cronLogView = file_get_contents(dirname(__DIR__) . '/app/admin/view/cron/dashboard/cronLog.php');
 assertOpLogXss(is_string($cronLogView), '读取 cronLog.php 失败');
 assertOpLogXss(
     strpos($cronLogView, "var escapedDetail = \$('<div>').text(detail).html();") !== false,

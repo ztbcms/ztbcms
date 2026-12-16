@@ -1,7 +1,7 @@
 <?php
 
 use app\common\command\cron\Exec;
-use app\common\controller\cron\Dashboard;
+use app\admin\controller\cron\Dashboard;
 use app\common\cronscript\CronScript;
 use app\common\cronscript\DeleteCronLogScript;
 use app\common\model\cron\CronModel;
@@ -110,7 +110,7 @@ try {
         '白名单不应包含抽象基类 CronScript'
     );
 
-    // 2. Dashboard::addOrEditCron 拒绝任意非白名单类名
+    // 2. Dashboard::submitCron 拒绝任意非白名单类名
     $dashboardRef = new ReflectionClass(Dashboard::class);
     /** @var Dashboard $dashboard */
     $dashboard = $dashboardRef->newInstanceWithoutConstructor();
@@ -119,7 +119,6 @@ try {
     $badReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $badReq->setMethod('POST');
     $badReq->withPost([
-        '_action' => 'submitCron',
         'cron_id' => '',
         'form' => [
             'type' => 0,
@@ -132,8 +131,8 @@ try {
     ]);
     $app->instance('request', $badReq);
 
-    $badSaveRes = $dashboard->addOrEditCron($badReq);
-    assertCronWhitelist(($badSaveRes['status'] ?? true) === false, 'addOrEditCron 必须拒绝非白名单类');
+    $badSaveRes = $dashboard->submitCron($badReq)->getData();
+    assertCronWhitelist(($badSaveRes['status'] ?? true) === false, 'submitCron 必须拒绝非白名单类');
     assertCronWhitelist(Db::name('cron')->count() === 0, '非法 cron_file 不得写入数据库');
 
     // 即使传入抽象基类或任意 stdClass 也应拒绝
@@ -141,7 +140,6 @@ try {
     $stdReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $stdReq->setMethod('POST');
     $stdReq->withPost([
-        '_action' => 'submitCron',
         'cron_id' => '',
         'form' => [
             'type' => 0,
@@ -153,15 +151,14 @@ try {
         'loop_data' => ['hour_minute' => 10],
     ]);
     $app->instance('request', $stdReq);
-    $stdSaveRes = $dashboard->addOrEditCron($stdReq);
-    assertCronWhitelist(($stdSaveRes['status'] ?? true) === false, 'addOrEditCron 必须拒绝 stdClass');
+    $stdSaveRes = $dashboard->submitCron($stdReq)->getData();
+    assertCronWhitelist(($stdSaveRes['status'] ?? true) === false, 'submitCron 必须拒绝 stdClass');
 
-    // 3. Dashboard::addOrEditCron 允许合法白名单类（含前导反斜杠规范化）
+    // 3. Dashboard::submitCron 允许合法白名单类（含前导反斜杠规范化）
     $goodReq = new Request();
     $goodReq->withServer(['REQUEST_METHOD' => 'POST', 'REMOTE_ADDR' => '127.0.0.1']);
     $goodReq->setMethod('POST');
     $goodReq->withPost([
-        '_action' => 'submitCron',
         'cron_id' => '',
         'form' => [
             'type' => 0,
@@ -173,7 +170,7 @@ try {
         'loop_data' => ['hour_minute' => 10],
     ]);
     $app->instance('request', $goodReq);
-    $goodSaveRes = $dashboard->addOrEditCron($goodReq);
+    $goodSaveRes = $dashboard->submitCron($goodReq)->getData();
     assertCronWhitelist(($goodSaveRes['status'] ?? false) === true, '合法白名单类应允许保存');
     assertCronWhitelist(
         Db::name('cron')->where('subject', '清理计划任务日志')->value('cron_file') === DeleteCronLogScript::class,

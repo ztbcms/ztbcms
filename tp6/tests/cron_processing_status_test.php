@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\cron\Dashboard;
+use app\admin\controller\cron\Dashboard;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronLogModel;
 use app\common\model\cron\CronModel;
@@ -990,7 +990,7 @@ PHP,
     );
 
     // 9. 场景九：后台视图模板核查
-    $cronLogView = (string) file_get_contents($tp6Root . '/app/common/view/cron/dashboard/cronLog.php');
+    $cronLogView = (string) file_get_contents($tp6Root . '/app/admin/view/cron/dashboard/cronLog.php');
     assertCronProcessing(
         strpos($cronLogView, 'prop="end_time"') !== false
         && strpos($cronLogView, 'props.row.end_time ? props.row.end_time') !== false
@@ -1001,7 +1001,7 @@ PHP,
         'cronLog.php 必须正确绑定 end_time 并区分执行中/待执行标签'
     );
 
-    $indexView = (string) file_get_contents($tp6Root . '/app/common/view/cron/dashboard/index.php');
+    $indexView = (string) file_get_contents($tp6Root . '/app/admin/view/cron/dashboard/index.php');
     assertCronProcessing(
         strpos($indexView, 'current_exec_amount') !== false
         && strpos($indexView, 'current_exec_cron') !== false

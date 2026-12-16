@@ -302,7 +302,7 @@ file=<二进制文件>
 
 ### 后台控制器接入
 
-- 后台页面需调用公共上传接口时，通过 `GET /common/upload.upload/getUploadToken` 获取绑定当前管理员身份的临时上传 JWT，无需业务控制器重复签发。
+- 后台页面需调用公共上传接口时，通过 `GET /admin/upload.upload/getUploadToken` 获取绑定当前管理员身份的临时上传 JWT，无需业务控制器重复签发。
 - 若业务需要自建同源后台上传接口，控制器继承 `AdminController` 并复用 `app\common\service\upload\UploadService`，注意限制文件类型、大小与私有读权限，并在删除附件时同步清理数据库记录与物理文件。
 
 > 完整接口协议、返回字段、JWT 签发与鉴权、直传流程、存储驱动配置以及旧地址（`/common/upload.api/*`）迁移映射，请统一查阅 [上传组件使用教程](../components/UPLOAD_GUIDE.md)。

@@ -1,6 +1,6 @@
 <?php
 
-use app\common\controller\upload\Panel;
+use app\admin\controller\upload\Panel;
 use app\downloader\job\ImplementDownloaderTaskJob;
 use app\common\libs\queue\BaseQueueJob;
 use app\common\model\upload\AttachmentModel;
@@ -72,13 +72,13 @@ try {
     assertRenameTypoIdentifiers(!$panelRef->hasMethod('moveGralleryGroup'), 'Panel::moveGralleryGroup 旧方法应已移除');
     assertRenameTypoIdentifiers($panelRef->hasMethod('moveGalleryGroup'), 'Panel::moveGalleryGroup 方法应存在');
 
-    $panelViewPath = dirname(__DIR__) . '/app/common/view/upload/panel/index.php';
+    $panelViewPath = dirname(__DIR__) . '/app/admin/view/upload/panel/index.php';
     $panelViewSource = file_get_contents($panelViewPath);
     assertRenameTypoIdentifiers(
         is_string($panelViewSource)
-        && strpos($panelViewSource, "common/upload.panel/moveGalleryGroup") !== false
+        && strpos($panelViewSource, "admin/upload.panel/moveGalleryGroup") !== false
         && stripos($panelViewSource, 'moveGralleryGroup') === false,
-        'upload/panel/index.php 应同步改为调用 common/upload.panel/moveGalleryGroup'
+        'upload/panel/index.php 应同步改为调用 admin/upload.panel/moveGalleryGroup'
     );
 
     // 3. 在内存 SQLite 下验证 Panel::moveGalleryGroup 可正确更新附件分组

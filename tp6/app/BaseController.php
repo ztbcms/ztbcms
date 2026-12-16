@@ -6,6 +6,7 @@ use think\App;
 use think\exception\ValidateException;
 use think\response\Json;
 use think\Validate;
+use app\common\service\BaseService;
 
 /**
  * 控制器基础类
@@ -95,25 +96,16 @@ abstract class BaseController
     /**
      * 创建统一的返回结果
      *
-     * @param  boolean  $status  返回状态
-     * @param  array  $data  返回数据
-     * @param  string  $msg  返回提示
-     * @param  string  $code  错误码
+     * @param  bool             $status  返回状态
+     * @param  mixed            $data    返回数据
+     * @param  string           $msg     返回提示
+     * @param  string|int|null  $code    错误码
      *
      * @return array
      */
-    static function createReturn($status, $data = [], $msg = '', $code = null)
+    public static function createReturn($status, $data = [], $msg = '', $code = null)
     {
-        //默认成功则为200 错误则为400
-        if (empty($code)) {
-            $code = $status ? 200 : 400;
-        }
-        return [
-            'status' => $status,
-            'code'   => $code,
-            'data'   => $data,
-            'msg'    => $msg,
-        ];
+        return BaseService::createReturn($status, $data, $msg, $code);
     }
 
     /**

@@ -10,7 +10,7 @@ namespace app\common\libs\helper;
  * 字符串助手类
  * Class StringHelper
  *
- * @package app\admin\libs\helper
+ * @package app\common\libs\helper
  */
 class StringHelper
 {

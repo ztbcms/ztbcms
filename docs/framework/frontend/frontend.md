@@ -166,7 +166,7 @@ methods: {
         layer.open({
             type: 2,
             title: '选择图片',
-            content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+            content: "{:api_url('admin/upload.panel/index')}?module=image&max_select=1",
             area: ['720px', '550px']
         });
     }
@@ -189,7 +189,7 @@ methods: {
 现有页面常见写法：
 
 ```php
-<?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('common', 'cron.dashboard', 'addOrEditCron')){ ?>
+<?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'cron.dashboard', 'addOrEditCron')){ ?>
     <el-button @click="createCron" type="primary" size="mini">新增任务</el-button>
 <?php } ?>
 ```
@@ -210,7 +210,7 @@ methods: {
 
 ```js
 openTaskLog: function () {
-    Ztbcms.openNewIframeByUrl('任务日志', "{:api_url('/common/cron.dashboard/cronLog')}");
+    Ztbcms.openNewIframeByUrl('任务日志', "{:api_url('/admin/cron.dashboard/cronLog')}");
 }
 ```
 

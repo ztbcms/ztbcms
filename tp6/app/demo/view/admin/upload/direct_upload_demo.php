@@ -462,7 +462,7 @@ uploader.upload(file, (percent) => {
                         var that = this;
                         return new Promise(function(resolve, reject) {
                             $.ajax({
-                                url: "{:api_url('common/upload.upload/getUploadToken')}",
+                                url: "{:api_url('admin/upload.upload/getUploadToken')}",
                                 type: 'GET',
                                 success: function(res) {
                                     if (res.status && res.data.token) {

@@ -67,8 +67,20 @@ function resolveCommonMenuTarget(string $route): array
 }
 
 try {
-    $menuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
-    assertCommonMenuConsistency(is_array($menuTree) && !empty($menuTree), 'common/install/Menu.php 必须返回非空数组');
+    $commonMenuTree = require dirname(__DIR__) . '/app/common/install/Menu.php';
+    assertCommonMenuConsistency(
+        is_array($commonMenuTree) && $commonMenuTree === [],
+        'common/install/Menu.php 应已清空为空数组，系统管理菜单已整体迁入 admin/install/Menu.php'
+    );
+
+    $adminMenuTree = require dirname(__DIR__) . '/app/admin/install/Menu.php';
+    assertCommonMenuConsistency(is_array($adminMenuTree) && !empty($adminMenuTree), 'admin/install/Menu.php 必须返回非空数组');
+
+    $systemMenus = array_values(array_filter($adminMenuTree, function ($item) {
+        return ($item['name'] ?? '') === '系统管理' && intval($item['parentid'] ?? -1) === 0;
+    }));
+    assertCommonMenuConsistency(count($systemMenus) === 1, 'admin/install/Menu.php 应包含唯一的顶层“系统管理”菜单');
+    $menuTree = $systemMenus;
 
     $allRoutes = [];
     $validateTree = function (array $items, string $parentScope) use (&$validateTree, &$allRoutes): void {
@@ -126,17 +138,22 @@ try {
         );
     }
 
-    // 2. 必须登记的权限路由
+    // 2. 必须登记的权限路由（均已迁入 admin）
     foreach ([
-        'common/cron.dashboard/addOrEditCron',
-        'common/cron.dashboard/runAction',
-        'common/cron.dashboard/deleteCron',
-        'common/upload.upload/getUploadToken',
-        'common/email.Email/config',
+        'admin/cron.dashboard/index',
+        'admin/cron.dashboard/addOrEditCron',
+        'admin/cron.dashboard/runAction',
+        'admin/cron.dashboard/deleteCron',
+        'admin/queue.dashboard/index',
+        'admin/queue.dashboard/retryFailedJob',
+        'admin/queue.dashboard/deleteFailedJob',
+        'admin/upload.upload/getUploadToken',
+        'admin/email.Email/config',
+        'admin/redis.Admin/dashboard',
     ] as $requiredRoute) {
         assertCommonMenuConsistency(
             in_array($requiredRoute, $allRoutes, true),
-            'common/install/Menu.php 必须包含路由: ' . $requiredRoute
+            'admin/install/Menu.php 系统管理子树必须包含路由: ' . $requiredRoute
         );
     }
 
@@ -215,19 +232,24 @@ try {
     )');
 
     $menuModel = new MenuModel();
-    $installRes = $menuModel->installModuleMenu($menuTree, ['module' => 'common']);
+    $installRes = $menuModel->installModuleMenu($menuTree, ['module' => 'admin']);
     assertCommonMenuConsistency(($installRes['status'] ?? false) === true, 'installModuleMenu 导入应成功');
+    $countBeforeMigration = Db::name('menu')->count();
 
-    // 验证新菜单下 InsertQueueMonitorMenu 可正确找到“系统管理”根菜单
+    // 验证新版 admin 系统管理菜单下 InsertQueueMonitorMenu 幂等跳过且不报错、不新增旧 common 节点
     /** @var InsertQueueMonitorMenu $migration */
     $migration = (new ReflectionClass(InsertQueueMonitorMenu::class))->newInstanceWithoutConstructor();
     $migration->up();
+    assertCommonMenuConsistency(
+        Db::name('menu')->count() === $countBeforeMigration,
+        '新版 admin 菜单下 InsertQueueMonitorMenu::up() 应幂等跳过，不得新增菜单'
+    );
     $rootId = Db::name('menu')
         ->where('parentid', 0)
-        ->where('app', 'common')
+        ->where('app', 'admin')
         ->where('name', '系统管理')
         ->value('id');
-    assertCommonMenuConsistency(intval($rootId) > 0, '新菜单下应能定位系统管理根菜单');
+    assertCommonMenuConsistency(intval($rootId) > 0, '新菜单下应能定位 admin 系统管理根菜单');
 
     // 验证旧菜单结构（common/index/index）下 InsertQueueMonitorMenu 仍保持兼容
     Db::name('menu')->delete(true);

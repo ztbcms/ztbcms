@@ -180,7 +180,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=image&max_select=1",
+                            content: "{:api_url('admin/upload.panel/index')}?module=image&max_select=1",
                             area: ['80%', '90%'],
                         })
                     },
@@ -190,7 +190,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=image&max_select=5",
+                            content: "{:api_url('admin/upload.panel/index')}?module=image&max_select=5",
                             area: ['80%', '90%'],
                         })
                     },
@@ -211,7 +211,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=video&max_select=1",
+                            content: "{:api_url('admin/upload.panel/index')}?module=video&max_select=1",
                             area: ['80%', '90%'],
                         })
                     },
@@ -221,7 +221,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=video&max_select=5",
+                            content: "{:api_url('admin/upload.panel/index')}?module=video&max_select=5",
                             area: ['80%', '90%'],
                         })
                     },
@@ -242,7 +242,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=file&max_select=1",
+                            content: "{:api_url('admin/upload.panel/index')}?module=file&max_select=1",
                             area: ['80%', '90%'],
                         })
                     },
@@ -252,7 +252,7 @@
                             type: 2,
                             title: '',
                             closeBtn: false,
-                            content: "{:api_url('common/upload.panel/index')}?module=file&max_select=5",
+                            content: "{:api_url('admin/upload.panel/index')}?module=file&max_select=5",
                             area: ['80%', '90%'],
                         })
                     },

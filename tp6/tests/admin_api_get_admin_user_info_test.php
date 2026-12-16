@@ -74,15 +74,15 @@ function setTestAdminApiUserInfo(array $userInfo): void
 $cacheDir = sys_get_temp_dir() . '/ztbcms_admin_api_userinfo_cache_' . getmypid() . '_' . uniqid('', true) . '/';
 
 try {
-    // 1. 验证 AdminApi.php 源码已迁移至 Model，不再直接调用 Db::name
+    // 1. 验证 AdminApi.php 源码不再直接调用 Db::name，并复用 AdminUserService 与 RoleModel
     $source = file_get_contents(dirname(__DIR__) . '/app/admin/controller/AdminApi.php');
     assertAdminApiUserInfo(
         $source !== false
         && strpos($source, 'Db::name(') === false
         && strpos($source, 'use think\facade\Db;') === false
-        && strpos($source, 'AdminUserModel::') !== false
+        && strpos($source, 'AdminUserService::') !== false
         && strpos($source, 'RoleModel::') !== false,
-        'AdminApi.php 应改用 AdminUserModel 与 RoleModel，并移除 Db::name( 与 think\facade\Db 导入'
+        'AdminApi.php 应复用 AdminUserService 与 RoleModel，并移除 Db::name( 与 think\facade\Db 导入'
     );
 
     // 2. 初始化临时缓存与 SQLite 内存数据库

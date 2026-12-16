@@ -12,7 +12,7 @@ ZTBCMS 采用 ThinkPHP 6 多应用结构，本仓库已跟踪的应用位于 `tp
   - `'with_route' => true`：开启路由
   - `'auto_multi_app' => true`：自动按 URL 首段匹配 `tp6/app/{应用名}/`
   - `'app_express' => true`：URL 首段未命中有效应用目录时，自动回退到 `default_app`（`'home'`）
-  - `'deny_app_list' => demo_enabled() ? [] : ['demo']`：禁止 Web 直接访问的应用列表（默认关闭 `demo`）
+  - `'deny_app_list' => demo_enabled() ? ['common'] : ['demo', 'common']`：禁止 Web 直接访问的应用列表（永久禁止 `common` Web 入口，默认同时关闭 `demo`）
 - [tp6/config/route.php](../../../tp6/config/route.php)：`'url_route_must' => false`，未命中自定义路由时允许继续按默认控制器规则 `/应用/控制器/操作` 解析
 - `tp6/app/{应用名}/route/*.php`：**应用级自定义路由目录**（主要编写位置，按平级 `*.php` 加载，不递归子目录）
 - `tp6/route/*.php`：根目录全局路由目录（仓库已移除 ThinkPHP 示例路由，多应用请求进入具体应用后会切换加载该应用自己的 `route/` 目录）
@@ -27,6 +27,7 @@ ZTBCMS 采用 ThinkPHP 6 多应用结构，本仓库已跟踪的应用位于 `tp
 | `GET /admin/login/index` | `admin` | `tp6/app/admin/route/*.php`（若存在） | 首段 `admin` 对应 `tp6/app/admin/`，无显式路由时按默认路由解析到 `app\admin\controller\Login::index()` |
 | `GET /hello` | `home`（回退） | `tp6/app/home/route/*.php` | `tp6/app/hello/` 不存在且 `app_express = true`，自动回退至默认应用 `home` |
 | `GET /demo/...` | 被拦截（404） | 不加载 | 仅在 `APP_DEBUG=true` 且 `DEMO_ENABLED=true` 时允许访问，其他情况下 `demo` 位于 `deny_app_list` 中 |
+| `GET /common/...` | 被拦截（404） | 不加载 | `common` 仅承载公共代码、CLI 命令与共享模板，永久位于 `deny_app_list` 中并配合应用级中间件兜底拦截 |
 
 ### 默认应用回退实例（`/hello`）
 
@@ -93,7 +94,7 @@ Route::get('health', function () {
 
 ### 路由分工与命名约定
 
-- **后台管理页 / 内部模块页**：默认路由 `/应用/控制器/操作` 即可（子目录控制器用 `.` 分隔，如 `/common/cron.dashboard/index`）。
+- **后台管理页 / 内部模块页**：默认路由 `/应用/控制器/操作` 即可（子目录控制器用 `.` 分隔，如 `/admin/cron.dashboard/index`）。
 - **对外 API 与固定前台 URL**：在对应应用的 `tp6/app/{应用名}/route/*.php` 显式声明，必要时搭配 `->completeMatch()` 与兜底规则阻止未预期回退。
 - **URL 命名**：全小写、中划线分隔（如 `/api/upload/local-direct`），禁止大写与空格。
 

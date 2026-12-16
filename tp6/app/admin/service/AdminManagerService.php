@@ -58,6 +58,7 @@ class AdminManagerService extends BaseService
         $data['update_time'] = time();
         $res = $adminUserModel->where('id', $user_id)->save($data);
         if ($res !== false) {
+            AdminUserService::getInstance()->clearRuntimeUserCache($user_id);
             return self::createReturn(true, null, '更新成功');
         }
 
@@ -183,6 +184,7 @@ class AdminManagerService extends BaseService
             $data['update_time'] = time();
             $res = $adminUserModel->where('id', $user_id)->save($data);
             if ($res) {
+                AdminUserService::getInstance()->clearRuntimeUserCache((int) $user_id);
                 return self::createReturn(true, null, '更新成功');
             }
         } else {
@@ -205,6 +207,7 @@ class AdminManagerService extends BaseService
 
             $res = $adminUserModel->insert($data);
             if ($res) {
+                AdminUserService::getInstance()->clearRuntimeUserCache();
                 return self::createReturn(true, null, '操作成功');
             }
         }
@@ -256,6 +259,7 @@ class AdminManagerService extends BaseService
 
         $res = $adminUserModel->where('id', $user_id)->delete();
         if ($res) {
+            AdminUserService::getInstance()->clearRuntimeUserCache((int) $user_id);
             return self::createReturn(true, null, '删除成功');
         } else {
             return self::createReturn(false, null, '删除失败');

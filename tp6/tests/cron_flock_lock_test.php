@@ -1,7 +1,7 @@
 <?php
 
+use app\api\controller\Cron as ApiCron;
 use app\common\command\cron\Run;
-use app\common\controller\cron\Index;
 use app\common\cronscript\CronScript;
 use app\common\model\cron\CronConfigModel;
 use app\common\model\cron\CronModel;
@@ -13,6 +13,7 @@ use think\console\Output;
 use think\facade\Cache;
 use think\facade\Config;
 use think\facade\Db;
+use think\Request;
 use think\response\Json;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -159,9 +160,9 @@ try {
         ['key' => CronConfigModel::KEY_ENABLE_SECRET_KEY, 'value' => 'test_secret', 'title' => '私钥', 'descrption' => ''],
     ]);
 
-    // 2. 源码检查：确保调度与 flock 锁机制统一收口在 CronService，且 Index/Run 委托给 CronService
+    // 2. 源码检查：确保调度与 flock 锁机制统一收口在 CronService，且 ApiCron/Run 委托给 CronService
     $serviceSource = file_get_contents(dirname(__DIR__) . '/app/common/service/cron/CronService.php');
-    $indexSource = file_get_contents(dirname(__DIR__) . '/app/common/controller/cron/Index.php');
+    $apiCronSource = file_get_contents(dirname(__DIR__) . '/app/api/controller/Cron.php');
     $runSource = file_get_contents(dirname(__DIR__) . '/app/common/command/cron/Run.php');
 
     assertCronFlockLock(
@@ -181,7 +182,7 @@ try {
         && strpos($serviceSource, "runtime_path() . 'cron.lock'") === false,
         'CronService.php 必须使用 root_path(\'runtime\') 共享锁路径而非受 MultiApp 影响的 runtime_path()'
     );
-    foreach (['Index.php' => $indexSource, 'Run.php' => $runSource] as $filename => $source) {
+    foreach (['Cron.php' => $apiCronSource, 'Run.php' => $runSource] as $filename => $source) {
         assertCronFlockLock(
             is_string($source) && strpos($source, 'CronService::runScheduler(') !== false,
             "{$filename} 必须复用 CronService::runScheduler"
@@ -202,8 +203,13 @@ try {
     file_put_contents($lockfile, 'stale-lock-from-killed-process');
     assertCronFlockLock(file_exists($lockfile), '前置测试条件：残留锁文件应存在');
 
-    $controller = new Index($app);
-    $resp1 = $controller->index('test_secret');
+    $controller = new ApiCron($app);
+    $callWebCron = static function ($secretKey) use ($controller): Json {
+        $req = new Request();
+        $req->withServer(['REQUEST_METHOD' => 'GET'])->withGet(['cron_secret_key' => $secretKey]);
+        return $controller->run($req);
+    };
+    $resp1 = $callWebCron('test_secret');
     assertCronFlockLock($resp1 instanceof Json, 'Web 调度入口应返回 Json');
     $data1 = $resp1->getData();
     assertCronFlockLock(
@@ -242,7 +248,7 @@ try {
         '持锁子进程未能成功获取 flock 排他锁: ' . var_export($readyLine, true)
     );
 
-    $respLocked = $controller->index('test_secret');
+    $respLocked = $callWebCron('test_secret');
     $dataLocked = $respLocked->getData();
     assertCronFlockLock(
         ($dataLocked['used_time'] ?? -1) === 0 && ($dataLocked['msg'] ?? '') === 'Cron is Locked',
@@ -268,7 +274,7 @@ try {
     $holderPipes = [];
     assertCronFlockLock($exitCode === 0, '持锁子进程应正常退出，退出码: ' . $exitCode);
 
-    $respAfter = $controller->index('test_secret');
+    $respAfter = $callWebCron('test_secret');
     $dataAfter = $respAfter->getData();
     assertCronFlockLock(
         ($dataAfter['msg'] ?? '') === 'Cron status: finish',
@@ -285,7 +291,7 @@ try {
     assertCronFlockLock(CronSchedulingLogModel::count() === 4, '锁释放后两次调度应累计写入 4 条调度日志');
 
     // 6. 验证 Web 私钥拦截与计划任务停用状态
-    $respBadSecret = $controller->index('wrong_secret');
+    $respBadSecret = $callWebCron('wrong_secret');
     $badSecretData = $respBadSecret->getData();
     assertCronFlockLock(
         ($badSecretData['used_time'] ?? -1) === 0 && ($badSecretData['msg'] ?? '') === 'Secret key invalidated',
@@ -296,7 +302,7 @@ try {
         ->where('key', CronConfigModel::KEY_ENABLE_CRON)
         ->update(['value' => '0']);
 
-    $respDisabled = $controller->index('test_secret');
+    $respDisabled = $callWebCron('test_secret');
     $disabledData = $respDisabled->getData();
     assertCronFlockLock(
         ($disabledData['msg'] ?? '') === 'Cron status: stop',
@@ -390,7 +396,7 @@ try {
     $roReady = fgets($holderPipes[1]);
     assertCronFlockLock(is_string($roReady) && trim($roReady) === 'LOCKED', '只读锁测试子进程获取锁失败');
 
-    $roWebLocked = $controller->index('test_secret')->getData();
+    $roWebLocked = $callWebCron('test_secret')->getData();
     assertCronFlockLock(
         ($roWebLocked['msg'] ?? '') === 'Cron is Locked',
         '只读锁文件持锁期间 Web 应返回 Cron is Locked，实际: ' . json_encode($roWebLocked, JSON_UNESCAPED_UNICODE)
@@ -411,7 +417,7 @@ try {
     $holderPipes = [];
     assertCronFlockLock($roExit === 0, '只读锁子进程应正常退出');
 
-    $roWebAfter = $controller->index('test_secret')->getData();
+    $roWebAfter = $callWebCron('test_secret')->getData();
     assertCronFlockLock(($roWebAfter['msg'] ?? '') === 'Cron status: finish', '只读锁释放后 Web 应正常调度');
     $roCliAfter = new Output('buffer');
     $command->run(new Input([]), $roCliAfter);
@@ -427,7 +433,7 @@ try {
             ($errRes['status'] ?? true) === false && (($errRes['data']['reason'] ?? '') === CronService::STATUS_LOCK_ERROR),
             '锁文件不可打开时应返回 STATUS_LOCK_ERROR，实际: ' . json_encode($errRes, JSON_UNESCAPED_UNICODE)
         );
-        $errResp = $controller->index('test_secret');
+        $errResp = $callWebCron('test_secret');
         assertCronFlockLock(
             $errResp->getCode() === 500 && (($errResp->getData()['msg'] ?? '') === 'Cron lock file unavailable'),
             '锁文件不可打开时 Web 应返回 500 与 Cron lock file unavailable'
@@ -474,7 +480,9 @@ namespace {
         fwrite(STDERR, 'runScheduler mismatch: ' . json_encode($res));
         exit(2);
     }
-    $webResp = (new \app\common\controller\cron\Index($app))->index('test_secret');
+    $webReq = new \think\Request();
+    $webReq->withServer(['REQUEST_METHOD' => 'GET'])->withGet(['cron_secret_key' => 'test_secret']);
+    $webResp = (new \app\api\controller\Cron($app))->run($webReq);
     if ($webResp->getCode() !== 500 || (($webResp->getData()['msg'] ?? '') !== 'Cron lock file unavailable')) {
         fwrite(STDERR, 'web mismatch: ' . $webResp->getCode() . ' ' . json_encode($webResp->getData()));
         exit(3);

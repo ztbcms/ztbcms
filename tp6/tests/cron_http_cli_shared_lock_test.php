@@ -284,7 +284,7 @@ PHP;
     assertSharedLock(is_resource($serverProc), '无法启动内置 HTTP 服务器');
     waitForHttpServer($port);
 
-    $httpUrl = "http://127.0.0.1:{$port}/common/cron.index/index/cron_secret_key/shared_lock_secret";
+    $httpUrl = "http://127.0.0.1:{$port}/api/cron/run?cron_secret_key=shared_lock_secret";
 
     // =========================================================================
     // 方向 A：真实 HTTP 入口持锁 -> 独立 CLI 进程调用 cron:run 必须报告锁冲突
@@ -306,6 +306,7 @@ PHP;
     assertSharedLock(waitForFile($stateDir . '/started.flag', 10), 'HTTP 调度未在超时时间内进入测试任务');
     assertSharedLock(is_file($tempRoot . '/runtime/cron.lock'), 'HTTP 持锁期间根 runtime/cron.lock 必须存在');
     assertSharedLock(!file_exists($tempRoot . '/runtime/common/cron.lock'), 'HTTP 调度不得在 runtime/common/ 下生成独立 cron.lock');
+    assertSharedLock(!file_exists($tempRoot . '/runtime/api/cron.lock'), 'HTTP 调度不得在 runtime/api/ 下生成独立 cron.lock');
 
     // 先将同一任务重置为到期，确保争用方是因为共享锁被拦截而非无到期任务
     $resetStmt = $pdo->prepare('UPDATE cron SET next_time = ? WHERE cron_id = 1');
@@ -394,8 +395,8 @@ PHP;
         '释放门闩后 CLI 调度应正常完成，实际输出: ' . $cliStdout . ' stderr: ' . $cliStderr
     );
     assertSharedLock(
-        !file_exists($tempRoot . '/runtime/common/cron.lock'),
-        '整个过程结束后 runtime/common/cron.lock 仍不应存在'
+        !file_exists($tempRoot . '/runtime/common/cron.lock') && !file_exists($tempRoot . '/runtime/api/cron.lock'),
+        '整个过程结束后 runtime/common/cron.lock 与 runtime/api/cron.lock 均不应存在'
     );
 
     echo "cron_http_cli_shared_lock_test passed\n";

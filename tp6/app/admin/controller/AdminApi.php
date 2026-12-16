@@ -7,7 +7,6 @@
 namespace app\admin\controller;
 
 
-use app\admin\model\AdminUserModel;
 use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
 use app\admin\service\AccessService;
@@ -51,16 +50,20 @@ class AdminApi extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        $userInfo = AdminUserService::getInstance()->getInfo();
-        $adminUser = AdminUserModel::where(['id' => $userInfo['id']])->withoutField('password,verify')->findOrEmpty();
-        if (!$adminUser->isEmpty()) {
-            // 保持与原数据库直接查询一致，不将 create_time/update_time 格式化为日期字符串
-            $adminUser->setDateFormat(false);
+        $adminUserService = AdminUserService::getInstance();
+        $sessionUserInfo = session(AdminUserService::KEY_USER_INFO);
+        $userId = is_array($sessionUserInfo) ? (int) ($sessionUserInfo['id'] ?? 0) : 0;
+        if ($userId <= 0) {
+            $userId = (int) $adminUserService->isLogin();
+        }
+        $adminUser = $userId > 0 ? $adminUserService->getRealtimeUserInfoById($userId) : null;
+        if (!empty($adminUser)) {
             $role = RoleModel::where(['id' => $adminUser['role_id']])->find();
             $adminUser['role_name'] = $role['name'] ?? '';
+            return self::makeJsonReturn(true, $adminUser);
         }
 
-        return self::makeJsonReturn(true, $adminUser->toArray());
+        return self::makeJsonReturn(true, []);
     }
 
 

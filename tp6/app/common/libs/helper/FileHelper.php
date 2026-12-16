@@ -8,7 +8,7 @@ use app\common\service\BaseService;
 /**
  * 文件辅助工具
  * Class FileHelper
- * @package app\admin\libs\helper
+ * @package app\common\libs\helper
  */
 class FileHelper extends BaseService
 {

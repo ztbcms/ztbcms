@@ -6,9 +6,10 @@ use think\facade\Session;
 use think\facade\View;
 use think\Request;
 use think\Response;
-use app\common\controller\cron\Dashboard;
-use app\common\controller\upload\Panel;
-use app\common\controller\upload\Upload;
+use app\admin\controller\cron\Dashboard;
+use app\admin\controller\email\Email;
+use app\admin\controller\upload\Panel;
+use app\admin\controller\upload\Upload;
 use app\common\middleware\AdminCsrf;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -78,6 +79,7 @@ assertCsrfTokenSame(
 assertCsrfTokenSame(false, strpos($dispatch('GET')->getContent(), $token) !== false, '新会话应生成新的 Token');
 
 $cron = (new ReflectionClass(Dashboard::class))->newInstanceWithoutConstructor();
+$email = (new ReflectionClass(Email::class))->newInstanceWithoutConstructor();
 $panel = (new ReflectionClass(Panel::class))->newInstanceWithoutConstructor();
 $upload = (new ReflectionClass(Upload::class))->newInstanceWithoutConstructor();
 $getRequest = static function (array $query = []) use ($app): Request {
@@ -85,19 +87,35 @@ $getRequest = static function (array $query = []) use ($app): Request {
     $app->instance('request', $request);
     return $request;
 };
+$postRequest = static function (array $post = []) use ($app): Request {
+    $request = (new Request())->withServer(['REQUEST_METHOD' => 'POST'])->withPost($post);
+    $request->setMethod('POST');
+    $app->instance('request', $request);
+    return $request;
+};
 
-foreach (['runAction', 'deleteCron'] as $action) {
-    assertCsrfTokenSame(405, $cron->$action($getRequest())->getCode(), '计划任务写操作应拒绝 GET');
+foreach (['runAction', 'deleteCron', 'setCronEnable', 'setCronSecretKey', 'submitCron'] as $action) {
+    assertCsrfTokenSame(405, $cron->$action($getRequest())->getCode(), '计划任务独立写操作应拒绝 GET: ' . $action);
 }
 foreach (['setCronEnable', 'setCronSecretKey'] as $action) {
-    assertCsrfTokenSame(405, $cron->index($getRequest(['_action' => $action]))->getCode(), '计划任务设置应拒绝 GET');
+    assertCsrfTokenSame(405, $cron->index($postRequest(['_action' => $action]))->getCode(), '计划任务概况页旧 _action POST 应拒绝: ' . $action);
 }
+assertCsrfTokenSame(405, $cron->addOrEditCron($postRequest(['_action' => 'submitCron']))->getCode(), '计划任务编辑页旧 _action POST 应拒绝');
+
 foreach (['deleteFiles', 'moveGalleryGroup', 'delGalleryGroup', 'editGalleryGroup', 'addGalleryGroup'] as $action) {
     assertCsrfTokenSame(405, $panel->$action($getRequest())->getCode(), '附件面板写操作应拒绝 GET');
 }
-foreach (['doDelete', 'doBatchDelete'] as $action) {
-    $getRequest(['_action' => $action]);
-    assertCsrfTokenSame(405, $upload->attachments()->getCode(), '附件删除应拒绝 GET');
+foreach (['saveSetting', 'deleteAttachment', 'batchDeleteAttachments'] as $action) {
+    assertCsrfTokenSame(405, $upload->$action($getRequest())->getCode(), '上传管理独立写操作应拒绝 GET: ' . $action);
 }
+assertCsrfTokenSame(405, $upload->setting($postRequest())->getCode(), '上传配置只读页应拒绝 POST');
+foreach (['doDelete', 'doBatchDelete'] as $action) {
+    assertCsrfTokenSame(405, $upload->attachments($postRequest(['_action' => $action]))->getCode(), '附件管理旧 _action POST 应拒绝: ' . $action);
+}
+foreach (['saveConfig', 'doSendEmail'] as $action) {
+    assertCsrfTokenSame(405, $email->$action($getRequest())->getCode(), '邮件服务独立写操作应拒绝 GET: ' . $action);
+}
+assertCsrfTokenSame(405, $email->config($postRequest())->getCode(), '邮件配置只读页应拒绝 POST');
+assertCsrfTokenSame(405, $email->sendEmail($postRequest(['_action' => 'doSendEmail']))->getCode(), '发送邮件只读页旧 _action POST 应拒绝');
 
 echo "admin_csrf_token_test passed\n";

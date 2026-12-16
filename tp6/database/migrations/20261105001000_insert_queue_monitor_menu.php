@@ -15,6 +15,14 @@ class InsertQueueMonitorMenu extends Migrator
      */
     public function up()
     {
+        // 新版系统管理菜单已随 #136 迁入 admin，若已存在 admin/queue.dashboard 菜单则幂等跳过
+        $hasMigratedAdminQueueMenu = Db::name('menu')
+            ->whereRaw("LOWER(app) = 'admin' AND LOWER(controller) = 'queue.dashboard' AND LOWER(action) = 'index'")
+            ->count();
+        if ($hasMigratedAdminQueueMenu > 0) {
+            return;
+        }
+
         $rootId = intval(Db::name('menu')
             ->where('app', 'common')
             ->where('controller', 'index')
