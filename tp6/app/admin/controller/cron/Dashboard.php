@@ -228,14 +228,14 @@ class Dashboard extends AdminController
             return json(self::createReturn(false, [], '任务标题格式非法'));
         }
         $subject = trim($rawSubject);
-        if ($subject === '' || mb_strlen($subject, 'UTF-8') > 100) {
-            return json(self::createReturn(false, [], '任务标题不能为空且长度不超过 100 字符'));
+        if ($subject === '' || mb_strlen($subject, 'UTF-8') > 50) {
+            return json(self::createReturn(false, [], '任务标题不能为空且长度不超过 50 字符'));
         }
 
         $rawType = $form['type'] ?? 0;
-        if (is_int($rawType) && $rawType >= 0) {
+        if (is_int($rawType) && $rawType >= 0 && $rawType <= 127) {
             $type = $rawType;
-        } elseif (is_string($rawType) && ctype_digit(trim($rawType))) {
+        } elseif (is_string($rawType) && ctype_digit(trim($rawType)) && (int) trim($rawType) <= 127) {
             $type = (int) trim($rawType);
         } else {
             return json(self::createReturn(false, [], '任务类型参数非法'));

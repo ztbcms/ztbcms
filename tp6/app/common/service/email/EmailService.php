@@ -32,16 +32,8 @@ class EmailService extends BaseService
         $fromEmail = (string) ($config['mail_from'] ?? '');
         $fromName = (string) ($config['mail_fname'] ?? '');
 
-        $logModel = new EmailSendLogModel();
-        $log = [
-            'to_email'   => (string) $email,
-            'from_email' => $fromEmail,
-            'subject'    => (string) $subject,
-            'content'    => (string) $message,
-            'status'     => 1,
-            'error_msg'  => '',
-            'send_time'  => time()
-        ];
+        $sendSuccess = false;
+        $errorMsg = '';
 
         try {
             $mail = new PHPMailer(true);
@@ -58,21 +50,34 @@ class EmailService extends BaseService
             $mail->Subject = (string) $subject;
             $mail->Body = (string) $message;
 
-            $result = $mail->send();
-            if ($result) {
-                $logModel->insert($log);
-                return self::createReturn(true, null, '发送成功');
+            if ($mail->send()) {
+                $sendSuccess = true;
+            } else {
+                $errorMsg = (string) $mail->ErrorInfo;
             }
-
-            $log['status'] = 0;
-            $log['error_msg'] = $mail->ErrorInfo;
-            $logModel->insert($log);
-            return self::createReturn(false, null, '发送失败: '.$mail->ErrorInfo);
         } catch (\Throwable $e) {
-            $log['status'] = 0;
-            $log['error_msg'] = $e->getMessage();
-            $logModel->insert($log);
-            return self::createReturn(false, null, '发送失败: '.$e->getMessage());
+            $errorMsg = $e->getMessage();
         }
+
+        // 日志持久化与邮件发送结果解耦，并按表字段上限截断，避免日志异常中断响应或误报已发送邮件失败
+        $log = [
+            'to_email'   => mb_substr((string) $email, 0, 64, 'UTF-8'),
+            'from_email' => mb_substr($fromEmail, 0, 64, 'UTF-8'),
+            'subject'    => mb_substr((string) $subject, 0, 256, 'UTF-8'),
+            'content'    => mb_strcut((string) $message, 0, 65535, 'UTF-8'),
+            'status'     => $sendSuccess ? 1 : 0,
+            'error_msg'  => mb_substr($errorMsg, 0, 512, 'UTF-8'),
+            'send_time'  => time(),
+        ];
+        try {
+            (new EmailSendLogModel())->insert($log);
+        } catch (\Throwable $logEx) {
+            // 日志表写入失败不影响邮件真实发送结果返回
+        }
+
+        if ($sendSuccess) {
+            return self::createReturn(true, null, '发送成功');
+        }
+        return self::createReturn(false, null, '发送失败: ' . $errorMsg);
     }
 }

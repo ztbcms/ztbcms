@@ -83,6 +83,14 @@ class Email extends AdminController
                 continue;
             }
             $value = $rawPost[$field];
+            if ($field === 'mail_password') {
+                if (!is_string($value)) {
+                    return self::returnErrorJson('参数格式非法');
+                }
+                // 密码原样保留（允许合法首尾空格），不执行 trim
+                $data[$field] = $value;
+                continue;
+            }
             if ($value === null || !is_scalar($value)) {
                 return self::returnErrorJson('参数格式非法');
             }
@@ -227,14 +235,14 @@ class Email extends AdminController
         $to_email = trim($rawTo);
         $subject = trim($rawSubject);
         $content = trim($rawContent);
-        if ($to_email === '' || filter_var($to_email, FILTER_VALIDATE_EMAIL) === false) {
-            return self::returnErrorJson('接收邮箱格式非法');
+        if ($to_email === '' || mb_strlen($to_email, 'UTF-8') > 64 || filter_var($to_email, FILTER_VALIDATE_EMAIL) === false) {
+            return self::returnErrorJson('接收邮箱格式非法或长度超限');
         }
-        if ($subject === '') {
-            return self::returnErrorJson('邮件标题不能为空');
+        if ($subject === '' || mb_strlen($subject, 'UTF-8') > 256) {
+            return self::returnErrorJson('邮件标题不能为空且长度不超过 256 字符');
         }
-        if ($content === '') {
-            return self::returnErrorJson('邮件内容不能为空');
+        if ($content === '' || strlen($content) > 65535) {
+            return self::returnErrorJson('邮件内容不能为空且长度不超过 65535 字节');
         }
         return json(EmailService::send($to_email, $subject, $content));
     }

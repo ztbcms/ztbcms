@@ -193,9 +193,14 @@ class Upload extends AdminController
                 return self::returnErrorJson('水印数值参数非法: ' . $percentField);
             }
         }
+        foreach (['uploadmaxsize', 'qtuploadmaxsize'] as $sizeField) {
+            if (array_key_exists($sizeField, $postData)
+                && ($postData[$sizeField] === '' || !ctype_digit($postData[$sizeField]))
+            ) {
+                return self::returnErrorJson('上传大小参数非法: ' . $sizeField);
+            }
+        }
         foreach ([
-            'uploadmaxsize',
-            'qtuploadmaxsize',
             'attachment_aliyun_expire_time',
             'attachment_qiniu_expire_time',
             'watermarkminwidth',

@@ -321,7 +321,7 @@ try {
     Db::execute('CREATE TABLE cron (
         cron_id INTEGER PRIMARY KEY AUTOINCREMENT,
         type INTEGER NOT NULL DEFAULT 0,
-        subject VARCHAR(100) NOT NULL DEFAULT "",
+        subject VARCHAR(50) NOT NULL DEFAULT "",
         loop_type VARCHAR(20) NOT NULL DEFAULT "",
         loop_daytime VARCHAR(50) NOT NULL DEFAULT "",
         cron_file VARCHAR(255) NOT NULL DEFAULT "",
@@ -395,6 +395,8 @@ try {
     Db::name('config')->insertAll([
         ['varname' => 'sitename', 'value' => 'OriginalSite'],
         ['varname' => 'attachment_driver', 'value' => 'Local'],
+        ['varname' => 'uploadmaxsize', 'value' => '2048'],
+        ['varname' => 'qtuploadmaxsize', 'value' => '1024'],
         ['varname' => 'uploadallowext', 'value' => 'jpg|png'],
         ['varname' => 'mail_server', 'value' => 'smtp.old.local'],
         ['varname' => 'mail_port', 'value' => '465'],
@@ -479,7 +481,11 @@ try {
     assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['attachment_driver' => 'UnknownCloud'], 3)->getData()['status'] ?? true, 'saveSetting 不支持的驱动应拒绝');
     assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['uploadallowext' => ['jpg']], 3)->getData()['status'] ?? true, 'saveSetting 传入数组值应拒绝');
     assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['watermarkpct' => '150'], 3)->getData()['status'] ?? true, 'saveSetting 水印透明度超范围应拒绝');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['uploadmaxsize' => ''], 3)->getData()['status'] ?? true, 'saveSetting 空字符串 uploadmaxsize 应拒绝（防止 PHP 8.3 乘法 TypeError）');
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], ['qtuploadmaxsize' => '   '], 3)->getData()['status'] ?? true, 'saveSetting 纯空白 qtuploadmaxsize 应拒绝');
     assertMigratedSplitSame('Local', Db::name('config')->where('varname', 'attachment_driver')->value('value'), 'saveSetting 校验失败不得修改配置');
+    assertMigratedSplitSame('2048', Db::name('config')->where('varname', 'uploadmaxsize')->value('value'), 'uploadmaxsize 校验失败不得覆盖原配置');
+    assertMigratedSplitSame('1024', Db::name('config')->where('varname', 'qtuploadmaxsize')->value('value'), 'qtuploadmaxsize 校验失败不得覆盖原配置');
 
     $saveUploadOk = dispatchMigratedSplitAction($app, UploadController::class, 'upload.upload', 'POST', 'saveSetting', [], [
         'attachment_driver' => 'Qiniu',
@@ -559,20 +565,46 @@ try {
     ], 3);
     assertMigratedSplitSame(false, $badCronSubject->getData()['status'] ?? true, 'submitCron 空标题应拒绝');
 
+    $overlenCronSubject = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
+        'cron_id'   => '',
+        'form'      => [
+            'type'      => 0,
+            'subject'   => str_repeat('a', 51),
+            'loop_type' => 'hour',
+            'cron_file' => DeleteCronLogScript::class,
+            'isopen'    => 1,
+        ],
+        'loop_data' => ['hour_minute' => 15],
+    ], 3);
+    assertMigratedSplitSame(false, $overlenCronSubject->getData()['status'] ?? true, 'submitCron 51 字符超长标题应拒绝（表定义 varchar(50)）');
+
+    $overflowCronType = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
+        'cron_id'   => '',
+        'form'      => [
+            'type'      => 128,
+            'subject'   => str_repeat('b', 50),
+            'loop_type' => 'hour',
+            'cron_file' => DeleteCronLogScript::class,
+            'isopen'    => 1,
+        ],
+        'loop_data' => ['hour_minute' => 15],
+    ], 3);
+    assertMigratedSplitSame(false, $overflowCronType->getData()['status'] ?? true, 'submitCron type 超出 TINYINT 范围应拒绝');
+
     $editCronOk = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
         'cron_id'   => '1',
         'form'      => [
             'type'      => 0,
-            'subject'   => '已更新标题',
+            'subject'   => str_repeat('题', 50),
             'loop_type' => 'hour',
             'cron_file' => DeleteCronLogScript::class,
             'isopen'    => 0,
         ],
         'loop_data' => ['hour_minute' => 30],
     ], 3);
-    assertMigratedSplitSame(true, $editCronOk->getData()['status'] ?? false, 'submitCron 编辑已有任务应成功');
+    assertMigratedSplitSame(true, $editCronOk->getData()['status'] ?? false, 'submitCron 编辑已有任务（恰好 50 字符）应成功');
     assertMigratedSplitSame(1, Db::name('cron')->count(), '编辑已有任务不应改变记录总数');
-    assertMigratedSplitSame('已更新标题', Db::name('cron')->where('cron_id', 1)->value('subject'), '编辑后任务标题应更新');
+    assertMigratedSplitSame(str_repeat('题', 50), Db::name('cron')->where('cron_id', 1)->value('subject'), '编辑后 50 字符任务标题应完整更新');
 
     $okCronSubmit = dispatchMigratedSplitAction($app, CronDashboard::class, 'cron.dashboard', 'POST', 'submitCron', [], [
         'cron_id'   => '',
@@ -618,14 +650,15 @@ try {
         'mail_fname'    => 'NewSender',
         'mail_auth'     => '1',
         'mail_user'     => 'new_user',
-        'mail_password' => 'new_pwd',
+        'mail_password' => '  new_pwd_with_spaces  ',
         'sitename'      => 'HACKED_BY_MAIL',
     ], 3);
     assertMigratedSplitSame(true, $okMailSave->getData()['status'] ?? false, '授权角色 POST saveConfig 应成功');
     assertMigratedSplitSame('smtp.new.local', Db::name('config')->where('varname', 'mail_server')->value('value'), 'saveConfig 应更新邮件服务器');
+    assertMigratedSplitSame('  new_pwd_with_spaces  ', Db::name('config')->where('varname', 'mail_password')->value('value'), 'saveConfig 应原样保留包含首尾空格的 SMTP 密码');
     assertMigratedSplitSame('OriginalSite', Db::name('config')->where('varname', 'sitename')->value('value'), 'saveConfig 不得覆盖 sitename');
 
-    // doSendEmail 参数校验与 EmailService 异常兜底
+    // doSendEmail 参数校验与 EmailService 异常/日志故障兜底
     $badMailSend = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
         'to_email' => ['invalid_array'],
         'subject'  => 'hi',
@@ -640,6 +673,20 @@ try {
     ], 3);
     assertMigratedSplitSame(false, $badEmailFormat->getData()['status'] ?? true, 'doSendEmail 非法邮箱格式必须返回业务错误而非抛异常');
 
+    $longEmail = str_repeat('a', 55) . '@example.com';
+    assertMigratedSplitSame(false, dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
+        'to_email' => $longEmail,
+        'subject'  => 'hi',
+        'content'  => 'body',
+    ], 3)->getData()['status'] ?? true, 'doSendEmail 超过 64 字符的邮箱必须拒绝');
+
+    $overlenSubject = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
+        'to_email' => 'valid@example.com',
+        'subject'  => str_repeat('s', 257),
+        'content'  => 'body',
+    ], 3);
+    assertMigratedSplitSame(false, $overlenSubject->getData()['status'] ?? true, 'doSendEmail 超过 256 字符的标题必须拒绝');
+
     $emptySubject = dispatchMigratedSplitAction($app, EmailController::class, 'email.Email', 'POST', 'doSendEmail', [], [
         'to_email' => 'valid@example.com',
         'subject'  => '   ',
@@ -647,12 +694,17 @@ try {
     ], 3);
     assertMigratedSplitSame(false, $emptySubject->getData()['status'] ?? true, 'doSendEmail 空标题必须拒绝');
 
-    // 验证 EmailService 在配置发件地址非法时不抛未捕获异常而是返回结构化失败并记日志
+    // 验证 EmailService 在配置发件地址非法时不抛未捕获异常而是返回结构化失败并记日志，且即使日志表写入失败也不向外抛异常
     Db::name('config')->where('varname', 'mail_from')->update(['value' => 'bad-from-address']);
     \app\common\service\ConfigService::getInstance()->clearConfigCache();
-    $svcErrRes = EmailService::send('valid@example.com', 'test subject', 'test body');
+    $svcErrRes = EmailService::send('valid@example.com', str_repeat('长', 300), 'test body');
     assertMigratedSplitSame(false, $svcErrRes['status'] ?? true, 'EmailService 遇到非法 mail_from 应捕获 PHPMailer 异常并返回失败数组');
     assertMigratedSplitSame(1, Db::name('email_send_log')->where('status', 0)->count(), 'EmailService 异常失败应记录发送失败日志');
+    assertMigratedSplitSame(256, mb_strlen((string) Db::name('email_send_log')->order('id', 'desc')->value('subject'), 'UTF-8'), 'EmailService 落库日志标题应安全截断至 256 字符');
+
+    Db::execute('DROP TABLE email_send_log');
+    $svcLogFailRes = EmailService::send('valid@example.com', 'test subject', 'test body');
+    assertMigratedSplitSame(false, $svcLogFailRes['status'] ?? true, '日志表异常时 EmailService 仍应返回结构化结果而非向外抛数据库异常');
 
     // ==================== 4. 视图按钮权限守卫与请求地址验证 ====================
     $tp6Root = dirname(__DIR__);
