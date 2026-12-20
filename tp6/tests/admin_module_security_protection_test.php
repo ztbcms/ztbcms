@@ -92,28 +92,33 @@ $normalMod = 'tmpnormalmod_' . $suffix;
 $symlinkMod = 'tmpsymlinkmod_' . $suffix;
 $nestedSymMod = 'tmpnestedsym_' . $suffix;
 $badCopyMod = 'tmpbadcopy_' . $suffix;
+$badSqlUninstMod = 'tmpbaduninst_' . $suffix;
 $evilLinkMod = 'tmpevillink_' . $suffix;
 
 $customCoreDir = dirname(__DIR__) . '/app/' . $customCoreMod;
 $normalModDir = dirname(__DIR__) . '/app/' . $normalMod;
 $nestedSymModDir = dirname(__DIR__) . '/app/' . $nestedSymMod;
 $badCopyModDir = dirname(__DIR__) . '/app/' . $badCopyMod;
+$badSqlUninstModDir = dirname(__DIR__) . '/app/' . $badSqlUninstMod;
 $evilLinkModDir = dirname(__DIR__) . '/app/' . $evilLinkMod;
 $extraBaseDir = dirname(__DIR__) . '/public/statics/extra';
 $extraBaseExisted = is_dir($extraBaseDir);
 $symlinkExtraPath = $extraBaseDir . '/' . $symlinkMod;
 $nestedSymExtraDir = $extraBaseDir . '/' . $nestedSymMod;
 $badCopyExtraDir = $extraBaseDir . '/' . $badCopyMod;
+$badSqlUninstExtraDir = $extraBaseDir . '/' . $badSqlUninstMod;
 $normalExtraDir = $extraBaseDir . '/' . $normalMod;
 $evilIncludeFlag = $tmpRuntimeDir . 'evil_included.flag';
 $evilConfigExternal = $outsideTargetDir . '/evil_config.php';
 $evilMenuExternal = $outsideTargetDir . '/evil_menu.php';
+$evilUninstallSqlExternal = $outsideTargetDir . '/evil_uninstall.sql';
 
 @mkdir($tmpRuntimeDir . 'cache', 0777, true);
 @mkdir($outsideTargetDir, 0777, true);
 file_put_contents($outsideTargetDir . '/sentinel.txt', 'must-survive');
 file_put_contents($evilConfigExternal, "<?php file_put_contents(" . var_export($evilIncludeFlag, true) . ", 'config'); return ['module' => '{$evilLinkMod}', 'modulename' => 'Evil', 'version' => '1.0.0'];");
 file_put_contents($evilMenuExternal, "<?php file_put_contents(" . var_export($evilIncludeFlag, true) . ", 'menu'); return [];");
+file_put_contents($evilUninstallSqlExternal, "DROP TABLE IF EXISTS module;");
 
 $exitCode = 0;
 
@@ -195,10 +200,18 @@ try {
     file_put_contents($nestedSymExtraDir . '/keep.js', 'keep');
     symlink($outsideTargetDir, $nestedSymExtraDir . '/sub/evil_link');
 
-    // 嵌套源符号链接安装测试模块（验证 _copyResource 拦截并触发安装回滚）
+    // 嵌套源符号链接安装测试模块（带真实安装 SQL，验证预检在写库/执行 SQL 前即拦截）
     @mkdir($badCopyModDir . '/install/extra/sub', 0755, true);
     file_put_contents($badCopyModDir . '/Config.inc.php', "<?php return ['module' => '{$badCopyMod}', 'modulename' => '源软链测试模块', 'version' => '1.0.0', 'adaptation' => '', 'iscore' => 0];");
+    file_put_contents($badCopyModDir . '/install/' . ucfirst($badCopyMod) . '.sql', "CREATE TABLE tmp_badcopy_biz (id INTEGER PRIMARY KEY);");
     symlink($outsideTargetDir, $badCopyModDir . '/install/extra/sub/escape_link');
+
+    // 卸载 SQL 为越界符号链接但静态资源合法的测试模块（验证预检在删除静态资源前即拦截）
+    @mkdir($badSqlUninstModDir . '/uninstall', 0755, true);
+    file_put_contents($badSqlUninstModDir . '/Config.inc.php', "<?php return ['module' => '{$badSqlUninstMod}', 'modulename' => '越界卸载SQL模块', 'version' => '1.0.0', 'iscore' => 0];");
+    symlink($evilUninstallSqlExternal, $badSqlUninstModDir . '/uninstall/' . ucfirst($badSqlUninstMod) . '.sql');
+    @mkdir($badSqlUninstExtraDir, 0755, true);
+    file_put_contents($badSqlUninstExtraDir . '/safe_asset.js', 'console.log("keep");');
 
     // 越界符号链接 Config.inc.php / install/Menu.php 测试模块
     @mkdir($evilLinkModDir . '/install', 0755, true);
@@ -218,6 +231,7 @@ try {
         ['module' => ucwords($customCoreMod), 'modulename' => '自定义核心模块', 'iscore' => 1, 'installtime' => $now],
         ['module' => ucwords($missingCfgCoreMod), 'modulename' => '无配置核心模块', 'iscore' => 1, 'installtime' => $now],
         ['module' => ucwords($nestedSymMod), 'modulename' => '嵌套软链测试模块', 'iscore' => 0, 'installtime' => $now],
+        ['module' => ucwords($badSqlUninstMod), 'modulename' => '越界卸载SQL模块', 'iscore' => 0, 'installtime' => $now],
         ['module' => ucwords($evilLinkMod), 'modulename' => '越界配置模块', 'iscore' => 0, 'installtime' => $now],
         ['module' => ucwords($normalMod), 'modulename' => '普通测试模块', 'iscore' => 0, 'installtime' => $now],
     ]);
@@ -225,12 +239,14 @@ try {
         ['name' => '后台首页', 'app' => 'admin', 'controller' => 'Main', 'action' => 'index'],
         ['name' => '自定义核心页', 'app' => $customCoreMod, 'controller' => 'Index', 'action' => 'index'],
         ['name' => '嵌套软链模块页', 'app' => $nestedSymMod, 'controller' => 'Index', 'action' => 'index'],
+        ['name' => '越界SQL模块页', 'app' => $badSqlUninstMod, 'controller' => 'Index', 'action' => 'index'],
         ['name' => '普通模块页', 'app' => $normalMod, 'controller' => 'Index', 'action' => 'index'],
     ]);
     Db::name('access')->insertAll([
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'Main', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => $customCoreMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => $nestedSymMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
+        ['role_id' => 2, 'app' => $badSqlUninstMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => $normalMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
     ]);
 
@@ -318,11 +334,21 @@ try {
     assertModSecSame(true, $standaloneDelRes['status'] ?? false, '_delDir 独立清理含链接临时目录应成功移除链接本身');
     assertModSecTrue(is_file($outsideTargetDir . '/sentinel.txt'), '_delDir 绝不可跟随符号链接删除外部目标目录文件');
 
-    // 嵌套源符号链接复制拒绝与安装失败回滚
+    // 嵌套源符号链接复制拒绝：预检必须在写入安装记录与执行安装 SQL 前即拦截
     $badCopyRes = $moduleService->install($badCopyMod);
     assertModSecSame(false, $badCopyRes['status'] ?? true, '源目录含嵌套符号链接时 ModuleInstaller::run() 必须返回失败');
     assertModSecSame(false, is_dir($badCopyExtraDir), '源目录安全校验失败前不应创建目标静态资源目录');
-    assertModSecSame(0, (int) Db::name('module')->where('module', ucwords($badCopyMod))->count(), '资源复制失败后应回滚 module 表安装记录');
+    assertModSecSame(0, (int) Db::name('module')->where('module', ucwords($badCopyMod))->count(), '预检失败时 module 表不应写入安装记录');
+    $createdBizTables = Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name = 'tmp_badcopy_biz'");
+    assertModSecSame([], $createdBizTables, '安装预检拦截后绝不应执行安装 SQL 留下残留业务表');
+
+    // 卸载 SQL 为越界符号链接时：预检必须在删除任何静态资源与数据库记录前即拦截
+    $badSqlUninstRes = $moduleService->uninstall($badSqlUninstMod);
+    assertModSecSame(false, $badSqlUninstRes['status'] ?? true, '卸载 SQL 为符号链接时卸载必须返回失败');
+    assertModSecTrue(is_file($badSqlUninstExtraDir . '/safe_asset.js'), '卸载 SQL 校验失败前绝不得提前删除原有静态资源');
+    assertModSecSame(1, (int) Db::name('module')->where('module', ucwords($badSqlUninstMod))->count(), '卸载 SQL 校验失败时 module 安装记录必须完整保留');
+    assertModSecSame(1, (int) Db::name('menu')->where('app', $badSqlUninstMod)->count(), '卸载 SQL 校验失败时 menu 记录必须完整保留');
+    assertModSecSame(1, (int) Db::name('access')->where('app', $badSqlUninstMod)->count(), '卸载 SQL 校验失败时 access 记录必须完整保留');
 
     // getLocalModuleList / getModuleInfo / ModuleMenuSynchronizer 均拒绝越界符号链接 PHP 文件包含
     $localList = $moduleService->getLocalModuleList()['data'] ?? [];
@@ -460,10 +486,12 @@ try {
     cleanupModSecDir($normalModDir);
     cleanupModSecDir($nestedSymModDir);
     cleanupModSecDir($badCopyModDir);
+    cleanupModSecDir($badSqlUninstModDir);
     cleanupModSecDir($evilLinkModDir);
     cleanupModSecDir($symlinkExtraPath);
     cleanupModSecDir($nestedSymExtraDir);
     cleanupModSecDir($badCopyExtraDir);
+    cleanupModSecDir($badSqlUninstExtraDir);
     cleanupModSecDir($normalExtraDir);
     if (!$extraBaseExisted && is_dir($extraBaseDir)) {
         @rmdir($extraBaseDir);

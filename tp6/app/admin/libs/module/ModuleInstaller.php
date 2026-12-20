@@ -84,6 +84,12 @@ class ModuleInstaller extends BaseService
             return self::createReturn(false, null, "该模块已经安装，无法重复安装");
         }
 
+        // 在产生任何数据库写入前，统一预检安装 SQL、Menu.php 与静态资源源/目标路径安全性
+        $precheckRes = $this->precheckInstallPaths($moduleName);
+        if (!$precheckRes['status']) {
+            return $precheckRes;
+        }
+
         $moduleModel = new ModuleModel();
         $data = [
             'module'      => ucwords($config['module']),
@@ -311,6 +317,87 @@ class ModuleInstaller extends BaseService
             }
         }
         return true;
+    }
+
+    /**
+     * 预检 SQL 脚本文件路径安全性（不存在视为无需执行；存在但为符号链接或越界时返回失败）
+     *
+     * @param string $moduleName 规范化后的模块名
+     * @param string $dir        脚本目录（install / uninstall）
+     * @return array
+     */
+    protected function precheckSqlPath(string $moduleName, string $dir): array
+    {
+        $dir = strtolower(trim($dir));
+        if (!in_array($dir, ['install', 'uninstall'], true)) {
+            return self::createReturn(false, null, '非法的脚本目录');
+        }
+        $fileName = ucfirst("{$moduleName}.sql");
+        $relativePath = "{$dir}/{$fileName}";
+        $rawPath = base_path() . "{$moduleName}/{$relativePath}";
+        if (!file_exists($rawPath) && !is_link($rawPath)) {
+            return self::createReturn(true, null, 'ok');
+        }
+        if (ModuleService::resolveSafeModuleFile($moduleName, $relativePath) === null) {
+            return self::createReturn(false, null, 'sql文件路径非法');
+        }
+        return self::createReturn(true, null, 'ok');
+    }
+
+    /**
+     * 预检安装阶段全部文件路径（SQL、Menu.php、静态资源源/目标目录）的安全性，防止写库后才发现路径非法
+     *
+     * @param string $moduleName 规范化后的模块名
+     * @return array
+     */
+    protected function precheckInstallPaths(string $moduleName): array
+    {
+        $sqlCheck = $this->precheckSqlPath($moduleName, 'install');
+        if (!$sqlCheck['status']) {
+            return $sqlCheck;
+        }
+
+        $menuRelative = 'install/Menu.php';
+        $menuRaw = base_path() . "{$moduleName}/{$menuRelative}";
+        if (file_exists($menuRaw) || is_link($menuRaw)) {
+            if (ModuleService::resolveSafeModuleFile($moduleName, $menuRelative) === null) {
+                return self::createReturn(false, null, '菜单脚本路径非法');
+            }
+        }
+
+        $resourceDir = base_path() . "{$moduleName}/install/extra";
+        if (file_exists($resourceDir) || is_link($resourceDir)) {
+            $baseRoot = realpath(base_path());
+            $moduleDir = base_path() . $moduleName;
+            if ($baseRoot === false || is_link($moduleDir) || is_link($resourceDir) || !is_dir($resourceDir)) {
+                return self::createReturn(false, null, '静态资源源目录路径非法');
+            }
+            $realModuleDir = realpath($moduleDir);
+            $realSource = realpath($resourceDir);
+            if ($realModuleDir === false
+                || $realSource === false
+                || strpos($realModuleDir, $baseRoot . DIRECTORY_SEPARATOR) !== 0
+                || strpos($realSource, $realModuleDir . DIRECTORY_SEPARATOR) !== 0
+            ) {
+                return self::createReturn(false, null, '静态资源源目录路径非法');
+            }
+            if (!$this->assertNoSymlinkInside($realSource, $realSource)) {
+                return self::createReturn(false, null, '静态资源源目录包含非法符号链接');
+            }
+            $publicRoot = realpath(public_path());
+            if ($publicRoot === false || !$this->assertSafeDescendantPath($publicRoot, ['statics', 'extra', $moduleName])) {
+                return self::createReturn(false, null, '目标静态资源目录路径非法');
+            }
+            $existingDest = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra' . DIRECTORY_SEPARATOR . $moduleName;
+            if (is_dir($existingDest)) {
+                $realDest = realpath($existingDest);
+                if ($realDest === false || !$this->assertNoSymlinkInside($realDest, $realDest)) {
+                    return self::createReturn(false, null, '目标静态资源目录包含非法符号链接');
+                }
+            }
+        }
+
+        return self::createReturn(true, null, 'ok');
     }
 
     /**
