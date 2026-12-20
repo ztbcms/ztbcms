@@ -13,5 +13,6 @@ class AttachmentGroupModel extends Model
     protected $defaultSoftDelete = 0;
 
     protected $name = 'attachment_group';
+    protected $pk = 'group_id';
     const TYPE_IMAGE = "image";
 }
