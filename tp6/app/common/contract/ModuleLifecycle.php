@@ -14,8 +14,9 @@ interface ModuleLifecycle
     public function install($module);
 
     /**
-     * @param string $module 模块名
+     * @param string $module          模块名
+     * @param bool   $allowCoreModule 是否允许卸载核心/系统模块（仅限安装失败回滚等内部流程显式开启）
      * @return array
      */
-    public function uninstall($module);
+    public function uninstall($module, bool $allowCoreModule = false);
 }

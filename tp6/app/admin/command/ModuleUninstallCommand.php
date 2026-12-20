@@ -26,7 +26,14 @@ class ModuleUninstallCommand extends Command
 
     protected function execute(Input $input, Output $output)
     {
-        $moduleName = $input->getArgument('module_name');
+        $rawModule = $input->getArgument('module_name');
+        $service = new ModuleService();
+        $checkRes = $service->checkUninstallAllowed($rawModule);
+        if (!$checkRes['status']) {
+            $output->writeln("<error>{$checkRes['msg']}</error>");
+            return 1;
+        }
+        $moduleName = $checkRes['data']['module'];
 
         // 交互确认
         if (!$input->getOption('force')) {

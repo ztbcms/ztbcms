@@ -170,9 +170,9 @@ class ModuleMenuSynchronizer extends BaseService
      */
     private function loadMenuConfig(): array
     {
-        $menuFile = base_path().$this->moduleName.'/install/Menu.php';
-        if (!is_file($menuFile)) {
-            throw new RuntimeException("模块 {$this->moduleName} 不存在 install/Menu.php");
+        $menuFile = ModuleService::resolveSafeModuleFile($this->moduleName, 'install/Menu.php');
+        if ($menuFile === null) {
+            throw new RuntimeException("模块 {$this->moduleName} 不存在有效的 install/Menu.php");
         }
 
         $menuConfig = include $menuFile;

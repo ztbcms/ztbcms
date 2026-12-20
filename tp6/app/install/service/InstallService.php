@@ -689,7 +689,8 @@ class InstallService
         $modules = array_reverse($state['installed_modules'] ?? []);
         foreach ($modules as $module) {
             try {
-                $res = $moduleService->uninstall($module);
+                // 安装失败回滚阶段允许显式清理已部分落盘的核心系统模块
+                $res = $moduleService->uninstall($module, true);
                 if (!($res['status'] ?? false)) {
                     $hasError = true;
                     $logs[] = $this->buildLogItem(false, '清理模块 ' . $module . ' 失败: ' . ($res['msg'] ?? '未知错误'));

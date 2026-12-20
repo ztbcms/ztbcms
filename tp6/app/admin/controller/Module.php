@@ -73,11 +73,12 @@ class Module extends AdminController
             return self::returnMethodNotAllowedJson('GET');
         }
         $rawModule = Request::get('module', '');
-        $module = is_scalar($rawModule) ? trim((string) $rawModule) : '';
         $action = Request::get('_action', '', 'trim');
         if ($action === 'getDetail') {
-            if (empty($module)) {
-                return self::makeJsonReturn(false, null, '请指定模块');
+            try {
+                $module = ModuleService::assertValidModuleName($rawModule);
+            } catch (\InvalidArgumentException $e) {
+                return self::makeJsonReturn(false, null, $e->getMessage());
             }
             $moduleService = new ModuleService();
             $res = $moduleService->getModuleInfo($module);
@@ -98,9 +99,10 @@ class Module extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
         $rawModule = Request::post('module', '');
-        $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
-        if (empty($moduleName)) {
-            return self::makeJsonReturn(false, null, '参数异常');
+        try {
+            $moduleName = ModuleService::assertValidModuleName($rawModule);
+        } catch (\InvalidArgumentException $e) {
+            return self::makeJsonReturn(false, null, $e->getMessage());
         }
         UserOperateLogService::addUserOperateLog([
             'source_type' => 'admin_module',
@@ -123,10 +125,12 @@ class Module extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
         $rawModule = Request::post('module', '');
-        $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
-        if (empty($moduleName)) {
-            return self::makeJsonReturn(false, null, '参数异常');
+        $moduleService = new ModuleService();
+        $checkRes = $moduleService->checkUninstallAllowed($rawModule);
+        if (!$checkRes['status']) {
+            return json($checkRes);
         }
+        $moduleName = $checkRes['data']['module'];
         UserOperateLogService::addUserOperateLog([
             'source_type' => 'admin_module',
             'source'      => $moduleName,
