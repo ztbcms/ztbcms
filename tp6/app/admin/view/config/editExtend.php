@@ -49,13 +49,13 @@
             data: function() {
                 return {
                     formData: {
-                        fid: '{$configField ? $configField["fid"] : ""}',
-                        fieldname: '{$configField ? $configField["fieldname"] : ""}',
-                        type: '{$configField ? $configField["type"] : "input"}',
+                        fid: {:json_encode((string) ($configField ? ($configField['fid'] ?? '') : ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                        fieldname: {:json_encode((string) ($configField ? ($configField['fieldname'] ?? '') : ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                        type: {:json_encode((string) ($configField ? ($configField['type'] ?? 'input') : 'input'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
                         setting: {
-                            title: '{$configField ? $configField["setting"]["title"] : ""}',
-                            tips: '{$configField ? $configField["setting"]["tips"] : ""}',
-                            option: '{$configField ? $configField["setting"]["option"] : "选项名称|选项值"}'
+                            title: {:json_encode((string) ($configField ? ($configField['setting']['title'] ?? '') : ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                            tips: {:json_encode((string) ($configField ? ($configField['setting']['tips'] ?? '') : ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                            option: {:json_encode((string) ($configField ? ($configField['setting']['option'] ?? '选项名称|选项值') : '选项名称|选项值'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)}
                         }
                     },
                     configFieldJson: '',
