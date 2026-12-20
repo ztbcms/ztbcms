@@ -167,12 +167,16 @@ class Config extends AdminController
         $configField = null;
         if (!empty($fid)) {
             $configField = $configFieldService->getConfigField($fid)['data'];
-            $optionList = $configField['setting']['option'];
-            $option = [];
-            foreach ($optionList as $item) {
-                $option[] = $item['title'] . '|' . $item['value'];
+            if (is_array($configField)) {
+                $optionList = $configField['setting']['option'] ?? [];
+                $option = [];
+                if (is_array($optionList)) {
+                    foreach ($optionList as $item) {
+                        $option[] = ($item['title'] ?? '') . '|' . ($item['value'] ?? '');
+                    }
+                }
+                $configField['setting']['option'] = implode("\n", $option);
             }
-            $configField['setting']['option'] = join('\n', $option);
         }
         return view('editExtend', [
             'configField' => $configField,

@@ -6,6 +6,9 @@
 
 namespace app\common\service\upload;
 
+use think\exception\ValidateException;
+use think\facade\Cache;
+
 use app\common\libs\upload\AliyunDriver;
 use app\common\libs\upload\LocalDriver;
 use app\common\libs\upload\QiniuDriver;
@@ -13,7 +16,6 @@ use app\common\libs\upload\UploadDriver;
 use app\common\model\ConfigModel;
 use app\common\model\upload\AttachmentModel;
 use app\common\service\BaseService;
-use think\exception\ValidateException;
 
 class UploadService extends BaseService
 {
@@ -21,6 +23,21 @@ class UploadService extends BaseService
 
     protected UploadDriver $driver;
     protected string $driverName = 'Local';  // 当前使用的驱动名称
+
+    public const ALLOWED_DRIVERS = [
+        AttachmentModel::DRIVER_LOCAL,
+        AttachmentModel::DRIVER_ALIYUN,
+        AttachmentModel::DRIVER_QINIU,
+    ];
+
+    public const ALLOWED_MODULES = [
+        AttachmentModel::MODULE_IMAGE,
+        AttachmentModel::MODULE_VIDEO,
+        AttachmentModel::MODULE_FILE,
+    ];
+
+    public const DIRECT_UPLOAD_TICKET_PREFIX = 'direct_upload_ticket:';
+    public const DIRECT_UPLOAD_TICKET_DEFAULT_TTL = 3600;
 
     private array $uploadDrivers = [
         'Local' => LocalDriver::class,
@@ -43,9 +60,249 @@ class UploadService extends BaseService
     public function __construct(string $driver = '')
     {
         $config = ConfigModel::getConfigs();
-        $this->driverName = $driver ?: $config['attachment_driver'] ?? 'Local';
-        $driverClass = $this->uploadDrivers[$this->driverName] ?? LocalDriver::class;
+        $candidate = $driver ?: ($config['attachment_driver'] ?? AttachmentModel::DRIVER_LOCAL);
+        if (!isset($this->uploadDrivers[$candidate])) {
+            $candidate = AttachmentModel::DRIVER_LOCAL;
+        }
+        $this->driverName = $candidate;
+        $driverClass = $this->uploadDrivers[$this->driverName];
         $this->driver = new $driverClass($config);
+    }
+
+    /**
+     * 获取当前生效的存储驱动名称
+     *
+     * @return string
+     */
+    public function getDriverName(): string
+    {
+        return $this->driverName;
+    }
+
+    /**
+     * 校验存储驱动名称是否在白名单内
+     *
+     * @param string $driver 驱动名称
+     * @return bool
+     */
+    public static function isSupportedDriver(string $driver): bool
+    {
+        return in_array($driver, self::ALLOWED_DRIVERS, true);
+    }
+
+    /**
+     * 解析并校验目标存储驱动名称；非法驱动返回 null
+     *
+     * @param string $driver 请求传入的驱动名称，留空则读取系统默认配置
+     * @return string|null
+     */
+    public static function resolveDriverName(string $driver = ''): ?string
+    {
+        $trimmed = trim($driver);
+        if ($trimmed !== '') {
+            return self::isSupportedDriver($trimmed) ? $trimmed : null;
+        }
+
+        $config = ConfigModel::getConfigs();
+        $configured = trim((string) ($config['attachment_driver'] ?? AttachmentModel::DRIVER_LOCAL));
+        if ($configured === '') {
+            $configured = AttachmentModel::DRIVER_LOCAL;
+        }
+
+        return self::isSupportedDriver($configured) ? $configured : null;
+    }
+
+    /**
+     * 校验上传模块是否在白名单内
+     *
+     * @param string $module 上传模块
+     * @return bool
+     */
+    public static function isAllowedModule(string $module): bool
+    {
+        return in_array($module, self::ALLOWED_MODULES, true);
+    }
+
+    /**
+     * 校验对象存储路径是否合法（拒绝路径遍历、前导/尾部斜杠、反斜杠、控制字符及非法字符）
+     *
+     * @param string $filepath 对象路径
+     * @return bool
+     */
+    public static function isValidObjectPath(string $filepath): bool
+    {
+        if ($filepath === '' || strlen($filepath) > 512) {
+            return false;
+        }
+        if (preg_match('/[\x00-\x1F\x7F]/', $filepath) === 1) {
+            return false;
+        }
+        if (strpos($filepath, '\\') !== false || strpos($filepath, '//') !== false) {
+            return false;
+        }
+        if ($filepath[0] === '/' || substr($filepath, -1) === '/') {
+            return false;
+        }
+        if (strpos($filepath, '..') !== false) {
+            return false;
+        }
+        if (preg_match('/^[A-Za-z0-9_\/.\-]+$/', $filepath) !== 1) {
+            return false;
+        }
+
+        $segments = explode('/', $filepath);
+        foreach ($segments as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * 校验直传票据格式
+     *
+     * @param string $ticket 直传票据
+     * @return bool
+     */
+    public static function isValidDirectUploadTicketFormat(string $ticket): bool
+    {
+        return preg_match('/^[a-f0-9]{64}$/', $ticket) === 1;
+    }
+
+    /**
+     * 签发一次性服务端直传票据，将上传归属与对象元数据绑定在服务端缓存中
+     *
+     * @param int    $userId   上传者 ID
+     * @param string $userType 上传者类型（admin / user）
+     * @param string $driver   存储驱动名称
+     * @param string $filepath 服务端签发的对象路径
+     * @param string $module   上传模块（image / video / file）
+     * @param int    $ttl      有效期（秒）
+     * @return string 一次性直传票据
+     */
+    public static function issueDirectUploadTicket(
+        int $userId,
+        string $userType,
+        string $driver,
+        string $filepath,
+        string $module,
+        int $ttl = self::DIRECT_UPLOAD_TICKET_DEFAULT_TTL
+    ): string {
+        $userType = trim($userType);
+        if ($userId <= 0 || $userType === '') {
+            throw new \InvalidArgumentException('直传票据缺少有效上传身份');
+        }
+        if (!self::isSupportedDriver($driver)) {
+            throw new \InvalidArgumentException('不支持的存储驱动');
+        }
+        if (!self::isValidObjectPath($filepath)) {
+            throw new \InvalidArgumentException('非法的对象路径');
+        }
+        if (!self::isAllowedModule($module)) {
+            throw new \InvalidArgumentException('非法的上传模块');
+        }
+
+        $effectiveTtl = $ttl > 0 ? min($ttl, 7200) : self::DIRECT_UPLOAD_TICKET_DEFAULT_TTL;
+        $ticket = bin2hex(random_bytes(32));
+        $payload = [
+            'user_id'   => $userId,
+            'user_type' => $userType,
+            'driver'    => $driver,
+            'filepath'  => $filepath,
+            'module'    => $module,
+            'issued_at' => time(),
+        ];
+
+        $saved = Cache::set(self::DIRECT_UPLOAD_TICKET_PREFIX . $ticket, $payload, $effectiveTtl);
+        if (!$saved) {
+            throw new \RuntimeException('签发直传票据失败');
+        }
+
+        return $ticket;
+    }
+
+    /**
+     * 读取直传票据内容（不消费）
+     *
+     * @param string $ticket 直传票据
+     * @return array|null
+     */
+    public static function inspectDirectUploadTicket(string $ticket): ?array
+    {
+        if (!self::isValidDirectUploadTicketFormat($ticket)) {
+            return null;
+        }
+        $payload = Cache::get(self::DIRECT_UPLOAD_TICKET_PREFIX . $ticket);
+        return is_array($payload) ? $payload : null;
+    }
+
+    /**
+     * 单次原子消费直传票据（先读取载荷，再以底层 delete 返回值作为唯一消费权判定）
+     *
+     * ThinkPHP 默认 Cache::pull() 为 get + delete 两步且忽略 delete 返回值，高并发下存在重复消费窗口；
+     * File 驱动的 unlink() 与 Redis 驱动的 DEL 命令在并发下仅对成功删除的那一个调用返回 true，
+     * 据此确保同一票据仅允许单个请求取得消费权。
+     *
+     * @param string $ticket 直传票据
+     * @return array|null
+     */
+    public static function consumeDirectUploadTicket(string $ticket): ?array
+    {
+        if (!self::isValidDirectUploadTicketFormat($ticket)) {
+            return null;
+        }
+        $cacheKey = self::DIRECT_UPLOAD_TICKET_PREFIX . $ticket;
+        $payload = Cache::get($cacheKey);
+        if (!is_array($payload)) {
+            return null;
+        }
+
+        try {
+            $deleted = @Cache::delete($cacheKey);
+        } catch (\Throwable $e) {
+            $deleted = false;
+        }
+
+        if ($deleted !== true) {
+            return null;
+        }
+
+        return $payload;
+    }
+
+    /**
+     * 校验直传票据载荷是否与当前用户和请求元数据完全一致
+     *
+     * @param array  $payload  服务端缓存票据载荷
+     * @param int    $userId   当前认证用户 ID
+     * @param string $userType 当前认证用户类型
+     * @param string $driver   存储驱动名称
+     * @param string $filepath 对象路径
+     * @param string $module   上传模块
+     * @return bool
+     */
+    public static function verifyDirectUploadTicketPayload(
+        array $payload,
+        int $userId,
+        string $userType,
+        string $driver,
+        string $filepath,
+        string $module
+    ): bool {
+        if ($userId <= 0 || trim($userType) === '') {
+            return false;
+        }
+        if (!isset($payload['user_id'], $payload['user_type'], $payload['driver'], $payload['filepath'], $payload['module'])) {
+            return false;
+        }
+
+        return (int) $payload['user_id'] === $userId
+            && (string) $payload['user_type'] === $userType
+            && (string) $payload['driver'] === $driver
+            && (string) $payload['filepath'] === $filepath
+            && (string) $payload['module'] === $module;
     }
 
     // 图片后缀（禁止 SVG 以防范存储型 XSS）
@@ -112,7 +369,7 @@ class UploadService extends BaseService
             }
 
             $module = trim($module);
-            if (empty($module)) {
+            if ($module === '' || !self::isAllowedModule($module)) {
                 $module = self::inferModuleByExt($fileext);
             }
 

@@ -96,6 +96,24 @@ try {
         ],
     ], 'database');
 
+    Db::execute('CREATE TABLE attachment_group (
+        group_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pid INTEGER NOT NULL DEFAULT 0,
+        group_type VARCHAR(64) NOT NULL DEFAULT "",
+        group_name VARCHAR(255) NOT NULL DEFAULT "",
+        sort INTEGER NOT NULL DEFAULT 0,
+        delete_time INTEGER NOT NULL DEFAULT 0,
+        create_time INTEGER NOT NULL DEFAULT 0,
+        update_time INTEGER NOT NULL DEFAULT 0
+    )');
+    Db::name('attachment_group')->insert([
+        'group_id'    => 5,
+        'group_type'  => AttachmentModel::MODULE_IMAGE,
+        'group_name'  => '目标分组',
+        'sort'        => 0,
+        'delete_time' => 0,
+    ]);
+
     Db::execute('CREATE TABLE attachment (
         aid INTEGER PRIMARY KEY AUTOINCREMENT,
         module VARCHAR(32) NOT NULL DEFAULT "",

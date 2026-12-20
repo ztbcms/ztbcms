@@ -85,15 +85,24 @@ try {
         ],
     ], 'database');
 
+    \think\facade\Db::execute('CREATE TABLE module (
+        module VARCHAR(64) PRIMARY KEY,
+        modulename VARCHAR(64) NOT NULL DEFAULT "",
+        iscore INTEGER NOT NULL DEFAULT 0,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        version VARCHAR(32) NOT NULL DEFAULT "",
+        installtime INTEGER NOT NULL DEFAULT 0
+    )');
+
     // 3. 验证 ModuleInstaller::run 与 ModuleUninstaller::run 正常向下执行，不会触发 Call to undefined method
-    $installer = new ModuleInstaller('__nonexistent_test_module__');
+    $installer = new ModuleInstaller('nonexistent_test_module');
     $installRes = $installer->run();
     assertModuleInstallerCheckPermissionCleanup(
         ($installRes['status'] ?? true) === false && ($installRes['msg'] ?? '') === '找不到模块配置文件',
         'ModuleInstaller::run() 应正常进入模块配置检查并返回「找不到模块配置文件」'
     );
 
-    $uninstaller = new ModuleUninstaller('__nonexistent_test_module__');
+    $uninstaller = new ModuleUninstaller('nonexistent_test_module');
     $uninstallRes = $uninstaller->run();
     assertModuleInstallerCheckPermissionCleanup(
         ($uninstallRes['status'] ?? false) === true && ($uninstallRes['msg'] ?? '') === '该模块未安装，无需卸载',

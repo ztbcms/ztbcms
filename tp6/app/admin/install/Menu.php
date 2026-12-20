@@ -572,6 +572,36 @@ return [
                         "status" => 0,
                         "name" => "获取上传凭证",
                     ],
+                    [
+                        "route" => "admin/upload.panel/deleteFiles",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "面板删除附件",
+                    ],
+                    [
+                        "route" => "admin/upload.panel/moveGalleryGroup",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "面板移动附件分组",
+                    ],
+                    [
+                        "route" => "admin/upload.panel/addGalleryGroup",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "面板新增附件分组",
+                    ],
+                    [
+                        "route" => "admin/upload.panel/editGalleryGroup",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "面板编辑附件分组",
+                    ],
+                    [
+                        "route" => "admin/upload.panel/delGalleryGroup",
+                        "type" => 1,
+                        "status" => 0,
+                        "name" => "面板删除附件分组",
+                    ],
                 ],
             ],
             [

@@ -28,6 +28,7 @@ $tempRuntimeDir = sys_get_temp_dir() . '/ztbcms_menu_sort_rt_' . uniqid('', true
 $app = new App(dirname(__DIR__));
 $app->setRuntimePath($tempRuntimeDir);
 $app->initialize();
+$app->http->name('admin');
 $app->setAppPath(dirname(__DIR__) . '/app/admin/');
 
 error_reporting(E_ALL);

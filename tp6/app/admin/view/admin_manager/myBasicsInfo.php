@@ -45,11 +45,11 @@
             el: '#app',
             data: {
                 form: {
-                    id: '{$user.id}',
-                    username: '{$user.username}',
-                    nickname: '{$user.nickname}',
-                    email: '{$user.email}',
-                    remark: '{$user.remark}',
+                    id: {:json_encode((string) ($user['id'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                    username: {:json_encode((string) ($user['username'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                    nickname: {:json_encode((string) ($user['nickname'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                    email: {:json_encode((string) ($user['email'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
+                    remark: {:json_encode((string) ($user['remark'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
                 }
             },
             watch: {},

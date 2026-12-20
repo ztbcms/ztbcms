@@ -27,6 +27,7 @@ if (!is_dir($tempRuntimeDir)) {
 $app = new App(dirname(__DIR__));
 $app->setRuntimePath($tempRuntimeDir);
 $app->initialize();
+$app->http->name('admin');
 $app->setAppPath(dirname(__DIR__) . '/app/admin/');
 
 error_reporting(E_ALL);

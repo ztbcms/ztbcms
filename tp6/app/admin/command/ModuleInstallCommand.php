@@ -24,7 +24,13 @@ class ModuleInstallCommand extends Command
 
     protected function execute(Input $input, Output $output)
     {
-        $moduleName = $input->getArgument('module_name');
+        $rawModule = $input->getArgument('module_name');
+        try {
+            $moduleName = ModuleService::assertValidModuleName($rawModule);
+        } catch (\InvalidArgumentException $e) {
+            $output->writeln("<error>{$e->getMessage()}</error>");
+            return 1;
+        }
         $output->writeln("正在安装模块: {$moduleName} ...");
 
         UserOperateLogService::addUserOperateLog([

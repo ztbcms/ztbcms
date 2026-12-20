@@ -111,7 +111,7 @@
                 total: 0,
                 input_date: ['', ''],
                 listQuery: {
-                    role_id : '{$role_id}',
+                    role_id: {:json_encode((string) ($role_id ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
                     page: 1,
                     limit: 20,
                     total: 0

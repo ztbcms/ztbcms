@@ -25,6 +25,7 @@ require_once __DIR__ . '/helpers/TestCacheHelper.php';
 
 $app = new App(dirname(__DIR__));
 $app->initialize();
+$app->http->name('admin');
 $app->setAppPath(dirname(__DIR__) . '/app/admin/');
 
 error_reporting(E_ALL);
@@ -92,6 +93,8 @@ function createRelocationRequest(string $baseUrl, string $action, bool $isAjax, 
     $request->withServer($server);
     $request->setMethod('GET');
     $request->setBaseUrl($baseUrl);
+    $segments = explode('/', trim($baseUrl, '/'));
+    $request->setController($segments[1] ?? '');
     $request->setAction($action);
     $request->noNeedLogin = $noNeedLogin;
     $request->noNeedPermission = $noNeedPermission;

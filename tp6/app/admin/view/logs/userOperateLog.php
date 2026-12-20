@@ -104,8 +104,8 @@
                     start_time: '',
                     end_time: '',
                     sort_time: '',//排序：时间
-                    source_type: '{:input("get.source_type", "")}',
-                    source: '{:input("get.source", "")}',
+                    source_type: '',
+                    source: '',
                     page: 1,
                     limit: 15,
                 },
