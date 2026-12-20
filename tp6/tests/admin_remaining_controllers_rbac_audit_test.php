@@ -36,6 +36,7 @@ file_put_contents($isolatedCacheTargetDir . 'cache/demo.txt', 'cached');
 $app = new App(dirname(__DIR__));
 $app->setRuntimePath($tempRuntimeDir);
 $app->initialize();
+$app->http->name('admin');
 $app->setAppPath(dirname(__DIR__) . '/app/admin/');
 
 error_reporting(E_ALL);
