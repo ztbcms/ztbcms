@@ -44,7 +44,7 @@ function assertModuleInstallerUnusedUse(bool $condition, string $message): void
     }
 }
 
-$tmpModule = '__TmpModUnusedUse_' . getmypid() . '_' . str_replace('.', '', uniqid('', true));
+$tmpModule = 'tmp_mod_unused_use_' . getmypid() . '_' . str_replace('.', '', uniqid('', true));
 $tmpModuleBaseDir = base_path() . $tmpModule;
 $tmpSourceExtraDir = $tmpModuleBaseDir . '/install/extra/';
 $extraRootDir = public_path() . 'statics/extra';
@@ -84,7 +84,7 @@ try {
     );
 
     // 4. 验证当 install/extra/ 不存在时返回成功且不创建目标目录
-    $nonexistentModule = '__nonexistent_mod_' . getmypid();
+    $nonexistentModule = 'nonexistent_mod_' . getmypid();
     $nonexistentDesDir = $extraRootDir . '/' . strtolower($nonexistentModule) . '/';
     $nonexistentRes = $installer->_copyResource($nonexistentModule);
     assertModuleInstallerUnusedUse(

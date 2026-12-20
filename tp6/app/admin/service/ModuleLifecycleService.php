@@ -24,10 +24,12 @@ class ModuleLifecycleService extends BaseService implements ModuleLifecycle
      */
     public function install($module)
     {
-        $moduleName = strtolower($module);
-        if (empty($moduleName)) {
-            return self::createReturn(false, null, '参数异常');
+        try {
+            $moduleName = ModuleService::assertValidModuleName($module);
+        } catch (\InvalidArgumentException $e) {
+            return self::createReturn(false, null, $e->getMessage());
         }
+
         $installer = new ModuleInstaller($moduleName);
         return $installer->run();
     }
@@ -35,18 +37,21 @@ class ModuleLifecycleService extends BaseService implements ModuleLifecycle
     /**
      * 卸载模块
      *
-     * @param string $module
+     * @param string $module          模块名
+     * @param bool   $allowCoreModule 是否允许卸载核心/系统模块（仅限安装失败回滚等内部流程显式开启）
      *
      * @return array
      * @throws \think\db\exception\DbException
      */
-    public function uninstall($module)
+    public function uninstall($module, bool $allowCoreModule = false)
     {
-        $moduleName = strtolower($module);
-        if (empty($moduleName)) {
-            return self::createReturn(false, null, '参数异常');
+        try {
+            $moduleName = ModuleService::assertValidModuleName($module);
+        } catch (\InvalidArgumentException $e) {
+            return self::createReturn(false, null, $e->getMessage());
         }
-        $installer = new ModuleUninstaller($moduleName);
-        return $installer->run();
+
+        $uninstaller = new ModuleUninstaller($moduleName);
+        return $uninstaller->run($allowCoreModule);
     }
 }
