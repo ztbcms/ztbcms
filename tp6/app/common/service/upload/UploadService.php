@@ -239,7 +239,11 @@ class UploadService extends BaseService
     }
 
     /**
-     * 单次消费直传票据（读取并删除缓存键）
+     * 单次原子消费直传票据（先读取载荷，再以底层 delete 返回值作为唯一消费权判定）
+     *
+     * ThinkPHP 默认 Cache::pull() 为 get + delete 两步且忽略 delete 返回值，高并发下存在重复消费窗口；
+     * File 驱动的 unlink() 与 Redis 驱动的 DEL 命令在并发下仅对成功删除的那一个调用返回 true，
+     * 据此确保同一票据仅允许单个请求取得消费权。
      *
      * @param string $ticket 直传票据
      * @return array|null
@@ -249,8 +253,23 @@ class UploadService extends BaseService
         if (!self::isValidDirectUploadTicketFormat($ticket)) {
             return null;
         }
-        $payload = Cache::pull(self::DIRECT_UPLOAD_TICKET_PREFIX . $ticket);
-        return is_array($payload) ? $payload : null;
+        $cacheKey = self::DIRECT_UPLOAD_TICKET_PREFIX . $ticket;
+        $payload = Cache::get($cacheKey);
+        if (!is_array($payload)) {
+            return null;
+        }
+
+        try {
+            $deleted = @Cache::delete($cacheKey);
+        } catch (\Throwable $e) {
+            $deleted = false;
+        }
+
+        if ($deleted !== true) {
+            return null;
+        }
+
+        return $payload;
     }
 
     /**

@@ -71,7 +71,7 @@
                     type="primary"
                     @click="startDirectUpload"
                     :loading="uploading"
-                    :disabled="!selectedFile || !credential || !flowReady">
+                    :disabled="!selectedFile || !flowReady">
                     {{ uploading ? '上传中...' : '开始直传' }}
                 </el-button>
                 <el-button @click="refreshCredential">刷新凭证</el-button>
@@ -380,7 +380,7 @@ class DirectUploader {
                 if (xhr.status === 200) {
                     const res = JSON.parse(xhr.responseText);
                     if (res.status) {
-                        resolve(res);
+                        resolve(res.data || {});
                     } else {
                         reject(new Error(res.msg || '上传失败'));
                     }
@@ -695,6 +695,11 @@ uploader.upload(file, (percent) => {
                             result = await this.saveUploadRecord(result);
 
                             this.uploadResult = result;
+                            // 云存储直传票据为一次性消费，保存成功后清除已消费凭证，确保再次上传时申请全新票据与对象键
+                            if (this.credential && this.credential.upload_ticket) {
+                                this.credential = null;
+                                this.driverChecked = false;
+                            }
                             this.$message.success('上传成功');
                         } catch (e) {
                             this.$message.error('上传失败: ' + e.message);

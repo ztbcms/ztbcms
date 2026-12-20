@@ -654,11 +654,163 @@ try {
         ->count();
     assertIdorSame(0, (int) $invalidDriverCount, 'attachment 表中不应写入任何非法 driver');
 
-    // ==================== 5. 前端直传视图已传递 upload_ticket ====================
+    // ==================== 5. Qiniu 合法直传闭环、票据过期、跨用户附件冲突与多进程并发原子消费 ====================
+    // 5.1 Qiniu 合法直传完整闭环（签发 -> 存在性核验 -> 消费入库 -> 重放拒绝）
+    bindApiRequest($app, [
+        'filename' => 'qiniu_doc.pdf',
+        'driver'   => 'Qiniu',
+        'module'   => 'file',
+    ], $victimAuth, 'GET');
+    $qiniuCred = $api->getDirectUploadCredential()->getData();
+    assertIdorSame(true, $qiniuCred['status'] ?? false, 'Qiniu 获取直传凭证应成功');
+    $qiniuKey = (string) ($qiniuCred['data']['object_key'] ?? '');
+    $qiniuTicket = (string) ($qiniuCred['data']['upload_ticket'] ?? '');
+    assertIdorTrue($qiniuKey !== '' && UploadService::isValidDirectUploadTicketFormat($qiniuTicket), 'Qiniu 凭证应包含 object_key 与 upload_ticket');
+    $qiniuMock->existingObjects[$qiniuKey] = true;
+
+    bindApiRequest($app, [
+        'filepath'      => $qiniuKey,
+        'filename'      => 'qiniu_doc.pdf',
+        'filesize'      => 4096,
+        'module'        => 'file',
+        'is_private'    => 1,
+        'driver'        => 'Qiniu',
+        'upload_ticket' => $qiniuTicket,
+    ], $victimAuth);
+    $qiniuSaveRes = $api->saveDirectUploadRecord()->getData();
+    assertIdorSame(true, $qiniuSaveRes['status'] ?? false, 'Qiniu 合法直传记录保存应成功');
+    assertIdorSame(1, $qiniuMock->privateUrlSignCount, 'Qiniu 应签发 1 次私有下载链接');
+
+    // Qiniu 重放拒绝
+    bindApiRequest($app, [
+        'filepath'      => $qiniuKey,
+        'filename'      => 'qiniu_doc.pdf',
+        'filesize'      => 4096,
+        'module'        => 'file',
+        'is_private'    => 1,
+        'driver'        => 'Qiniu',
+        'upload_ticket' => $qiniuTicket,
+    ], $victimAuth);
+    assertIdorSame(false, $api->saveDirectUploadRecord()->getData()['status'] ?? true, 'Qiniu 票据消费后应拒绝重放');
+    assertIdorSame(1, $qiniuMock->privateUrlSignCount, 'Qiniu 重放被拒时不得再次签发私有链接');
+
+    // 5.2 票据过期应被拒绝，且不签发 URL、不入库
+    $expiredTicket = UploadService::issueDirectUploadTicket(100, 'user', 'Aliyun', 'file/2026/12/20/expired_case.pdf', 'file', 1);
+    $aliyunMock->existingObjects['file/2026/12/20/expired_case.pdf'] = true;
+    $signCountBeforeExpired = $aliyunMock->privateUrlSignCount;
+    $attCountBeforeExpired = (int) Db::name('attachment')->count();
+    sleep(2);
+    bindApiRequest($app, [
+        'filepath'      => 'file/2026/12/20/expired_case.pdf',
+        'filename'      => 'expired_case.pdf',
+        'filesize'      => 256,
+        'module'        => 'file',
+        'is_private'    => 1,
+        'driver'        => 'Aliyun',
+        'upload_ticket' => $expiredTicket,
+    ], $victimAuth);
+    assertIdorSame(false, $api->saveDirectUploadRecord()->getData()['status'] ?? true, '过期票据必须被拒绝');
+    assertIdorSame($signCountBeforeExpired, $aliyunMock->privateUrlSignCount, '过期票据不得触发私有 URL 签发');
+    assertIdorSame($attCountBeforeExpired, (int) Db::name('attachment')->count(), '过期票据不得写入附件表');
+
+    // 5.3 数据库已存在其他用户的同 driver/filepath 附件时拒绝领取，且不销毁合法票据
+    $collisionPath = 'file/2026/12/20/owned_by_victim.pdf';
+    $aliyunMock->existingObjects[$collisionPath] = true;
+    Db::name('attachment')->insert([
+        'module'      => 'file',
+        'filename'    => 'owned_by_victim.pdf',
+        'filepath'    => $collisionPath,
+        'fileurl'     => 'https://private.example.test/' . $collisionPath,
+        'filethumb'   => UploadService::FILE_THUMB_ARRAY['pdf'],
+        'filesize'    => 100,
+        'fileext'     => 'pdf',
+        'is_private'  => 1,
+        'user_id'     => 100,
+        'user_type'   => 'user',
+        'group_id'    => 0,
+        'upload_ip'   => '127.0.0.1',
+        'hash'        => md5($collisionPath),
+        'driver'      => 'Aliyun',
+        'create_time' => time(),
+        'update_time' => time(),
+        'delete_time' => 0,
+    ]);
+    $collisionTicket = UploadService::issueDirectUploadTicket(200, 'user', 'Aliyun', $collisionPath, 'file', 600);
+    bindApiRequest($app, [
+        'filepath'      => $collisionPath,
+        'filename'      => 'owned_by_victim.pdf',
+        'filesize'      => 100,
+        'module'        => 'file',
+        'is_private'    => 1,
+        'driver'        => 'Aliyun',
+        'upload_ticket' => $collisionTicket,
+    ], $attackerAuth);
+    assertIdorSame(false, $api->saveDirectUploadRecord()->getData()['status'] ?? true, '已归属他人的附件记录必须拒绝跨用户领取');
+    assertIdorSame($signCountBeforeExpired, $aliyunMock->privateUrlSignCount, '归属冲突时不得签发私有 URL');
+    assertIdorTrue(UploadService::inspectDirectUploadTicket($collisionTicket) !== null, '归属冲突拦截后不应销毁票据');
+
+    // 5.4 多进程真实并发消费同一文件缓存票据：严格仅 1 个进程成功取得消费权
+    $concurrentTicket = UploadService::issueDirectUploadTicket(100, 'user', 'Aliyun', 'file/2026/12/20/race.pdf', 'file', 600);
+    $workerScript = $tmpRoot . 'consume_worker.php';
+    $autoloadPath = var_export(dirname(__DIR__) . '/vendor/autoload.php', true);
+    $helperPath = var_export(__DIR__ . '/helpers/TestCacheHelper.php', true);
+    $tp6RootPath = var_export(dirname(__DIR__), true);
+    $cacheDirExport = var_export($cacheDir, true);
+    $workerCode = <<<PHP
+<?php
+require {$autoloadPath};
+require_once {$helperPath};
+\$app = new think\\App({$tp6RootPath});
+\$app->initialize();
+configureIsolatedTestFileCache({$cacheDirExport});
+\$ticket = \$argv[1];
+\$startAt = (float) \$argv[2];
+while (microtime(true) < \$startAt) {
+    usleep(1000);
+}
+\$res = app\\common\\service\\upload\\UploadService::consumeDirectUploadTicket(\$ticket);
+echo is_array(\$res) ? "CONSUMED" : "REJECTED";
+PHP;
+    file_put_contents($workerScript, $workerCode);
+
+    $startAt = sprintf('%.6f', microtime(true) + 0.35);
+    $procs = [];
+    $pipesList = [];
+    for ($i = 0; $i < 4; $i++) {
+        $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($workerScript) . ' ' . escapeshellarg($concurrentTicket) . ' ' . escapeshellarg($startAt);
+        $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        assertIdorTrue(is_resource($proc), '并发消费测试子进程启动失败');
+        $procs[$i] = $proc;
+        $pipesList[$i] = $pipes;
+    }
+
+    $consumedCount = 0;
+    $rejectedCount = 0;
+    foreach ($procs as $i => $proc) {
+        $stdout = trim((string) stream_get_contents($pipesList[$i][1]));
+        fclose($pipesList[$i][1]);
+        fclose($pipesList[$i][2]);
+        $code = proc_close($proc);
+        assertIdorSame(0, $code, "并发消费子进程 #{$i} 应正常退出");
+        if ($stdout === 'CONSUMED') {
+            $consumedCount++;
+        } elseif ($stdout === 'REJECTED') {
+            $rejectedCount++;
+        } else {
+            throw new RuntimeException("并发消费子进程 #{$i} 输出异常: " . $stdout);
+        }
+    }
+    assertIdorSame(1, $consumedCount, '4 个并发进程同时消费同一票据，严格仅允许 1 个成功');
+    assertIdorSame(3, $rejectedCount, '其余 3 个并发进程必须被拒绝');
+
+    // ==================== 6. 前端直传视图已传递 upload_ticket 且清除已消费云凭证 ====================
     $panelView = (string) file_get_contents(dirname(__DIR__) . '/app/admin/view/upload/panel/index.php');
     $demoView = (string) file_get_contents(dirname(__DIR__) . '/app/demo/view/admin/upload/direct_upload_demo.php');
     assertIdorTrue(strpos($panelView, 'upload_ticket:') !== false, '后台上传面板视图必须向 /api/upload/record 传递 upload_ticket');
     assertIdorTrue(strpos($demoView, 'upload_ticket:') !== false, '直传示例视图必须向 /api/upload/record 传递 upload_ticket');
+    assertIdorTrue(strpos($demoView, 'this.credential = null;') !== false, '直传示例保存成功后必须清除已消费的云存储 credential');
+    assertIdorTrue(strpos($demoView, ':disabled="!selectedFile || !flowReady"') !== false, '直传示例清除已消费 credential 后开始上传按钮仍可触发重新申请凭证');
+    assertIdorTrue(strpos($demoView, 'resolve(res.data || {});') !== false, '直传示例文档 Local 分支应透传 res.data');
 
     echo "ALL TESTS PASSED: api_upload_direct_record_idor_test\n";
 } catch (\Throwable $e) {
