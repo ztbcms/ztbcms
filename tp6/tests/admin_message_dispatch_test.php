@@ -14,6 +14,7 @@ require_once __DIR__ . '/helpers/TestCacheHelper.php';
 
 $app = new App(dirname(__DIR__));
 $app->initialize();
+$app->http->name('admin');
 
 error_reporting(E_ALL);
 

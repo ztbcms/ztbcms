@@ -305,6 +305,7 @@ try {
         }
     };
     $app->initialize();
+    $app->http->name('admin');
     configureIsolatedTestFileCache($cachePath);
     $cacheConfigured = true;
 
