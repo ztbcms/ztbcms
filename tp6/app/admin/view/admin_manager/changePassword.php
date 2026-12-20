@@ -42,7 +42,7 @@
             el: '#app',
             data: {
                 form: {
-                    username: '{$user.username}',
+                    username: {:json_encode((string) ($user['username'] ?? ''), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)},
                     password: '',
                     new_password: '',
                     new_pwdconfirm: '',
