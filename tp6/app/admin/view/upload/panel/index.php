@@ -337,7 +337,8 @@
                                     'Authorization': 'Bearer ' + that.jwtToken
                                 },
                                 data: {
-                                    filename: fileName
+                                    filename: fileName,
+                                    module: that.group_type
                                 },
                                 success: function(res) {
                                     if (res.status && res.data) {
@@ -472,7 +473,8 @@
                                     module: that.group_type,
                                     group_id: that.uploadData.group_id === 'all' ? 0 : that.uploadData.group_id,
                                     is_private: that.uploadData.is_private,
-                                    driver: credential && credential.driver ? credential.driver : ''
+                                    driver: credential && credential.driver ? credential.driver : '',
+                                    upload_ticket: (result && result.upload_ticket) ? result.upload_ticket : ((credential && credential.upload_ticket) ? credential.upload_ticket : '')
                                 },
                                 success: function(res) {
                                     if (res.status) {

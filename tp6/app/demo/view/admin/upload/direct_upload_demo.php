@@ -273,7 +273,8 @@ POST /api/upload/record
     "filesize": 102400,
     "fileext": "jpg",
     "module": "image",  // image/video/file
-    "is_private": 0     // 0=公开, 1=私有
+    "is_private": 0,    // 0=公开, 1=私有
+    "upload_ticket": "服务端签发的一次性直传票据"
 }
 
 // 响应
@@ -349,7 +350,9 @@ class DirectUploader {
                 filesize: file.size,
                 fileext: credential.fileext,
                 module: credential.module,
-                is_private: 0
+                is_private: 0,
+                driver: credential.driver,
+                upload_ticket: result.upload_ticket || credential.upload_ticket || ''
             })
         });
 
@@ -857,7 +860,8 @@ uploader.upload(file, (percent) => {
                                     fileext: ext,
                                     module: module,
                                     is_private: 0,
-                                    driver: (that.credential && that.credential.driver) ? that.credential.driver : (that.selectedDriver || '')
+                                    driver: (that.credential && that.credential.driver) ? that.credential.driver : (that.selectedDriver || ''),
+                                    upload_ticket: (result && result.upload_ticket) ? result.upload_ticket : ((that.credential && that.credential.upload_ticket) ? that.credential.upload_ticket : '')
                                 },
                                 success: function(res) {
                                     if (res.status) {
