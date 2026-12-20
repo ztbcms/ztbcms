@@ -125,14 +125,12 @@ class Module extends AdminController
             return self::returnMethodNotAllowedJson('POST');
         }
         $rawModule = Request::post('module', '');
-        try {
-            $moduleName = ModuleService::assertValidModuleName($rawModule);
-        } catch (\InvalidArgumentException $e) {
-            return self::makeJsonReturn(false, null, $e->getMessage());
+        $moduleService = new ModuleService();
+        $checkRes = $moduleService->checkUninstallAllowed($rawModule);
+        if (!$checkRes['status']) {
+            return json($checkRes);
         }
-        if (ModuleService::isSystemModule($moduleName)) {
-            return self::makeJsonReturn(false, null, "核心系统模块 {$moduleName} 禁止卸载");
-        }
+        $moduleName = $checkRes['data']['module'];
         UserOperateLogService::addUserOperateLog([
             'source_type' => 'admin_module',
             'source'      => $moduleName,

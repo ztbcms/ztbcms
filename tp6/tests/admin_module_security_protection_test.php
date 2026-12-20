@@ -6,8 +6,11 @@ use app\admin\command\ModuleInstallCommand;
 use app\admin\command\ModuleUninstallCommand;
 use app\admin\controller\Module as ModuleController;
 use app\admin\libs\module\ModuleInstaller;
+use app\admin\libs\module\ModuleMenuSynchronizer;
 use app\admin\libs\module\ModuleUninstaller;
 use app\admin\service\ModuleService;
+use app\common\contract\ModuleLifecycle;
+use app\install\service\InstallService;
 use think\App;
 use think\console\Input;
 use think\console\Output;
@@ -84,19 +87,33 @@ $suffix = getmypid() . '_' . substr(bin2hex(random_bytes(4)), 0, 6);
 $tmpRuntimeDir = sys_get_temp_dir() . '/ztbcms_mod_sec_' . $suffix . DIRECTORY_SEPARATOR;
 $outsideTargetDir = sys_get_temp_dir() . '/ztbcms_mod_sec_outside_' . $suffix;
 $customCoreMod = 'tmpcoremod_' . $suffix;
+$missingCfgCoreMod = 'tmpmissingcore_' . $suffix;
 $normalMod = 'tmpnormalmod_' . $suffix;
 $symlinkMod = 'tmpsymlinkmod_' . $suffix;
+$nestedSymMod = 'tmpnestedsym_' . $suffix;
+$badCopyMod = 'tmpbadcopy_' . $suffix;
+$evilLinkMod = 'tmpevillink_' . $suffix;
 
 $customCoreDir = dirname(__DIR__) . '/app/' . $customCoreMod;
 $normalModDir = dirname(__DIR__) . '/app/' . $normalMod;
+$nestedSymModDir = dirname(__DIR__) . '/app/' . $nestedSymMod;
+$badCopyModDir = dirname(__DIR__) . '/app/' . $badCopyMod;
+$evilLinkModDir = dirname(__DIR__) . '/app/' . $evilLinkMod;
 $extraBaseDir = dirname(__DIR__) . '/public/statics/extra';
 $extraBaseExisted = is_dir($extraBaseDir);
 $symlinkExtraPath = $extraBaseDir . '/' . $symlinkMod;
+$nestedSymExtraDir = $extraBaseDir . '/' . $nestedSymMod;
+$badCopyExtraDir = $extraBaseDir . '/' . $badCopyMod;
 $normalExtraDir = $extraBaseDir . '/' . $normalMod;
+$evilIncludeFlag = $tmpRuntimeDir . 'evil_included.flag';
+$evilConfigExternal = $outsideTargetDir . '/evil_config.php';
+$evilMenuExternal = $outsideTargetDir . '/evil_menu.php';
 
 @mkdir($tmpRuntimeDir . 'cache', 0777, true);
 @mkdir($outsideTargetDir, 0777, true);
 file_put_contents($outsideTargetDir . '/sentinel.txt', 'must-survive');
+file_put_contents($evilConfigExternal, "<?php file_put_contents(" . var_export($evilIncludeFlag, true) . ", 'config'); return ['module' => '{$evilLinkMod}', 'modulename' => 'Evil', 'version' => '1.0.0'];");
+file_put_contents($evilMenuExternal, "<?php file_put_contents(" . var_export($evilIncludeFlag, true) . ", 'menu'); return [];");
 
 $exitCode = 0;
 
@@ -171,6 +188,23 @@ try {
     @mkdir($normalModDir, 0755, true);
     file_put_contents($normalModDir . '/Config.inc.php', "<?php return ['module' => '{$normalMod}', 'modulename' => '普通测试模块', 'version' => '1.0.0', 'iscore' => 0];");
 
+    // 嵌套符号链接卸载测试模块
+    @mkdir($nestedSymModDir, 0755, true);
+    file_put_contents($nestedSymModDir . '/Config.inc.php', "<?php return ['module' => '{$nestedSymMod}', 'modulename' => '嵌套软链测试模块', 'version' => '1.0.0', 'iscore' => 0];");
+    @mkdir($nestedSymExtraDir . '/sub', 0755, true);
+    file_put_contents($nestedSymExtraDir . '/keep.js', 'keep');
+    symlink($outsideTargetDir, $nestedSymExtraDir . '/sub/evil_link');
+
+    // 嵌套源符号链接安装测试模块（验证 _copyResource 拦截并触发安装回滚）
+    @mkdir($badCopyModDir . '/install/extra/sub', 0755, true);
+    file_put_contents($badCopyModDir . '/Config.inc.php', "<?php return ['module' => '{$badCopyMod}', 'modulename' => '源软链测试模块', 'version' => '1.0.0', 'adaptation' => '', 'iscore' => 0];");
+    symlink($outsideTargetDir, $badCopyModDir . '/install/extra/sub/escape_link');
+
+    // 越界符号链接 Config.inc.php / install/Menu.php 测试模块
+    @mkdir($evilLinkModDir . '/install', 0755, true);
+    symlink($evilConfigExternal, $evilLinkModDir . '/Config.inc.php');
+    symlink($evilMenuExternal, $evilLinkModDir . '/install/Menu.php');
+
     @mkdir($extraBaseDir, 0755, true);
     @mkdir($normalExtraDir, 0755, true);
     file_put_contents($normalExtraDir . '/demo.js', 'console.log(1);');
@@ -182,16 +216,21 @@ try {
         ['module' => 'Common', 'modulename' => '公共模块', 'iscore' => 1, 'installtime' => $now],
         ['module' => 'Install', 'modulename' => '安装向导', 'iscore' => 1, 'installtime' => $now],
         ['module' => ucwords($customCoreMod), 'modulename' => '自定义核心模块', 'iscore' => 1, 'installtime' => $now],
+        ['module' => ucwords($missingCfgCoreMod), 'modulename' => '无配置核心模块', 'iscore' => 1, 'installtime' => $now],
+        ['module' => ucwords($nestedSymMod), 'modulename' => '嵌套软链测试模块', 'iscore' => 0, 'installtime' => $now],
+        ['module' => ucwords($evilLinkMod), 'modulename' => '越界配置模块', 'iscore' => 0, 'installtime' => $now],
         ['module' => ucwords($normalMod), 'modulename' => '普通测试模块', 'iscore' => 0, 'installtime' => $now],
     ]);
     Db::name('menu')->insertAll([
         ['name' => '后台首页', 'app' => 'admin', 'controller' => 'Main', 'action' => 'index'],
         ['name' => '自定义核心页', 'app' => $customCoreMod, 'controller' => 'Index', 'action' => 'index'],
+        ['name' => '嵌套软链模块页', 'app' => $nestedSymMod, 'controller' => 'Index', 'action' => 'index'],
         ['name' => '普通模块页', 'app' => $normalMod, 'controller' => 'Index', 'action' => 'index'],
     ]);
     Db::name('access')->insertAll([
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'Main', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => $customCoreMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
+        ['role_id' => 2, 'app' => $nestedSymMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
         ['role_id' => 2, 'app' => $normalMod, 'controller' => 'Index', 'action' => 'index', 'status' => 1],
     ]);
 
@@ -257,14 +296,45 @@ try {
     assertModSecSame(false, $validInstaller->_installMenu('../admin', [])['status'] ?? true, '_installMenu 必须拒绝非法模块名');
     assertModSecSame(false, $validInstaller->_copyResource('../admin')['status'] ?? true, '_copyResource 必须拒绝非法模块名');
 
-    // 符号链接静态资源目录删除保护
+    // 符号链接静态资源目录删除保护（顶层 + 嵌套软链 + 卸载失败不删库记录）
     $validUninstaller = new ModuleUninstaller($symlinkMod);
     $symRes = $validUninstaller->_removeResource($symlinkMod);
-    assertModSecSame(false, $symRes['status'] ?? true, '_removeResource 必须拒绝删除符号链接目录');
-    assertModSecTrue(is_file($outsideTargetDir . '/sentinel.txt'), '符号链接指向的外部目录及文件必须完好无损');
+    assertModSecSame(false, $symRes['status'] ?? true, '_removeResource 必须拒绝删除顶层符号链接目录');
+    assertModSecTrue(is_file($outsideTargetDir . '/sentinel.txt'), '顶层符号链接指向的外部目录及文件必须完好无损');
+
+    $nestedUninst = new ModuleUninstaller($nestedSymMod);
+    $nestedRes = $nestedUninst->run();
+    assertModSecSame(false, $nestedRes['status'] ?? true, '包含嵌套符号链接的模块卸载必须拒绝并返回失败');
+    assertModSecTrue(is_file($outsideTargetDir . '/sentinel.txt'), '嵌套符号链接指向的外部文件绝不可被删除');
+    assertModSecTrue(is_file($nestedSymExtraDir . '/keep.js'), '整树预检拒绝时不应发生半途部分删除');
+    assertModSecSame(1, (int) Db::name('module')->where('module', ucwords($nestedSymMod))->count(), '资源校验失败时不得提前删除 module 安装记录');
+    assertModSecSame(1, (int) Db::name('menu')->where('app', $nestedSymMod)->count(), '资源校验失败时不得提前删除 menu 记录');
+
+    // 直接调用 _delDir（无边界模式）删除含子符号链接的临时目录时，仅解除链接绝不删除外部目录内容
+    $standaloneDelDir = $tmpRuntimeDir . 'standalone_del';
+    @mkdir($standaloneDelDir, 0755, true);
+    symlink($outsideTargetDir, $standaloneDelDir . '/out_link');
+    $standaloneDelRes = $validInstaller->_delDir($standaloneDelDir);
+    assertModSecSame(true, $standaloneDelRes['status'] ?? false, '_delDir 独立清理含链接临时目录应成功移除链接本身');
+    assertModSecTrue(is_file($outsideTargetDir . '/sentinel.txt'), '_delDir 绝不可跟随符号链接删除外部目标目录文件');
+
+    // 嵌套源符号链接复制拒绝与安装失败回滚
+    $badCopyRes = $moduleService->install($badCopyMod);
+    assertModSecSame(false, $badCopyRes['status'] ?? true, '源目录含嵌套符号链接时 ModuleInstaller::run() 必须返回失败');
+    assertModSecSame(false, is_dir($badCopyExtraDir), '源目录安全校验失败前不应创建目标静态资源目录');
+    assertModSecSame(0, (int) Db::name('module')->where('module', ucwords($badCopyMod))->count(), '资源复制失败后应回滚 module 表安装记录');
+
+    // getLocalModuleList / getModuleInfo / ModuleMenuSynchronizer 均拒绝越界符号链接 PHP 文件包含
+    $localList = $moduleService->getLocalModuleList()['data'] ?? [];
+    $localDirs = array_column($localList, 'module_dir');
+    assertModSecSame(false, in_array($evilLinkMod, $localDirs, true), 'getLocalModuleList 必须跳过 Config.inc.php 为符号链接的模块');
+    assertModSecSame(false, $moduleService->getModuleInfo($evilLinkMod)['status'] ?? true, 'getModuleInfo 必须拒绝符号链接 Config.inc.php');
+    $syncRes = (new ModuleMenuSynchronizer($evilLinkMod))->analyze();
+    assertModSecSame(false, $syncRes['status'] ?? true, 'ModuleMenuSynchronizer 必须拒绝符号链接 install/Menu.php');
+    assertModSecSame(false, file_exists($evilIncludeFlag), '越界符号链接 Config.inc.php 与 Menu.php 绝不可被 include 执行');
 
     // ==================== 3. 核心系统模块（admin/common/install）与 iscore=1 核心模块卸载保护 ====================
-    $protectedModules = ['admin', 'Admin', 'common', 'install', $customCoreMod];
+    $protectedModules = ['admin', 'Admin', 'common', 'install', $customCoreMod, $missingCfgCoreMod];
     $ctrlRef = new ReflectionClass(ModuleController::class);
     /** @var ModuleController $moduleCtrl */
     $moduleCtrl = $ctrlRef->newInstanceWithoutConstructor();
@@ -292,6 +362,7 @@ try {
     assertModSecSame(1, (int) Db::name('module')->where('module', 'Common')->count(), 'Common 模块记录必须完好');
     assertModSecSame(1, (int) Db::name('module')->where('module', 'Install')->count(), 'Install 模块记录必须完好');
     assertModSecSame(1, (int) Db::name('module')->where('module', ucwords($customCoreMod))->count(), 'iscore=1 自定义核心模块记录必须完好');
+    assertModSecSame(1, (int) Db::name('module')->where('module', ucwords($missingCfgCoreMod))->count(), '无 Config.inc.php 的 iscore=1 数据库核心模块记录必须完好');
     assertModSecSame(1, (int) Db::name('menu')->where('app', 'admin')->count(), 'admin 菜单记录必须完好');
     assertModSecSame(1, (int) Db::name('access')->where('app', 'admin')->count(), 'admin 权限记录必须完好');
     assertModSecSame(1, (int) Db::name('menu')->where('app', $customCoreMod)->count(), '自定义核心模块菜单必须完好');
@@ -332,11 +403,43 @@ try {
     assertModSecSame(0, (int) Db::name('module')->where('module', ucwords($customCoreMod))->count(), '显式回滚后核心模块记录应被清理');
     assertModSecSame(0, (int) Db::name('menu')->where('app', $customCoreMod)->count(), '显式回滚后核心模块菜单应被清理');
 
-    // 4.2 验证 InstallService::cleanupFailedInstall 源码显式传递 allowCoreModule=true
-    $installServiceSrc = (string) file_get_contents(dirname(__DIR__) . '/app/install/service/InstallService.php');
-    assertModSecTrue(
-        strpos($installServiceSrc, '->uninstall($module, true)') !== false,
-        'InstallService::cleanupFailedInstall 必须显式传递 allowCoreModule=true'
+    // 4.2 行为级验证 InstallService::cleanupFailedInstall 逆序清理并显式传递 allowCoreModule=true
+    $recordedCalls = [];
+    $spyLifecycle = new class($recordedCalls) implements ModuleLifecycle {
+        /** @var array */
+        public array $calls;
+
+        public function __construct(array &$calls)
+        {
+            $this->calls = &$calls;
+        }
+
+        public function install($module)
+        {
+            return ['status' => true, 'data' => null, 'msg' => 'ok'];
+        }
+
+        public function uninstall($module, bool $allowCoreModule = false)
+        {
+            $this->calls[] = ['module' => $module, 'allowCoreModule' => $allowCoreModule];
+            return ['status' => true, 'data' => null, 'msg' => 'ok'];
+        }
+    };
+    $app->instance(ModuleLifecycle::class, $spyLifecycle);
+    $installService = new InstallService();
+    $cleanupMethod = new ReflectionMethod(InstallService::class, 'cleanupFailedInstall');
+    $cleanupMethod->setAccessible(true);
+    $cleanupRes = $cleanupMethod->invoke($installService, [
+        'installed_modules' => ['common', 'admin'],
+    ]);
+    assertModSecSame(true, $cleanupRes['status'] ?? false, 'InstallService::cleanupFailedInstall 应执行成功');
+    assertModSecSame(
+        [
+            ['module' => 'admin', 'allowCoreModule' => true],
+            ['module' => 'common', 'allowCoreModule' => true],
+        ],
+        $recordedCalls,
+        'InstallService::cleanupFailedInstall 必须按逆序调用 uninstall 并显式传递 allowCoreModule=true'
     );
 
     // 4.3 普通非核心模块可通过默认路径正常卸载并清理静态资源
@@ -355,7 +458,12 @@ try {
     restore_error_handler();
     cleanupModSecDir($customCoreDir);
     cleanupModSecDir($normalModDir);
+    cleanupModSecDir($nestedSymModDir);
+    cleanupModSecDir($badCopyModDir);
+    cleanupModSecDir($evilLinkModDir);
     cleanupModSecDir($symlinkExtraPath);
+    cleanupModSecDir($nestedSymExtraDir);
+    cleanupModSecDir($badCopyExtraDir);
     cleanupModSecDir($normalExtraDir);
     if (!$extraBaseExisted && is_dir($extraBaseDir)) {
         @rmdir($extraBaseDir);

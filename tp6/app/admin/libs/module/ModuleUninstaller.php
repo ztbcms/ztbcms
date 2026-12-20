@@ -29,37 +29,43 @@ class ModuleUninstaller extends ModuleInstaller
     {
         $moduleName = ModuleService::assertValidModuleName($this->module);
 
-        // 核心系统模块保护：默认严禁卸载 admin / common / install
-        if (!$allowCoreModule && ModuleService::isSystemModule($moduleName)) {
-            return self::createReturn(false, null, "核心系统模块 {$moduleName} 禁止卸载");
-        }
-
         //设置脚本最大执行时间
         set_time_limit(0);
         $moduleService = new ModuleService();
-        //取得该模块数据库中记录的安装信息
-        $moduleInfoRes = $moduleService->getModuleInfo($moduleName);
-        $moduleInfo = is_array($moduleInfoRes['data'] ?? null) ? $moduleInfoRes['data'] : [];
 
-        // 数据库或配置文件标记 iscore == 1 的核心模块禁止卸载
-        if (!$allowCoreModule && (int) ($moduleInfo['iscore'] ?? 0) === 1) {
-            return self::createReturn(false, null, "核心模块 {$moduleName} 禁止卸载");
+        if (!$allowCoreModule) {
+            $checkRes = $moduleService->checkUninstallAllowed($moduleName);
+            if (!$checkRes['status']) {
+                return $checkRes;
+            }
+            $installedRecord = $checkRes['data']['record'] ?? null;
+        } else {
+            $installedRecord = $moduleService->findInstalledModuleRecord($moduleName);
         }
 
-        if (empty($moduleInfo['install_time'])) {
+        if (empty($installedRecord)) {
             return self::createReturn(true, null, '该模块未安装，无需卸载');
         }
 
-        //删除安装记录（兼容数据库小写及首字母大写存储）
+        // 先执行静态资源安全校验与移除，防止后续异常或路径非法时已破坏数据库记录
+        $resourceRes = $this->_removeResource($moduleName);
+        if (!$resourceRes['status']) {
+            return $resourceRes;
+        }
+
+        // 执行数据库卸载脚本并检查结果
+        $sqlRes = $this->_runSQL($moduleName, 'uninstall');
+        if (!$sqlRes['status']) {
+            return $sqlRes;
+        }
+
+        // 删除菜单与权限
+        $this->_uninstallMenu($moduleName);
+
+        // 最后删除安装记录（兼容数据库小写及首字母大写存储，确保前序失败可重试）
         Db::name('module')
             ->whereIn('module', array_values(array_unique([$moduleName, ucfirst($moduleName), ucwords($moduleName)])))
             ->delete();
-        //删除菜单项
-        $this->_uninstallMenu($moduleName);
-        //执行数据库卸载脚本
-        $this->_runSQL($moduleName, 'uninstall');
-        //静态资源移除
-        $this->_removeResource($moduleName);
 
         return self::createReturn(true, null, '卸载完成');
     }
@@ -83,7 +89,7 @@ class ModuleUninstaller extends ModuleInstaller
     }
 
     /**
-     * 安全删除模块静态资源（强制校验模块名白名单与 realpath 边界，拒绝符号链接越界）
+     * 安全删除模块静态资源（强制校验模块名白名单、顶层与嵌套符号链接及 realpath 边界）
      *
      * @param $moduleName
      * @return array
@@ -97,8 +103,16 @@ class ModuleUninstaller extends ModuleInstaller
         }
 
         $publicRoot = realpath(public_path());
-        $extraBase = realpath(public_path() . 'statics/extra');
-        if ($publicRoot === false || $extraBase === false) {
+        if ($publicRoot === false) {
+            return self::createReturn(false, null, '公共目录不可访问');
+        }
+        if (!$this->assertSafeDescendantPath($publicRoot, ['statics', 'extra', $moduleName])) {
+            return self::createReturn(false, null, '拒绝删除符号链接或越界静态资源目录');
+        }
+
+        $extraBasePath = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra';
+        $extraBase = realpath($extraBasePath);
+        if ($extraBase === false) {
             return self::createReturn(true, null, '静态资源目录不存在，无需清理');
         }
         if (strpos($extraBase, $publicRoot . DIRECTORY_SEPARATOR) !== 0) {
@@ -121,6 +135,11 @@ class ModuleUninstaller extends ModuleInstaller
             return self::createReturn(false, null, '静态资源目录路径越界');
         }
 
-        return $this->_delDir($realTarget);
+        // 删除前整树预检：确保目录内无任何嵌套符号链接或越界路径，避免半途删除
+        if (!$this->assertNoSymlinkInside($realTarget, $realTarget)) {
+            return self::createReturn(false, null, '静态资源目录内包含非法符号链接，已拒绝删除');
+        }
+
+        return $this->_delDir($realTarget, $realTarget);
     }
 }

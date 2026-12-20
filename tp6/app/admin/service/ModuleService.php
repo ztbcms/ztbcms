@@ -61,6 +61,100 @@ class ModuleService extends ModuleLifecycleService
     }
 
     /**
+     * 独立查询数据库中已安装的模块记录（不依赖 Config.inc.php 是否存在）
+     *
+     * @param string $module 模块名称
+     * @return array|null
+     */
+    public function findInstalledModuleRecord(string $module): ?array
+    {
+        try {
+            $moduleName = self::assertValidModuleName($module);
+        } catch (\InvalidArgumentException $e) {
+            return null;
+        }
+        $map = $this->getInstallModuleMap()['data'];
+        return isset($map[$moduleName]) && is_array($map[$moduleName]) ? $map[$moduleName] : null;
+    }
+
+    /**
+     * 统一校验模块是否允许执行常规卸载（拒绝非法名、系统模块及数据库/配置标记 iscore=1 的核心模块）
+     *
+     * @param mixed $module 模块名称
+     * @return array{status: bool, data: array|null, msg: string}
+     */
+    public function checkUninstallAllowed($module): array
+    {
+        try {
+            $moduleName = self::assertValidModuleName($module);
+        } catch (\InvalidArgumentException $e) {
+            return self::createReturn(false, null, $e->getMessage());
+        }
+        if (self::isSystemModule($moduleName)) {
+            return self::createReturn(false, null, "核心系统模块 {$moduleName} 禁止卸载");
+        }
+        $installedRecord = $this->findInstalledModuleRecord($moduleName);
+        if (!empty($installedRecord) && (int) ($installedRecord['iscore'] ?? 0) === 1) {
+            return self::createReturn(false, null, "核心模块 {$moduleName} 禁止卸载");
+        }
+        $configFile = self::resolveSafeModuleFile($moduleName, 'Config.inc.php');
+        if ($configFile !== null) {
+            $moduleConfig = include $configFile;
+            if (is_array($moduleConfig) && (int) ($moduleConfig['iscore'] ?? 0) === 1) {
+                return self::createReturn(false, null, "核心模块 {$moduleName} 禁止卸载");
+            }
+        }
+        return self::createReturn(true, ['module' => $moduleName, 'record' => $installedRecord], 'ok');
+    }
+
+    /**
+     * 统一解析并校验模块内部文件路径（强制要求真实路径严格位于 base_path()/<module>/ 下，拒绝符号链接越界）
+     *
+     * @param string $module       模块名称
+     * @param string $relativePath 相对模块目录的文件路径（如 Config.inc.php、install/Menu.php）
+     * @return string|null 合法存在的真实绝对路径；不存在或越界返回 null
+     */
+    public static function resolveSafeModuleFile(string $module, string $relativePath): ?string
+    {
+        try {
+            $moduleName = self::assertValidModuleName($module);
+        } catch (\InvalidArgumentException $e) {
+            return null;
+        }
+        $relativePath = ltrim(str_replace('\\', '/', trim($relativePath)), '/');
+        if ($relativePath === ''
+            || strpos($relativePath, '..') !== false
+            || preg_match('/[\x00-\x1F\x7F]/', $relativePath) === 1
+        ) {
+            return null;
+        }
+
+        $baseRoot = realpath(base_path());
+        if ($baseRoot === false) {
+            return null;
+        }
+        $moduleDir = base_path() . $moduleName;
+        if (is_link($moduleDir) || !is_dir($moduleDir)) {
+            return null;
+        }
+        $realModuleDir = realpath($moduleDir);
+        if ($realModuleDir === false || strpos($realModuleDir, $baseRoot . DIRECTORY_SEPARATOR) !== 0) {
+            return null;
+        }
+
+        $targetPath = $realModuleDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relativePath);
+        if (is_link($targetPath) || !is_file($targetPath)) {
+            return null;
+        }
+        $realTarget = realpath($targetPath);
+        if ($realTarget === false || strpos($realTarget, $realModuleDir . DIRECTORY_SEPARATOR) !== 0) {
+            return null;
+        }
+
+        return $realTarget;
+    }
+
+    /**
      * 是否已安装
      *
      * @param $module
@@ -178,20 +272,18 @@ class ModuleService extends ModuleLifecycleService
             return self::createReturn(false, null, $e->getMessage());
         }
 
-        $baseRoot = realpath(base_path());
-        $config_file = base_path() . $moduleName . '/Config.inc.php';
-        if ($baseRoot === false || !is_file($config_file)) {
+        $realConfigFile = self::resolveSafeModuleFile($moduleName, 'Config.inc.php');
+        if ($realConfigFile === null) {
             return self::createReturn(false, null, '找不到模块配置文件');
-        }
-        $realConfigFile = realpath($config_file);
-        if ($realConfigFile === false || strpos($realConfigFile, $baseRoot . DIRECTORY_SEPARATOR) !== 0) {
-            return self::createReturn(false, null, '模块配置文件路径非法');
         }
 
         $moduleConfig = include $realConfigFile;
+        if (!is_array($moduleConfig)) {
+            return self::createReturn(false, null, '模块配置文件格式异常');
+        }
         $depend = [];
         // 适配部分依赖没有写明版本，默认 ^1.0.0
-        if (isset($moduleConfig['depend'])) {
+        if (isset($moduleConfig['depend']) && is_array($moduleConfig['depend'])) {
             foreach ($moduleConfig['depend'] as $key => $value) {
                 if (is_int($key)) {
                     // 没有指定版本
@@ -204,13 +296,12 @@ class ModuleService extends ModuleLifecycleService
         $moduleConfig['depend_list'] = $depend;
         $moduleConfig['module'] = $moduleName;
         $moduleConfig['install_time'] = '';
-        $installedMap = $this->getInstallModuleMap()['data'];
-        $moduleInfo = $installedMap[$moduleName] ?? null;
+        $moduleInfo = $this->findInstalledModuleRecord($moduleName);
         if (!empty($moduleInfo) && isset($moduleInfo['installtime'])) {
             $moduleConfig['install_time'] = date('Y-m-d H:i', $moduleInfo['installtime']);
         }
         if (!empty($moduleInfo) && isset($moduleInfo['iscore'])) {
-            $moduleConfig['iscore'] = max((int) ($moduleConfig['iscore'] ?? 0), (int) $moduleInfo['iscore']);
+            $moduleConfig['iscore'] = ((int) $moduleInfo['iscore'] === 1 || (int) ($moduleConfig['iscore'] ?? 0) === 1) ? 1 : 0;
         }
         return self::createReturn(true, $moduleConfig);
     }
@@ -230,23 +321,31 @@ class ModuleService extends ModuleLifecycleService
         $dirs_arr = [];
 
         foreach ($dirs as $path) {
-            if (is_dir($path)) {
-                //目录名称
-                $pathName = basename($path);
-                //系统模块隐藏
-                if (in_array($pathName, self::SystemModuleList)) {
-                    continue;
-                }
-                $dirs_arr[$pathName] = $path.'/Config.inc.php';
+            if (is_link($path) || !is_dir($path)) {
+                continue;
+            }
+            //目录名称
+            $pathName = basename($path);
+            try {
+                $normalizedName = self::assertValidModuleName($pathName);
+            } catch (\InvalidArgumentException $e) {
+                continue;
+            }
+            //系统模块隐藏
+            if (self::isSystemModule($normalizedName)) {
+                continue;
+            }
+            $safeConfigFile = self::resolveSafeModuleFile($normalizedName, 'Config.inc.php');
+            if ($safeConfigFile !== null) {
+                $dirs_arr[$normalizedName] = $safeConfigFile;
             }
         }
 
         $installedModuleMap = $this->getInstallModuleMap()['data'];
         $moduleList = [];
-        foreach ($dirs_arr as $moduleName => $moduleFilePath) {
-            $moduleDir = strtolower($moduleName);
-            $moduleName = ucwords($moduleName);
-            $moduleInfo = isset($installedModuleMap[strtolower($moduleName)]) ? $installedModuleMap[strtolower($moduleName)] : null;
+        foreach ($dirs_arr as $moduleDir => $moduleFilePath) {
+            $moduleName = ucwords($moduleDir);
+            $moduleInfo = isset($installedModuleMap[$moduleDir]) ? $installedModuleMap[$moduleDir] : null;
             $config = array(
                 //真实模块目录
                 'module_dir'   => $moduleDir,
@@ -281,9 +380,9 @@ class ModuleService extends ModuleLifecycleService
                 // 安装时间
                 'install_time' => $moduleInfo && isset($moduleInfo['installtime']) ? date('Y-m-d H:i', $moduleInfo['installtime']) : ''
             );
-            // Config.inc.php 存在才认为是模块
-            if (is_file($moduleFilePath)) {
-                $moduleConfig = include $moduleFilePath;
+            // Config.inc.php 存在且已通过安全路径校验才认为是模块
+            $moduleConfig = include $moduleFilePath;
+            if (is_array($moduleConfig)) {
                 $moduleList[] = array_merge($config, $moduleConfig);
             }
         }

@@ -85,6 +85,15 @@ try {
         ],
     ], 'database');
 
+    \think\facade\Db::execute('CREATE TABLE module (
+        module VARCHAR(64) PRIMARY KEY,
+        modulename VARCHAR(64) NOT NULL DEFAULT "",
+        iscore INTEGER NOT NULL DEFAULT 0,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        version VARCHAR(32) NOT NULL DEFAULT "",
+        installtime INTEGER NOT NULL DEFAULT 0
+    )');
+
     // 3. 验证 ModuleInstaller::run 与 ModuleUninstaller::run 正常向下执行，不会触发 Call to undefined method
     $installer = new ModuleInstaller('nonexistent_test_module');
     $installRes = $installer->run();

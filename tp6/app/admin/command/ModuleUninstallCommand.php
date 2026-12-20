@@ -27,16 +27,13 @@ class ModuleUninstallCommand extends Command
     protected function execute(Input $input, Output $output)
     {
         $rawModule = $input->getArgument('module_name');
-        try {
-            $moduleName = ModuleService::assertValidModuleName($rawModule);
-        } catch (\InvalidArgumentException $e) {
-            $output->writeln("<error>{$e->getMessage()}</error>");
+        $service = new ModuleService();
+        $checkRes = $service->checkUninstallAllowed($rawModule);
+        if (!$checkRes['status']) {
+            $output->writeln("<error>{$checkRes['msg']}</error>");
             return 1;
         }
-        if (ModuleService::isSystemModule($moduleName)) {
-            $output->writeln("<error>核心系统模块 {$moduleName} 禁止卸载</error>");
-            return 1;
-        }
+        $moduleName = $checkRes['data']['module'];
 
         // 交互确认
         if (!$input->getOption('force')) {

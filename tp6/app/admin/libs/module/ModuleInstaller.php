@@ -117,7 +117,11 @@ class ModuleInstaller extends BaseService
         }
 
         //静态资源文件
-        $this->_copyResource($moduleName);
+        $res = $this->_copyResource($moduleName);
+        if (!$res['status']) {
+            $this->_installRollback($moduleName);
+            return $res;
+        }
 
         return self::createReturn(true, null, '安装完成');
     }
@@ -142,15 +146,14 @@ class ModuleInstaller extends BaseService
             return self::createReturn(false, null, '非法的脚本目录');
         }
         $fileName = ucfirst("{$moduleName}.sql"); //文件需要首字母大写
-        //sql文件
-        $path = base_path() . "{$moduleName}/{$dir}/{$fileName}";
+        $relativePath = "{$dir}/{$fileName}";
+        $rawPath = base_path() . "{$moduleName}/{$relativePath}";
 
-        if (!is_file($path)) {
+        if (!file_exists($rawPath) && !is_link($rawPath)) {
             return self::createReturn(true, null, 'sql文件不存在，无需安装');
         }
-        $baseRoot = realpath(base_path());
-        $realSqlPath = realpath($path);
-        if ($baseRoot === false || $realSqlPath === false || strpos($realSqlPath, $baseRoot . DIRECTORY_SEPARATOR) !== 0) {
+        $realSqlPath = ModuleService::resolveSafeModuleFile($moduleName, $relativePath);
+        if ($realSqlPath === null) {
             return self::createReturn(false, null, 'sql文件路径非法');
         }
         $sql = file_get_contents($realSqlPath);
@@ -193,14 +196,14 @@ class ModuleInstaller extends BaseService
         } catch (\InvalidArgumentException $e) {
             return self::createReturn(false, null, $e->getMessage());
         }
-        $path = base_path() . "{$moduleName}/install/Menu.php";
+        $relativePath = 'install/Menu.php';
+        $rawPath = base_path() . "{$moduleName}/{$relativePath}";
         //检查是否有安装脚本
-        if (!is_file($path)) {
+        if (!file_exists($rawPath) && !is_link($rawPath)) {
             return self::createReturn(true, null, '不存在Menu.php,无需安装');
         }
-        $baseRoot = realpath(base_path());
-        $realMenuPath = realpath($path);
-        if ($baseRoot === false || $realMenuPath === false || strpos($realMenuPath, $baseRoot . DIRECTORY_SEPARATOR) !== 0) {
+        $realMenuPath = ModuleService::resolveSafeModuleFile($moduleName, $relativePath);
+        if ($realMenuPath === null) {
             return self::createReturn(false, null, '菜单脚本路径非法');
         }
         $menu = include $realMenuPath;
@@ -222,12 +225,92 @@ class ModuleInstaller extends BaseService
      */
     function _installRollback($moduleName)
     {
-        if (empty($moduleName)) {
-            return self::createReturn(false, null, '模块名称不能为空');
+        try {
+            $moduleName = ModuleService::assertValidModuleName($moduleName);
+        } catch (\InvalidArgumentException $e) {
+            return self::createReturn(false, null, $e->getMessage());
         }
-        //删除安装状态
-        Db::name('module')->where('module', $moduleName)->delete();
+        //删除安装状态及可能已写入的菜单权限
+        Db::name('module')
+            ->whereIn('module', array_values(array_unique([$moduleName, ucfirst($moduleName), ucwords($moduleName)])))
+            ->delete();
+        Db::name('access')->where('app', $moduleName)->delete();
+        Db::name('menu')->where('app', $moduleName)->delete();
         return self::createReturn(true, null, '安装回滚完成');
+    }
+
+    /**
+     * 校验目录树内部不包含任何符号链接，且所有真实路径均严格位于指定边界目录内
+     *
+     * @param string $dir          待检查目录
+     * @param string $boundaryRoot 规范化边界根目录
+     * @return bool
+     */
+    protected function assertNoSymlinkInside(string $dir, string $boundaryRoot): bool
+    {
+        if (is_link($dir) || !is_dir($dir)) {
+            return false;
+        }
+        $realDir = realpath($dir);
+        if ($realDir === false) {
+            return false;
+        }
+        if ($realDir !== $boundaryRoot && strpos($realDir, $boundaryRoot . DIRECTORY_SEPARATOR) !== 0) {
+            return false;
+        }
+        $handle = opendir($realDir);
+        if ($handle === false) {
+            return false;
+        }
+        try {
+            while (($entry = readdir($handle)) !== false) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $child = $realDir . DIRECTORY_SEPARATOR . $entry;
+                if (is_link($child)) {
+                    return false;
+                }
+                if (is_dir($child)) {
+                    if (!$this->assertNoSymlinkInside($child, $boundaryRoot)) {
+                        return false;
+                    }
+                } else {
+                    $realChild = realpath($child);
+                    if ($realChild === false || strpos($realChild, $boundaryRoot . DIRECTORY_SEPARATOR) !== 0) {
+                        return false;
+                    }
+                }
+            }
+        } finally {
+            closedir($handle);
+        }
+        return true;
+    }
+
+    /**
+     * 在创建目标目录前校验从根目录到目标路径的每一级均非符号链接且不越出根目录
+     *
+     * @param string $rootRealPath 规范化根目录（如 public_path() 的 realpath）
+     * @param array  $segments     相对路径段列表（如 ['statics', 'extra', $moduleName]）
+     * @return bool
+     */
+    protected function assertSafeDescendantPath(string $rootRealPath, array $segments): bool
+    {
+        $current = $rootRealPath;
+        foreach ($segments as $segment) {
+            $current .= DIRECTORY_SEPARATOR . $segment;
+            if (is_link($current)) {
+                return false;
+            }
+            if (file_exists($current)) {
+                $realCurrent = realpath($current);
+                if ($realCurrent === false || strpos($realCurrent, $rootRealPath . DIRECTORY_SEPARATOR) !== 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -244,99 +327,190 @@ class ModuleInstaller extends BaseService
         } catch (\InvalidArgumentException $e) {
             return self::createReturn(false, null, $e->getMessage());
         }
-        $resource_dir = base_path() . "{$moduleName}/install/extra/";
-        if (is_dir($resource_dir)) {
-            $baseRoot = realpath(base_path());
-            $realSource = realpath($resource_dir);
-            if ($baseRoot === false || $realSource === false || strpos($realSource, $baseRoot . DIRECTORY_SEPARATOR) !== 0) {
-                return self::createReturn(false, null, '静态资源源目录路径非法');
+        $resource_dir = base_path() . "{$moduleName}/install/extra";
+        if (!file_exists($resource_dir) && !is_link($resource_dir)) {
+            return self::createReturn(true, null, '资源目录不存在，无需安装');
+        }
+        $baseRoot = realpath(base_path());
+        $moduleDir = base_path() . $moduleName;
+        if ($baseRoot === false || is_link($moduleDir) || is_link($resource_dir) || !is_dir($resource_dir)) {
+            return self::createReturn(false, null, '静态资源源目录路径非法');
+        }
+        $realModuleDir = realpath($moduleDir);
+        $realSource = realpath($resource_dir);
+        if ($realModuleDir === false
+            || $realSource === false
+            || strpos($realModuleDir, $baseRoot . DIRECTORY_SEPARATOR) !== 0
+            || strpos($realSource, $realModuleDir . DIRECTORY_SEPARATOR) !== 0
+        ) {
+            return self::createReturn(false, null, '静态资源源目录路径非法');
+        }
+        if (!$this->assertNoSymlinkInside($realSource, $realSource)) {
+            return self::createReturn(false, null, '静态资源源目录包含非法符号链接');
+        }
+
+        $publicRoot = realpath(public_path());
+        if ($publicRoot === false) {
+            return self::createReturn(false, null, '公共目录不可访问');
+        }
+        if (!$this->assertSafeDescendantPath($publicRoot, ['statics', 'extra', $moduleName])) {
+            return self::createReturn(false, null, '目标静态资源目录路径非法');
+        }
+
+        $extraBase = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra';
+        $des_dir = $extraBase . DIRECTORY_SEPARATOR . $moduleName;
+        if (!is_dir($des_dir)) {
+            if (!@mkdir($des_dir, 0700, true) && !is_dir($des_dir)) {
+                return self::createReturn(false, null, '创建目标静态资源目录失败');
             }
-            $publicRoot = realpath(public_path());
-            if ($publicRoot === false) {
-                return self::createReturn(false, null, '公共目录不可访问');
-            }
-            $extraBase = public_path() . 'statics/extra';
-            if (is_link($extraBase)) {
-                return self::createReturn(false, null, '静态资源目录路径非法');
-            }
-            $des_dir = $extraBase . '/' . $moduleName;
-            if (is_link($des_dir)) {
-                return self::createReturn(false, null, '目标静态资源目录路径非法');
-            }
-            if (!is_dir($des_dir)) {
-                mkdir($des_dir, 0700, true);
-            }
-            $realExtraBase = realpath($extraBase);
-            $realDest = realpath($des_dir);
-            if ($realExtraBase === false
-                || $realDest === false
-                || strpos($realExtraBase, $publicRoot . DIRECTORY_SEPARATOR) !== 0
-                || strpos($realDest, $realExtraBase . DIRECTORY_SEPARATOR) !== 0
-                || $realDest === $realExtraBase
-            ) {
-                return self::createReturn(false, null, '目标静态资源目录越界');
-            }
-            $this->_copyDir($realSource, $realDest);
+        }
+
+        $realExtraBase = realpath($extraBase);
+        $realDest = realpath($des_dir);
+        if ($realExtraBase === false
+            || $realDest === false
+            || strpos($realExtraBase, $publicRoot . DIRECTORY_SEPARATOR) !== 0
+            || strpos($realDest, $realExtraBase . DIRECTORY_SEPARATOR) !== 0
+            || $realDest === $realExtraBase
+        ) {
+            return self::createReturn(false, null, '目标静态资源目录越界');
+        }
+        if (!$this->assertNoSymlinkInside($realDest, $realDest)) {
+            return self::createReturn(false, null, '目标静态资源目录包含非法符号链接');
+        }
+
+        $copyRes = $this->_copyDir($realSource, $realDest, $realSource, $realDest);
+        if (empty($copyRes['status'])) {
+            return $copyRes;
         }
         return self::createReturn(true, null, '资源安装完成');
     }
 
     /**
-     * 复制目录
+     * 复制目录（拒绝符号链接穿透并校验源/目标边界）
      *
-     * @param $source
-     * @param $destination
+     * @param string      $source         源目录
+     * @param string      $destination    目标目录
+     * @param string|null $sourceBoundary 源目录规范化边界
+     * @param string|null $destBoundary   目标目录规范化边界
      *
      * @return array
      */
-    function _copyDir($source, $destination)
+    function _copyDir($source, $destination, ?string $sourceBoundary = null, ?string $destBoundary = null)
     {
-        if (is_dir($source) == false) {
-            return BaseService::createReturn(false, null, '源目录不存在');
+        if (is_link($source) || is_dir($source) == false) {
+            return BaseService::createReturn(false, null, '源目录不存在或非法');
         }
-        if (is_dir($destination) == false) {
-            mkdir($destination, 0700, true);
+        if (is_link($destination)) {
+            return BaseService::createReturn(false, null, '目标目录为非法符号链接');
         }
-        $handle = opendir($source);
-        while (false !== ($file = readdir($handle))) {
-            if ($file != "." && $file != "..") {
-                is_dir("$source/$file")
-                    ?
-                    $this->_copyDir("$source/$file", "$destination/$file")
-                    :
-                    copy("$source/$file", "$destination/$file");
+        if ($sourceBoundary !== null) {
+            $realSrc = realpath($source);
+            if ($realSrc === false || ($realSrc !== $sourceBoundary && strpos($realSrc, $sourceBoundary . DIRECTORY_SEPARATOR) !== 0)) {
+                return BaseService::createReturn(false, null, '源目录路径越界');
             }
         }
-        closedir($handle);
+        if (is_dir($destination) == false) {
+            if (!@mkdir($destination, 0700, true) && !is_dir($destination)) {
+                return BaseService::createReturn(false, null, '创建目标目录失败');
+            }
+        }
+        if ($destBoundary !== null) {
+            $realDst = realpath($destination);
+            if ($realDst === false || ($realDst !== $destBoundary && strpos($realDst, $destBoundary . DIRECTORY_SEPARATOR) !== 0)) {
+                return BaseService::createReturn(false, null, '目标目录路径越界');
+            }
+        }
+        $handle = opendir($source);
+        if ($handle === false) {
+            return BaseService::createReturn(false, null, '打开源目录失败');
+        }
+        try {
+            while (false !== ($file = readdir($handle))) {
+                if ($file === "." || $file === "..") {
+                    continue;
+                }
+                $srcPath = $source . DIRECTORY_SEPARATOR . $file;
+                $dstPath = $destination . DIRECTORY_SEPARATOR . $file;
+                if (is_link($srcPath) || is_link($dstPath)) {
+                    return BaseService::createReturn(false, null, '静态资源包含非法符号链接');
+                }
+                if (is_dir($srcPath)) {
+                    $subRes = $this->_copyDir($srcPath, $dstPath, $sourceBoundary, $destBoundary);
+                    if (empty($subRes['status'])) {
+                        return $subRes;
+                    }
+                } else {
+                    if (!@copy($srcPath, $dstPath)) {
+                        return BaseService::createReturn(false, null, '复制静态资源文件失败');
+                    }
+                }
+            }
+        } finally {
+            closedir($handle);
+        }
 
         return BaseService::createReturn(true, null, '操作完成');
     }
 
     /**
-     * 删除目录（包括下面的文件）
+     * 安全删除目录（包括下面的文件；拒绝符号链接穿透与越界删除）
      *
-     * @param $directory
+     * @param string      $directory    待删除目录
+     * @param string|null $boundaryRoot 可选规范化边界根目录；提供时严格拒绝任何符号链接与越界路径
      *
      * @return array
      */
-    function _delDir($directory)
+    function _delDir($directory, ?string $boundaryRoot = null)
     {
+        if (is_link($directory)) {
+            return BaseService::createReturn(false, null, '拒绝删除符号链接目录');
+        }
         if (is_dir($directory) == false) {
             return BaseService::createReturn(false, null, '目录不存在');
         }
-        $handle = opendir($directory);
-        while (($file = readdir($handle)) !== false) {
-            if ($file != "." && $file != "..") {
-                is_dir("$directory/$file")
-                    ?
-                    $this->_delDir("$directory/$file")
-                    :
-                    unlink("$directory/$file");
+        if ($boundaryRoot !== null) {
+            $realDir = realpath($directory);
+            if ($realDir === false || ($realDir !== $boundaryRoot && strpos($realDir, $boundaryRoot . DIRECTORY_SEPARATOR) !== 0)) {
+                return BaseService::createReturn(false, null, '待删除目录路径越界');
             }
         }
-        if (readdir($handle) == false) {
+        $handle = opendir($directory);
+        if ($handle === false) {
+            return BaseService::createReturn(false, null, '打开目录失败');
+        }
+        try {
+            while (($file = readdir($handle)) !== false) {
+                if ($file === "." || $file === "..") {
+                    continue;
+                }
+                $childPath = $directory . DIRECTORY_SEPARATOR . $file;
+                // 优先判断符号链接，严禁通过 is_dir() 跟随符号链接递归删除外部目录
+                if (is_link($childPath)) {
+                    if ($boundaryRoot !== null) {
+                        return BaseService::createReturn(false, null, '目录内包含非法符号链接，已中止删除');
+                    }
+                    if (!@unlink($childPath)) {
+                        return BaseService::createReturn(false, null, '删除符号链接失败');
+                    }
+                    continue;
+                }
+                if (is_dir($childPath)) {
+                    $subRes = $this->_delDir($childPath, $boundaryRoot);
+                    if (empty($subRes['status'])) {
+                        return $subRes;
+                    }
+                } else {
+                    if (!@unlink($childPath)) {
+                        return BaseService::createReturn(false, null, '删除文件失败');
+                    }
+                }
+            }
+        } finally {
             closedir($handle);
-            rmdir($directory);
+        }
+        if (!@rmdir($directory)) {
+            return BaseService::createReturn(false, null, '删除目录失败');
         }
         return BaseService::createReturn(true, null, '操作完成');
     }
