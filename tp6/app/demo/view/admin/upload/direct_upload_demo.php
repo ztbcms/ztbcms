@@ -432,6 +432,9 @@ uploader.upload(file, (percent) => {
                 el: '#app',
                 data: {
                     credential: null,
+                    credentialPromise: null,
+                    credentialPromiseKey: '',
+                    credentialReqSeq: 0,
                     uploadConfig: null,
                     acceptValue: '',
                     supportsDirectUpload: false,
@@ -523,13 +526,19 @@ uploader.upload(file, (percent) => {
                         });
                     },
 
-                    // 获取直传凭证
-                    fetchCredential: function() {
+                    // 获取直传凭证（合并同一文件/驱动的并发请求并防乱序覆盖）
+                    fetchCredential: function(forceRefresh) {
                         var that = this;
                         if (!this.selectedFile) {
                             return Promise.reject(new Error('请先选择文件'));
                         }
 
+                        var reqKey = (this.selectedDriver || '') + '|' + this.selectedFile.name + '|' + this.selectedFile.size;
+                        if (!forceRefresh && this.credentialPromise && this.credentialPromiseKey === reqKey) {
+                            return this.credentialPromise;
+                        }
+
+                        var seq = ++this.credentialReqSeq;
                         this.driverChecked = false;
                         var requestData = {
                             filename: this.selectedFile.name
@@ -538,7 +547,8 @@ uploader.upload(file, (percent) => {
                         if (this.selectedDriver) {
                             requestData.driver = this.selectedDriver;
                         }
-                        return new Promise(function(resolve, reject) {
+
+                        var pending = new Promise(function(resolve, reject) {
                             $.ajax({
                                 url: "{:api_url('api/upload/credential')}",
                                 type: 'GET',
@@ -547,28 +557,45 @@ uploader.upload(file, (percent) => {
                                     'Authorization': 'Bearer ' + that.jwtToken
                                 },
                                 success: function(res) {
-                                    that.driverChecked = true;
+                                    var isLatest = (seq === that.credentialReqSeq);
+                                    if (isLatest) {
+                                        that.credentialPromise = null;
+                                        that.credentialPromiseKey = '';
+                                        that.driverChecked = true;
+                                    }
                                     if (res.status) {
-                                        that.credential = res.data;
-                                        that.supportsDirectUpload = true;
-                                        that.flowReady = !!that.uploadConfig;
+                                        if (isLatest) {
+                                            that.credential = res.data;
+                                            that.supportsDirectUpload = true;
+                                            that.flowReady = !!that.uploadConfig;
+                                        }
                                         resolve(res.data);
                                     } else {
-                                        that.supportsDirectUpload = false;
-                                        that.credential = null;
-                                        that.flowReady = !!that.uploadConfig;
+                                        if (isLatest) {
+                                            that.supportsDirectUpload = false;
+                                            that.credential = null;
+                                            that.flowReady = !!that.uploadConfig;
+                                        }
                                         reject(new Error(res.msg || '获取凭证失败'));
                                     }
                                 },
                                 error: function() {
-                                    that.driverChecked = true;
-                                    that.supportsDirectUpload = false;
-                                    that.credential = null;
-                                    that.flowReady = !!that.uploadConfig;
+                                    if (seq === that.credentialReqSeq) {
+                                        that.credentialPromise = null;
+                                        that.credentialPromiseKey = '';
+                                        that.driverChecked = true;
+                                        that.supportsDirectUpload = false;
+                                        that.credential = null;
+                                        that.flowReady = !!that.uploadConfig;
+                                    }
                                     reject(new Error('获取凭证请求失败'));
                                 }
                             });
                         });
+
+                        this.credentialPromise = pending;
+                        this.credentialPromiseKey = reqKey;
+                        return pending;
                     },
 
                     // 校验文件格式与大小
@@ -623,6 +650,9 @@ uploader.upload(file, (percent) => {
                     // 切换驱动时重新获取凭证
                     onDriverChange: function() {
                         this.credential = null;
+                        this.credentialPromise = null;
+                        this.credentialPromiseKey = '';
+                        this.credentialReqSeq++;
                         this.driverChecked = false;
                         this.flowReady = !!this.uploadConfig;
                         this.uploadResult = null;
@@ -637,7 +667,7 @@ uploader.upload(file, (percent) => {
                             return;
                         }
                         var that = this;
-                        this.fetchCredential().then(function() {
+                        this.fetchCredential(true).then(function() {
                             that.$message.success('凭证已刷新');
                         }).catch(function(e) {
                             that.$message.error(e.message || '获取凭证失败');
@@ -660,16 +690,22 @@ uploader.upload(file, (percent) => {
                         }
 
                         this.selectedFile = file.raw;
+                        this.credential = null;
+                        this.credentialPromise = null;
+                        this.credentialPromiseKey = '';
                         this.uploadProgress = 0;
                         this.uploadResult = null;
                         var that = this;
-                        this.fetchCredential().catch(function(e) {
+                        this.fetchCredential(false).catch(function(e) {
                             that.$message.error(e.message || '获取凭证失败');
                         });
                     },
 
                     // 开始直传
                     startDirectUpload: async function() {
+                        if (this.uploading) {
+                            return;
+                        }
                         if (!this.selectedFile) {
                             this.$message.error('请先选择文件');
                             return;
@@ -679,24 +715,27 @@ uploader.upload(file, (percent) => {
                             return;
                         }
 
-                        if (!this.credential) {
-                            await this.fetchCredential();
-                        }
-                        if (!this.flowReady || !this.credential) {
-                            this.$message.error('上传流程未就绪，请先刷新凭证');
+                        if (!this.flowReady) {
+                            this.$message.error('上传流程未就绪，请稍后重试');
                             return;
                         }
 
+                        var activeFile = this.selectedFile;
                         this.uploading = true;
                         this.uploadProgress = 0;
 
                         try {
-                            var result = await this.uploadByDriver();
-                            result = await this.saveUploadRecord(result);
+                            var activeCredential = this.credential || await this.fetchCredential(false);
+                            if (!activeCredential) {
+                                throw new Error('上传凭证未就绪，请先刷新凭证');
+                            }
+
+                            var result = await this.uploadByDriver(activeFile, activeCredential);
+                            result = await this.saveUploadRecord(result, activeFile, activeCredential);
 
                             this.uploadResult = result;
                             // 云存储直传票据为一次性消费，保存成功后清除已消费凭证，确保再次上传时申请全新票据与对象键
-                            if (this.credential && this.credential.upload_ticket) {
+                            if (activeCredential && activeCredential.upload_ticket && this.credential === activeCredential) {
                                 this.credential = null;
                                 this.driverChecked = false;
                             }
@@ -710,27 +749,30 @@ uploader.upload(file, (percent) => {
                     },
 
                     // 根据驱动执行上传
-                    uploadByDriver: async function() {
-                        if (this.credential.driver === 'Local') {
-                            return await this.uploadToLocal();
+                    uploadByDriver: async function(file, cred) {
+                        var activeFile = file || this.selectedFile;
+                        var activeCred = cred || this.credential;
+                        if (activeCred.driver === 'Local') {
+                            return await this.uploadToLocal(activeFile, activeCred);
                         }
-                        if (this.credential.driver === 'Aliyun') {
-                            return await this.uploadToAliyun();
+                        if (activeCred.driver === 'Aliyun') {
+                            return await this.uploadToAliyun(activeFile, activeCred);
                         }
-                        if (this.credential.driver === 'Qiniu') {
-                            return await this.uploadToQiniu();
+                        if (activeCred.driver === 'Qiniu') {
+                            return await this.uploadToQiniu(activeFile, activeCred);
                         }
-                        throw new Error('不支持的驱动: ' + this.credential.driver);
+                        throw new Error('不支持的驱动: ' + activeCred.driver);
                     },
 
                     // 本地服务器直传
-                    uploadToLocal: function() {
+                    uploadToLocal: function(file, credArg) {
                         var that = this;
-                        var cred = this.credential;
+                        var activeFile = file || this.selectedFile;
+                        var cred = credArg || this.credential;
 
                         return new Promise(function(resolve, reject) {
                             var formData = new FormData();
-                            formData.append('file', that.selectedFile);
+                            formData.append('file', activeFile);
                             formData.append('module', cred.module || 'file');
 
                             var xhr = new XMLHttpRequest();
@@ -765,9 +807,10 @@ uploader.upload(file, (percent) => {
                     },
 
                     // 阿里云 OSS 直传
-                    uploadToAliyun: function() {
+                    uploadToAliyun: function(file, credArg) {
                         var that = this;
-                        var cred = this.credential;
+                        var activeFile = file || this.selectedFile;
+                        var cred = credArg || this.credential;
 
                         return new Promise(function(resolve, reject) {
                             var client = new OSS({
@@ -784,7 +827,7 @@ uploader.upload(file, (percent) => {
                                 return;
                             }
 
-                            client.multipartUpload(key, that.selectedFile, {
+                            client.multipartUpload(key, activeFile, {
                                 progress: function(p) {
                                     that.uploadProgress = Math.round(p * 100);
                                 }
@@ -800,9 +843,10 @@ uploader.upload(file, (percent) => {
                     },
 
                     // 七牛云直传
-                    uploadToQiniu: function() {
+                    uploadToQiniu: function(file, credArg) {
                         var that = this;
-                        var cred = this.credential;
+                        var activeFile = file || this.selectedFile;
+                        var cred = credArg || this.credential;
 
                         return new Promise(function(resolve, reject) {
                             var formData = new FormData();
@@ -812,7 +856,7 @@ uploader.upload(file, (percent) => {
                                 return;
                             }
 
-                            formData.append('file', that.selectedFile);
+                            formData.append('file', activeFile);
                             formData.append('token', cred.token);
                             formData.append('key', key);
 
@@ -846,10 +890,12 @@ uploader.upload(file, (percent) => {
                     },
 
                     // 保存上传记录
-                    saveUploadRecord: function(result) {
+                    saveUploadRecord: function(result, file, credArg) {
                         var that = this;
-                        var ext = (this.credential && this.credential.fileext) ? this.credential.fileext : this.getFileExt(this.selectedFile.name);
-                        var module = (this.credential && this.credential.module) ? this.credential.module : 'file';
+                        var activeFile = file || this.selectedFile;
+                        var activeCred = credArg || this.credential;
+                        var ext = (activeCred && activeCred.fileext) ? activeCred.fileext : this.getFileExt(activeFile.name);
+                        var module = (activeCred && activeCred.module) ? activeCred.module : 'file';
 
                         return new Promise(function(resolve, reject) {
                             $.ajax({
@@ -860,13 +906,13 @@ uploader.upload(file, (percent) => {
                                 },
                                 data: {
                                     filepath: result.filepath,
-                                    filename: that.selectedFile.name,
-                                    filesize: that.selectedFile.size,
+                                    filename: activeFile.name,
+                                    filesize: activeFile.size,
                                     fileext: ext,
                                     module: module,
                                     is_private: 0,
-                                    driver: (that.credential && that.credential.driver) ? that.credential.driver : (that.selectedDriver || ''),
-                                    upload_ticket: (result && result.upload_ticket) ? result.upload_ticket : ((that.credential && that.credential.upload_ticket) ? that.credential.upload_ticket : '')
+                                    driver: (activeCred && activeCred.driver) ? activeCred.driver : (that.selectedDriver || ''),
+                                    upload_ticket: (result && result.upload_ticket) ? result.upload_ticket : ((activeCred && activeCred.upload_ticket) ? activeCred.upload_ticket : '')
                                 },
                                 success: function(res) {
                                     if (res.status) {

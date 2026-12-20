@@ -803,14 +803,34 @@ PHP;
     assertIdorSame(1, $consumedCount, '4 个并发进程同时消费同一票据，严格仅允许 1 个成功');
     assertIdorSame(3, $rejectedCount, '其余 3 个并发进程必须被拒绝');
 
-    // ==================== 6. 前端直传视图已传递 upload_ticket 且清除已消费云凭证 ====================
+    // ==================== 6. 前端直传视图已传递 upload_ticket 且无并发凭证竞态 ====================
     $panelView = (string) file_get_contents(dirname(__DIR__) . '/app/admin/view/upload/panel/index.php');
     $demoView = (string) file_get_contents(dirname(__DIR__) . '/app/demo/view/admin/upload/direct_upload_demo.php');
     assertIdorTrue(strpos($panelView, 'upload_ticket:') !== false, '后台上传面板视图必须向 /api/upload/record 传递 upload_ticket');
     assertIdorTrue(strpos($demoView, 'upload_ticket:') !== false, '直传示例视图必须向 /api/upload/record 传递 upload_ticket');
-    assertIdorTrue(strpos($demoView, 'this.credential = null;') !== false, '直传示例保存成功后必须清除已消费的云存储 credential');
     assertIdorTrue(strpos($demoView, ':disabled="!selectedFile || !flowReady"') !== false, '直传示例清除已消费 credential 后开始上传按钮仍可触发重新申请凭证');
     assertIdorTrue(strpos($demoView, 'resolve(res.data || {});') !== false, '直传示例文档 Local 分支应透传 res.data');
+
+    // 限定检查 startDirectUpload 方法体内的执行顺序（避免被 onDriverChange 中同名语句误判）
+    $startPos = strpos($demoView, 'startDirectUpload: async function()');
+    $endPos = strpos($demoView, 'uploadByDriver: async function');
+    assertIdorTrue($startPos !== false && $endPos !== false && $endPos > $startPos, '应定位到 startDirectUpload 方法体');
+    $startMethodBody = substr($demoView, $startPos, $endPos - $startPos);
+    $uploadingPos = strpos($startMethodBody, 'this.uploading = true;');
+    $tryPos = strpos($startMethodBody, 'try {');
+    $fetchPos = strpos($startMethodBody, 'await this.fetchCredential(false)');
+    $savePos = strpos($startMethodBody, 'await this.saveUploadRecord(result, activeFile, activeCredential)');
+    $clearPos = strpos($startMethodBody, 'this.credential = null;');
+    assertIdorTrue(
+        $uploadingPos !== false && $tryPos !== false && $fetchPos !== false && $savePos !== false && $clearPos !== false
+        && $uploadingPos < $tryPos && $tryPos < $fetchPos && $fetchPos < $savePos && $savePos < $clearPos,
+        'startDirectUpload 必须在首个 await 前置 uploading=true，在 try 内使用快照凭证上传/保存，并在保存成功后清理已消费凭证'
+    );
+    assertIdorTrue(
+        strpos($demoView, 'this.credentialPromise && this.credentialPromiseKey === reqKey') !== false
+        && strpos($demoView, 'var seq = ++this.credentialReqSeq;') !== false,
+        'fetchCredential 必须合并同一文件并发请求并具备序号防乱序覆盖保护'
+    );
 
     echo "ALL TESTS PASSED: api_upload_direct_record_idor_test\n";
 } catch (\Throwable $e) {
