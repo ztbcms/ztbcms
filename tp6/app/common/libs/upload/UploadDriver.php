@@ -95,9 +95,9 @@ abstract class UploadDriver
      */
     protected function renderFileDir(string $module): string
     {
-        $template = trim($this->config['attachment_direct_file_dir_template'] ?? '{module}/{Y}/{m}/{d}/');
+        $template = trim((string) ($this->config['attachment_direct_file_dir_template'] ?? ''));
         if ($template === '') {
-            throw new \Exception('file_dir 模板非法');
+            $template = '{module}/{Y}/{m}/{d}/';
         }
 
         if (preg_match_all('/\{([^}]+)\}/', $template, $matches)) {
@@ -143,7 +143,7 @@ abstract class UploadDriver
         }
 
         $fileDir = $this->renderFileDir($module);
-        $suffix = date('His') . '_' . substr(md5(uniqid('', true)), 0, 10);
+        $suffix = date('His') . '_' . bin2hex(random_bytes(8));
         $objectKey = $fileDir . $suffix . '.' . $normalizedExt;
         if (preg_match('/^[a-z0-9_\/.\-]+$/i', $objectKey) !== 1 || strpos($objectKey, '..') !== false) {
             throw new \Exception('对象路径非法');
