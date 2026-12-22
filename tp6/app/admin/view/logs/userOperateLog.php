@@ -8,8 +8,8 @@
                 <el-col :span="3">
                     <el-input v-model="form.ip" placeholder="IP" size="medium"/>
                 </el-col>
-                <el-col :span="3" v-if="this.form.type == ''">
-                    <el-input v-model="form.type" placeholder="来源分类" size="medium"/>
+                <el-col :span="3" v-if="!lockSourceType">
+                    <el-input v-model="form.source_type" placeholder="来源分类" size="medium"/>
                 </el-col>
                 <el-col :span="4">
                     <el-date-picker
@@ -24,7 +24,7 @@
             </el-row>
             <el-row :gutter="10" style="margin-top: 10px;">
                 <el-col :span="10">
-                    <el-button type="primary" @click="getList" size="medium">
+                    <el-button type="primary" @click="handleSearch" size="medium">
                         筛选
                     </el-button>
                 </el-col>
@@ -96,6 +96,7 @@
                     total_pages: 0,
                     total_items: 0,
                 },
+                lockSourceType: false,
                 form: {
                     search_date: [],
                     user_id: '',
@@ -106,8 +107,6 @@
                     sort_time: '',//排序：时间
                     source_type: '',
                     source: '',
-                    page: 1,
-                    limit: 15,
                 },
             },
             watch: {
@@ -127,22 +126,39 @@
                 }
             },
             methods: {
+                handleSearch: function () {
+                    this.pagination.page = 1;
+                    this.getList();
+                },
                 getList: function () {
                     var that = this
-                    var where = this.form
-                    where['_action'] = 'getList';
+                    var where = {
+                        page: this.pagination.page,
+                        limit: this.pagination.limit,
+                        user_id: this.form.user_id,
+                        user_name: this.form.user_name,
+                        ip: this.form.ip,
+                        start_time: this.form.start_time,
+                        end_time: this.form.end_time,
+                        sort_time: this.form.sort_time,
+                        source_type: this.form.source_type,
+                        source: this.form.source,
+                        _action: 'getList',
+                    };
                     $.ajax({
                         url: "{:api_url('/admin/Logs/userOperateLog')}",
-                        type: "POST",
+                        type: "GET",
                         dataType: "json",
                         data: where,
                         success: function (res) {
-                            var data = res.data;
-                            that.pagination.page = data.page;
-                            that.pagination.limit = data.limit;
-                            that.pagination.total_pages = data.total_pages;
-                            that.pagination.total_items = data.total_items;
-                            that.tableData = data.items
+                            if (res && res.status && res.data) {
+                                var data = res.data;
+                                that.pagination.page = data.page;
+                                that.pagination.limit = data.limit;
+                                that.pagination.total_pages = data.total_pages;
+                                that.pagination.total_items = data.total_items;
+                                that.tableData = data.items;
+                            }
                         }
                     });
                 },
@@ -163,8 +179,15 @@
                 },
             },
             mounted: function () {
-                this.form.source_type = this.getUrlQuery('source_type');
-                this.form.source = this.getUrlQuery('source');
+                var sourceType = this.getUrlQuery('source_type');
+                var source = this.getUrlQuery('source');
+                if (sourceType) {
+                    this.form.source_type = sourceType;
+                    this.lockSourceType = true;
+                }
+                if (source) {
+                    this.form.source = source;
+                }
                 this.getList();
             }
         })

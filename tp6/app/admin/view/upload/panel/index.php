@@ -111,7 +111,7 @@
                                 <el-select v-show="selectdFileList.length > 0" v-model="move_group_id"
                                     placeholder="移动至" style="width:130px;margin-left: 10px;" size="small"
                                     @change="moveGroup">
-                                    <el-option label="0" value="0">未分组</el-option>
+                                    <el-option label="未分组" value="0">未分组</el-option>
                                     <el-option :label="item.group_name" :value="item.group_id"
                                         v-for="item in galleryGroupList">{{item.group_name}}
                                     </el-option>
@@ -169,6 +169,7 @@
                     },
                     jwtToken: '',
                     jwtTokenExpireAt: 0,
+                    aliOssSdkPromise: null,
                     loading: true,
                     uploadLoading: null,
                     max_select: 1 // 最大选择数量，默认1
@@ -353,6 +354,34 @@
                             });
                         });
                     },
+                    ensureAliOssSdk: function() {
+                        if (typeof window.OSS === 'function') {
+                            return Promise.resolve(window.OSS);
+                        }
+                        if (this.aliOssSdkPromise) {
+                            return this.aliOssSdkPromise;
+                        }
+                        var that = this;
+                        this.aliOssSdkPromise = new Promise(function(resolve, reject) {
+                            var script = document.createElement('script');
+                            script.src = '/statics/admin/aliyun-oss/aliyun-oss-sdk-6.18.1.min.js';
+                            script.async = true;
+                            script.onload = function() {
+                                if (typeof window.OSS === 'function') {
+                                    resolve(window.OSS);
+                                } else {
+                                    that.aliOssSdkPromise = null;
+                                    reject(new Error('阿里云 OSS SDK 加载异常'));
+                                }
+                            };
+                            script.onerror = function() {
+                                that.aliOssSdkPromise = null;
+                                reject(new Error('阿里云 OSS SDK 加载失败'));
+                            };
+                            document.head.appendChild(script);
+                        });
+                        return this.aliOssSdkPromise;
+                    },
                     uploadByCredential: function(file, credential, onProgress) {
                         var that = this;
                         if (credential.driver === 'Local') {
@@ -391,30 +420,33 @@
                         }
 
                         if (credential.driver === 'Aliyun') {
-                            return new Promise(function(resolve, reject) {
-                                var client = new OSS({
-                                    region: credential.region,
-                                    accessKeyId: credential.accessKeyId,
-                                    accessKeySecret: credential.accessKeySecret,
-                                    stsToken: credential.stsToken,
-                                    bucket: credential.bucket,
-                                });
-                                var key = credential.object_key;
-                                client.multipartUpload(key, file, {
-                                    progress: function(progress) {
-                                        if (typeof onProgress === 'function') {
-                                            onProgress({
-                                                percent: Math.round(progress * 100)
-                                            });
-                                        }
-                                    }
-                                }).then(function() {
-                                    resolve({
-                                        filepath: key,
-                                        fileurl: 'https://' + credential.bucket + '.' + credential.endpoint.replace('https://', '') + '/' + key
+                            return this.ensureAliOssSdk().then(function(OSS) {
+                                return new Promise(function(resolve, reject) {
+                                    var client = new OSS({
+                                        region: credential.region,
+                                        accessKeyId: credential.accessKeyId,
+                                        accessKeySecret: credential.accessKeySecret,
+                                        stsToken: credential.stsToken,
+                                        bucket: credential.bucket,
                                     });
-                                }).catch(function(err) {
-                                    reject(err);
+                                    var key = credential.object_key;
+                                    var endpointHost = String(credential.endpoint || '').replace(/^https?:\/\//i, '');
+                                    client.multipartUpload(key, file, {
+                                        progress: function(progress) {
+                                            if (typeof onProgress === 'function') {
+                                                onProgress({
+                                                    percent: Math.round(progress * 100)
+                                                });
+                                            }
+                                        }
+                                    }).then(function() {
+                                        resolve({
+                                            filepath: key,
+                                            fileurl: 'https://' + credential.bucket + '.' + endpointHost + '/' + key
+                                        });
+                                    }).catch(function(err) {
+                                        reject(err);
+                                    });
                                 });
                             });
                         }
@@ -567,7 +599,7 @@
                                                 that.getGalleryGroup();
                                             } else {
                                                 that.$message({
-                                                    type: 'false',
+                                                    type: 'error',
                                                     message: res.msg
                                                 });
                                             }
@@ -610,7 +642,7 @@
                                                 that.getGalleryGroup();
                                             } else {
                                                 that.$message({
-                                                    type: 'false',
+                                                    type: 'error',
                                                     message: res.msg
                                                 });
                                             }
@@ -646,7 +678,7 @@
                                         });
                                     } else {
                                         that.$message({
-                                            type: 'false',
+                                            type: 'error',
                                             message: res.msg
                                         });
                                     }

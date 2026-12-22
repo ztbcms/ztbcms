@@ -1,7 +1,7 @@
 
 <div class="page-container visibility-hidden">
     <div class="main">
-        <form class="mainmenu" onsubmit='return false;' onkeydown="submitByEnter">
+        <form class="mainmenu" onsubmit='return false;' onkeydown="submitByEnter(event)">
             <div class="logo-box flex-between">
                 <div class="title">{$_Config['sitename'] ?? ''}</div>
             </div>
@@ -27,7 +27,7 @@
                 <input type="text" placeholder="请输入验证码" style="flex: 1;" id="code">
                 <img id="code_img" class="code"
                      src="{:api_url('/admin/Checkcode/index?code_len=4&font_size=20&width=130&height=50')}"
-                     onclick="refreshs()"></a>
+                     onclick="refreshs()">
             </div>
             <div class="btn-box">
                 <button class="default" onclick="doLogin()" disabled>登录</button>
@@ -307,8 +307,11 @@
     //按enter的时候触发点击效果
     function submitByEnter(event)
     {
-        if(event && event.keyCode === 13) {
-            $(".default").click();
+        if (event && (event.key === 'Enter' || event.keyCode === 13)) {
+            event.preventDefault();
+            if (btn && !btn.disabled) {
+                doLogin();
+            }
         }
     }
 
@@ -323,7 +326,7 @@
         var code = $('input#code').val();
         var data = {
             username: btoa(encodeURIComponent(username.trim())),
-            password: btoa(encodeURIComponent(password.trim())),
+            password: btoa(encodeURIComponent(password)),
             code: code.trim(),
         };
 
