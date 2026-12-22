@@ -146,6 +146,19 @@ try {
         '直传凭证 domain 应与规范化域名一致'
     );
 
+    $driverDupSlash = new LocalDriver([
+        'attachment_local_domain' => 'https://cdn.example.com/a//b///',
+    ]);
+    assertLocalDomain(
+        $driverDupSlash->getPublicUrl('image/a.jpg') === 'https://cdn.example.com/a/b/d/file/image/a.jpg',
+        '子路径内部连续斜杠应被折叠且无双斜杠'
+    );
+    $credDupSlash = $driverDupSlash->getUploadCredential('image', 'a.jpg', 'jpg');
+    assertLocalDomain(
+        ($credDupSlash['domain'] ?? '') === 'https://cdn.example.com/a/b',
+        '直传凭证 domain 子路径连续斜杠应被折叠'
+    );
+
     // 3. 非法候选值（javascript:、协议缺失、含查询串/引号/空格、非字符串）一律跳过
     $invalidCandidates = [
         'javascript:alert(1)',

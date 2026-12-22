@@ -48,7 +48,9 @@ class LocalDriver extends UploadDriver
                 continue;
             }
             if (preg_match('#^https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~\-/]*)?$#', $trimmed) === 1) {
-                return rtrim($trimmed, '/');
+                $parts = explode('://', $trimmed, 2);
+                $normalized = (string) preg_replace('#/+#', '/', $parts[1]);
+                return $parts[0] . '://' . rtrim($normalized, '/');
             }
         }
 
