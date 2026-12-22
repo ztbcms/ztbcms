@@ -20,17 +20,17 @@ class ApiAuth
      */
     public function handle($request, \Closure $next)
     {
-        $action = $request->action();
+        $action = (string) $request->action();
+        // 优先检查尝试认证，避免同时配置在 $skipAuthActions 时被直接跳过导致无法注入登录态
+        $tryAuthActions = $request->tryAuthActions ?? [];
+        if (is_array($tryAuthActions) && !empty($tryAuthActions) && $this->_checkActionMatch($action, $tryAuthActions)) {
+            return $this->tryAuth($request, $next);
+        }
         // 跳过认证
         $skipAuthActions = $request->skipAuthActions ?? [];
-        if (!empty($skipAuthActions) && $this->_checkActionMatch($action, $skipAuthActions)) {
+        if (is_array($skipAuthActions) && !empty($skipAuthActions) && $this->_checkActionMatch($action, $skipAuthActions)) {
             // 不需要验证用户凭证
             return $next($request);
-        }
-        // 尝试认证，即认证不通过时不会中断请求
-        $tryAuthActions = $request->tryAuthActions ?? [];
-        if (!empty($tryAuthActions) && $this->_checkActionMatch($action, $tryAuthActions)) {
-            return $this->tryAuth($request, $next);
         }
         return $this->auth($request, $next, 401);
     }
@@ -38,25 +38,77 @@ class ApiAuth
     /**
      * 检测控制器的方法是否匹配
      *
-     * @param $action
-     * @param $arr
+     * @param mixed $action 控制器方法名
+     * @param array $arr    待匹配的方法列表
      *
      * @return bool
      */
-    function _checkActionMatch($action, array $arr)
+    private function _checkActionMatch($action, array $arr): bool
     {
         if (empty($arr)) {
             return false;
         }
 
-        $arr = array_map('strtolower', $arr);
-        // 是否存在, * 为忽略全部
-        if (in_array(strtolower($action), $arr) || in_array('*', $arr)) {
-            return true;
+        $normalizedArr = [];
+        foreach ($arr as $item) {
+            if (is_string($item)) {
+                $normalizedArr[] = strtolower($item);
+            }
+        }
+        if (empty($normalizedArr)) {
+            return false;
         }
 
-        // 没找到匹配
-        return false;
+        $normalizedAction = strtolower((string) $action);
+        // 是否存在, * 为忽略全部
+        return in_array($normalizedAction, $normalizedArr, true) || in_array('*', $normalizedArr, true);
+    }
+
+    /**
+     * 从 Authorization 请求头严格提取 Bearer Token
+     *
+     * @param mixed $request 请求对象
+     * @return array{present: bool, token: ?string}
+     */
+    private function extractBearerToken($request): array
+    {
+        $authHeader = $request->header('Authorization');
+        if (!is_string($authHeader)) {
+            return ['present' => false, 'token' => null];
+        }
+        $trimmed = trim($authHeader);
+        if ($trimmed === '') {
+            return ['present' => false, 'token' => null];
+        }
+        if (preg_match('/^Bearer\s+(\S+)$/i', $trimmed, $matches) !== 1) {
+            return ['present' => true, 'token' => null];
+        }
+        return ['present' => true, 'token' => $matches[1]];
+    }
+
+    /**
+     * 解析并校验 JWT 载荷与用途声明
+     *
+     * @param mixed  $request 请求对象
+     * @param string $token   JWT 字符串
+     * @return array
+     */
+    private function parseAuthorizationToken($request, string $token): array
+    {
+        $jwtService = new JwtService($this->getJwtScene($request));
+        $res = $jwtService->parserToken($token);
+        if (!$res['status'] || !$this->checkJwtPurpose($request, $res['data'])) {
+            return [
+                'status' => false,
+                'data' => null,
+                'msg' => $res['status'] ? 'Token无效' : $res['msg'],
+            ];
+        }
+        return [
+            'status' => true,
+            'data' => $res['data'],
+            'msg' => '',
+        ];
     }
 
     /**
@@ -69,19 +121,14 @@ class ApiAuth
     private function auth($request, \Closure $next, $unauth_code)
     {
         // header格式: Authorization: Bearer xxxxx
-        $auth_str = $request->header('Authorization');
-        if (empty($auth_str)) {
-            return json(createReturn(false, null, '凭证不能为空', $unauth_code));
+        $extracted = $this->extractBearerToken($request);
+        if ($extracted['token'] === null) {
+            $msg = $extracted['present'] ? '凭证格式错误' : '凭证不能为空';
+            return json(createReturn(false, null, $msg, $unauth_code));
         }
-        $auth_str = explode(' ', $auth_str);
-        if (empty($auth_str) || empty($auth_str[1])) {
-            return json(createReturn(false, null, '凭证不能为空', $unauth_code));
-        }
-        $token = $auth_str[1];
-        $jwtService = new JwtService($this->getJwtScene($request));
-        $res = $jwtService->parserToken($token);
-        if (!$res['status'] || !$this->checkJwtPurpose($request, $res['data'])) {
-            return json(createReturn(false, null, $res['status'] ? 'Token无效' : $res['msg'], $unauth_code));
+        $res = $this->parseAuthorizationToken($request, $extracted['token']);
+        if (!$res['status']) {
+            return json(createReturn(false, null, $res['msg'], $unauth_code));
         }
         // 注入登录用户信息
         $request->authorization = $res['data'];
@@ -89,26 +136,21 @@ class ApiAuth
     }
 
     /**
-     * 验证用户凭证
+     * 尝试验证用户凭证（认证失败时不中断请求）
      * @param $request
      * @param \Closure $next
      * @return mixed|Json
      */
     private function tryAuth($request, \Closure $next)
     {
+        $request->authorization = null;
         // header格式: Authorization: Bearer xxxxx
-        $auth_str = $request->header('Authorization');
-        if (empty($auth_str)) {
+        $extracted = $this->extractBearerToken($request);
+        if ($extracted['token'] === null) {
             return $next($request);
         }
-        $auth_str = explode(' ', $auth_str);
-        if (empty($auth_str) || empty($auth_str[1])) {
-            return $next($request);
-        }
-        $token = $auth_str[1];
-        $jwtService = new JwtService($this->getJwtScene($request));
-        $res = $jwtService->parserToken($token);
-        if (!$res['status'] || !$this->checkJwtPurpose($request, $res['data'])) {
+        $res = $this->parseAuthorizationToken($request, $extracted['token']);
+        if (!$res['status']) {
             return $next($request);
         }
         // 注入登录用户信息
