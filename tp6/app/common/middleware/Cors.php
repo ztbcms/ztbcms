@@ -146,7 +146,7 @@ class Cors
     }
 
     /**
-     * 将 CORS 头应用到响应对象并安全合并 Vary: Origin
+     * 将 CORS 头应用到响应对象：按大小写不敏感清理下游残留 CORS 授权头，并安全合并 Vary: Origin
      *
      * @param Response $response
      * @param array    $headers
@@ -155,38 +155,103 @@ class Cors
      */
     protected function applyHeaders(Response $response, array $headers, bool $varyOrigin): Response
     {
-        if (!empty($headers)) {
-            $response->header($headers);
+        $existingHeaders = $response->getHeader();
+        if (!is_array($existingHeaders)) {
+            $existingHeaders = [];
+        }
+
+        // 统一管理的 CORS 响应头集合（大小写不敏感清理下游残留，防止绕过白名单或残留 Allow-Credentials）
+        $managedCorsKeys = [
+            'access-control-allow-origin'      => true,
+            'access-control-allow-credentials' => true,
+            'access-control-allow-methods'     => true,
+            'access-control-allow-headers'     => true,
+            'access-control-max-age'           => true,
+        ];
+
+        $existingVaryValues = [];
+        $cleanedHeaders = [];
+        foreach ($existingHeaders as $name => $value) {
+            $lowerName = strtolower((string) $name);
+            if (isset($managedCorsKeys[$lowerName])) {
+                continue;
+            }
+            if ($lowerName === 'access-control-expose-headers' && isset($headers['Access-Control-Expose-Headers'])) {
+                continue;
+            }
+            if ($lowerName === 'vary') {
+                if (is_string($value) && trim($value) !== '') {
+                    $existingVaryValues[] = $value;
+                }
+                continue;
+            }
+            $cleanedHeaders[$name] = $value;
+        }
+
+        foreach ($headers as $name => $value) {
+            $cleanedHeaders[$name] = $value;
         }
 
         if ($varyOrigin) {
-            $existingVary = $response->getHeader('Vary');
-            $mergedVary = $this->mergeVaryOrigin(is_string($existingVary) ? $existingVary : '');
-            $response->header(['Vary' => $mergedVary]);
+            $cleanedHeaders['Vary'] = $this->mergeVaryOrigin($existingVaryValues);
+        } elseif (!empty($existingVaryValues)) {
+            $cleanedHeaders['Vary'] = implode(', ', $existingVaryValues);
         }
+
+        $this->replaceResponseHeaders($response, $cleanedHeaders);
 
         return $response;
     }
 
     /**
-     * 合并 Vary 响应头，避免覆盖既有 Vary 值或重复添加 Origin
+     * 替换 ThinkPHP Response 实例的内部响应头数组（解决 Response::header() 仅做 array_merge 无法删键的问题）
      *
-     * @param string $existingVary
+     * @param Response $response
+     * @param array    $headers
+     * @return void
+     */
+    protected function replaceResponseHeaders(Response $response, array $headers): void
+    {
+        $setter = \Closure::bind(
+            static function (Response $target, array $newHeaders): void {
+                $target->header = $newHeaders;
+            },
+            null,
+            Response::class
+        );
+        $setter($response, $headers);
+    }
+
+    /**
+     * 合并 Vary 响应头，避免覆盖既有 Vary 值或重复添加 Origin；已有 '*' 时保留其语义
+     *
+     * @param string[] $existingVaryValues
      * @return string
      */
-    protected function mergeVaryOrigin(string $existingVary): string
+    protected function mergeVaryOrigin(array $existingVaryValues): string
     {
         $parts = [];
+        $seenLower = [];
         $hasOrigin = false;
-        foreach (explode(',', $existingVary) as $part) {
-            $trimmed = trim($part);
-            if ($trimmed === '') {
-                continue;
+
+        foreach ($existingVaryValues as $rawVary) {
+            foreach (explode(',', $rawVary) as $part) {
+                $trimmed = trim($part);
+                if ($trimmed === '') {
+                    continue;
+                }
+                if ($trimmed === '*') {
+                    return '*';
+                }
+                $lower = strtolower($trimmed);
+                if ($lower === 'origin') {
+                    $hasOrigin = true;
+                }
+                if (!isset($seenLower[$lower])) {
+                    $seenLower[$lower] = true;
+                    $parts[] = $trimmed;
+                }
             }
-            if (strcasecmp($trimmed, 'Origin') === 0) {
-                $hasOrigin = true;
-            }
-            $parts[] = $trimmed;
         }
 
         if (!$hasOrigin) {
