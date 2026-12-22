@@ -51,6 +51,117 @@ class Upload extends BaseApi
     }
 
     /**
+     * 严格读取字符串请求参数（仅接受标量或 null/未传；数组/对象/布尔置 $valid=false）
+     *
+     * @param string $name    参数名
+     * @param string $default 默认值
+     * @param bool   $valid   输出校验结果
+     * @return string
+     */
+    protected function readStrictStringParam(string $name, string $default = '', bool &$valid = true): string
+    {
+        $params = request()->param(false);
+        if (!is_array($params) || !array_key_exists($name, $params) || $params[$name] === null) {
+            return $default;
+        }
+        $value = $params[$name];
+        if (!is_scalar($value) || is_bool($value)) {
+            $valid = false;
+            return '';
+        }
+        return (string) $value;
+    }
+
+    /**
+     * 严格读取整型请求参数（仅接受整数或十进制整数字符串，或 null/空串/未传）
+     *
+     * @param string $name    参数名
+     * @param int    $default 默认值
+     * @param bool   $valid   输出校验结果
+     * @return int
+     */
+    protected function readStrictIntParam(string $name, int $default = 0, bool &$valid = true): int
+    {
+        $params = request()->param(false);
+        if (!is_array($params) || !array_key_exists($name, $params) || $params[$name] === null) {
+            return $default;
+        }
+        $value = $params[$name];
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_bool($value) || !is_scalar($value)) {
+            $valid = false;
+            return 0;
+        }
+        $trimmed = trim((string) $value);
+        if ($trimmed === '') {
+            return $default;
+        }
+        if (preg_match('/^-?\d+$/', $trimmed) !== 1) {
+            $valid = false;
+            return 0;
+        }
+        $parsed = filter_var($trimmed, FILTER_VALIDATE_INT);
+        if ($parsed === false) {
+            $valid = false;
+            return 0;
+        }
+        return $parsed;
+    }
+
+    /**
+     * 安全归一化 JWT 上传身份（拒绝非标量 uid / user_type 触发 PHP 8 Warning/TypeError）
+     *
+     * @param string $defaultUserType 默认用户类型
+     * @return array{uid: int, user_type: string}|null 格式非法时返回 null
+     */
+    protected function extractAuthIdentity(string $defaultUserType = ''): ?array
+    {
+        $authorization = request()->authorization ?? [];
+        if (!is_array($authorization)) {
+            return null;
+        }
+
+        $userId = 0;
+        if (array_key_exists('uid', $authorization) && $authorization['uid'] !== null) {
+            $rawUid = $authorization['uid'];
+            if (is_int($rawUid)) {
+                $userId = $rawUid;
+            } elseif (is_bool($rawUid) || !is_scalar($rawUid)) {
+                return null;
+            } else {
+                $trimmedUid = trim((string) $rawUid);
+                if ($trimmedUid !== '') {
+                    if (preg_match('/^\d+$/', $trimmedUid) !== 1) {
+                        return null;
+                    }
+                    $parsedUid = filter_var($trimmedUid, FILTER_VALIDATE_INT);
+                    if ($parsedUid === false) {
+                        return null;
+                    }
+                    $userId = $parsedUid;
+                }
+            }
+        }
+
+        $userType = $defaultUserType;
+        if (array_key_exists('user_type', $authorization) && $authorization['user_type'] !== null) {
+            $rawUserType = $authorization['user_type'];
+            if (is_bool($rawUserType) || !is_scalar($rawUserType)) {
+                return null;
+            }
+            $trimmedUserType = trim((string) $rawUserType);
+            $userType = $trimmedUserType !== '' ? $trimmedUserType : $defaultUserType;
+        }
+
+        return [
+            'uid' => $userId,
+            'user_type' => $userType,
+        ];
+    }
+
+    /**
      * 构造上传服务实例（便于测试子类覆写以隔离外部云存储网络调用）
      *
      * @param string $driver 存储驱动名称
@@ -91,7 +202,7 @@ class Upload extends BaseApi
      *
      * @return Json
      */
-    function getUploadConfig(): Json
+    public function getUploadConfig(): Json
     {
         $config = UploadService::getUploadConfig();
         return json(self::createReturn(true, $config));
@@ -102,24 +213,32 @@ class Upload extends BaseApi
      *
      * @return Json
      */
-    function upload(): Json
+    public function upload(): Json
     {
-        $driverParam = trim($this->readStringParam('driver', ''));
+        $valid = true;
+        $driverParam = trim($this->readStrictStringParam('driver', '', $valid));
+        $isPrivate = $this->readStrictIntParam('is_private', 0, $valid);
+        if (!$valid) {
+            return json(self::createReturn(false, null, '参数格式错误', 400));
+        }
+
         $resolvedDriver = UploadService::resolveDriverName($driverParam);
         if ($resolvedDriver === null) {
             return json(self::createReturn(false, null, '不支持的存储驱动'));
         }
 
+        // 从 JWT 中安全归一化用户信息
+        $identity = $this->extractAuthIdentity('user');
+        if ($identity === null) {
+            return json(self::createReturn(false, null, '身份凭证格式错误', 400));
+        }
+        $userId = $identity['uid'];
+        $userType = $identity['user_type'];
+
         $uploadService = $this->createUploadService($resolvedDriver);
 
         // 设置私有读
-        $isPrivate = $this->readIntParam('is_private', 0);
         $uploadService->isPrivate = $isPrivate === 1;
-
-        // 从 JWT 中获取用户信息
-        $authorization = request()->authorization ?? [];
-        $userId = intval($authorization['uid'] ?? 0);
-        $userType = trim((string) ($authorization['user_type'] ?? 'user')) ?: 'user';
 
         $attachmentModel = $uploadService->uploadAny(0, $userId, $userType);
         if (!$attachmentModel) {
@@ -138,17 +257,24 @@ class Upload extends BaseApi
      *
      * @return Json
      */
-    function uploadLocalDirect(): Json
+    public function uploadLocalDirect(): Json
     {
-        $isPrivate = $this->readIntParam('is_private', 0);
-        $module = trim($this->readStringParam('module', ''));
+        $valid = true;
+        $isPrivate = $this->readStrictIntParam('is_private', 0, $valid);
+        $module = trim($this->readStrictStringParam('module', '', $valid));
+        if (!$valid) {
+            return json(self::createReturn(false, null, '参数格式错误', 400));
+        }
         if ($module !== '' && !UploadService::isAllowedModule($module)) {
             $module = '';
         }
 
-        $authorization = request()->authorization ?? [];
-        $userId = intval($authorization['uid'] ?? 0);
-        $userType = trim((string) ($authorization['user_type'] ?? 'user'));
+        $identity = $this->extractAuthIdentity('user');
+        if ($identity === null) {
+            return json(self::createReturn(false, null, '身份凭证格式错误', 400));
+        }
+        $userId = $identity['uid'];
+        $userType = $identity['user_type'];
         if ($userId <= 0 || $userType === '') {
             return json(self::createReturn(false, null, '未获取到有效上传身份'));
         }
@@ -182,9 +308,15 @@ class Upload extends BaseApi
      *
      * @return Json
      */
-    function getDirectUploadCredential(): Json
+    public function getDirectUploadCredential(): Json
     {
-        $filename = trim($this->readStringParam('filename', ''));
+        $valid = true;
+        $filename = trim($this->readStrictStringParam('filename', '', $valid));
+        $moduleParam = trim($this->readStrictStringParam('module', '', $valid));
+        $driverParam = trim($this->readStrictStringParam('driver', '', $valid));
+        if (!$valid) {
+            return json(self::createReturn(false, null, '参数格式错误', 400));
+        }
         if ($filename === '') {
             return json(self::createReturn(false, null, '参数不完整'));
         }
@@ -193,9 +325,12 @@ class Upload extends BaseApi
         if ($fileext === '') {
             return json(self::createReturn(false, null, '无法识别文件后缀'));
         }
-        $authorization = request()->authorization ?? [];
-        $userId = intval($authorization['uid'] ?? 0);
-        $userType = trim((string) ($authorization['user_type'] ?? 'user'));
+        $identity = $this->extractAuthIdentity('user');
+        if ($identity === null) {
+            return json(self::createReturn(false, null, '身份凭证格式错误', 400));
+        }
+        $userId = $identity['uid'];
+        $userType = $identity['user_type'];
         if (!UploadService::isAllowedExtensionForUserType($fileext, $userType ?: 'user')) {
             return json(self::createReturn(false, null, '不支持上传该文件格式'));
         }
@@ -203,12 +338,10 @@ class Upload extends BaseApi
             return json(self::createReturn(false, null, '未获取到有效上传身份'));
         }
 
-        $moduleParam = trim($this->readStringParam('module', ''));
         $module = UploadService::isAllowedModule($moduleParam)
             ? $moduleParam
             : UploadService::inferModuleByExt($fileext);
 
-        $driverParam = trim($this->readStringParam('driver', ''));
         $resolvedDriver = UploadService::resolveDriverName($driverParam);
         if ($resolvedDriver === null) {
             return json(self::createReturn(false, null, '不支持的存储驱动'));
@@ -256,16 +389,20 @@ class Upload extends BaseApi
      *
      * @return Json
      */
-    function saveDirectUploadRecord(): Json
+    public function saveDirectUploadRecord(): Json
     {
-        $filepath = $this->readStringParam('filepath', '');
-        $filename = trim($this->readStringParam('filename', ''));
-        $filesize = max(0, $this->readIntParam('filesize', 0));
-        $uploadTicket = trim($this->readStringParam('upload_ticket', ''));
-        $driverParam = trim($this->readStringParam('driver', ''));
-        $moduleParam = trim($this->readStringParam('module', ''));
-        $isPrivate = $this->readIntParam('is_private', 0);
-        $groupId = max(0, $this->readIntParam('group_id', 0));
+        $valid = true;
+        $filepath = $this->readStrictStringParam('filepath', '', $valid);
+        $filename = trim($this->readStrictStringParam('filename', '', $valid));
+        $filesize = max(0, $this->readStrictIntParam('filesize', 0, $valid));
+        $uploadTicket = trim($this->readStrictStringParam('upload_ticket', '', $valid));
+        $driverParam = trim($this->readStrictStringParam('driver', '', $valid));
+        $moduleParam = trim($this->readStrictStringParam('module', '', $valid));
+        $isPrivate = $this->readStrictIntParam('is_private', 0, $valid);
+        $groupId = max(0, $this->readStrictIntParam('group_id', 0, $valid));
+        if (!$valid) {
+            return json(self::createReturn(false, null, '参数格式错误', 400));
+        }
 
         if ($filepath === '' || $filename === '') {
             return json(self::createReturn(false, null, '参数不完整'));
@@ -283,9 +420,12 @@ class Upload extends BaseApi
             return json(self::createReturn(false, null, '无法识别文件后缀'));
         }
 
-        $authorization = request()->authorization ?? [];
-        $userId = intval($authorization['uid'] ?? 0);
-        $userType = trim((string) ($authorization['user_type'] ?? 'user'));
+        $identity = $this->extractAuthIdentity('user');
+        if ($identity === null) {
+            return json(self::createReturn(false, null, '身份凭证格式错误', 400));
+        }
+        $userId = $identity['uid'];
+        $userType = $identity['user_type'];
 
         $nameExt = UploadService::normalizeFileExt('', $filename);
         if (!UploadService::isAllowedExtensionForUserType($fileext, $userType ?: 'user')
@@ -399,15 +539,8 @@ class Upload extends BaseApi
         $attachmentModel->upload_ip = request()->ip();
         $attachmentModel->hash = md5($filepath);
 
-        // 设置缩略图
-        $filethumbArray = UploadService::FILE_THUMB_ARRAY;
-        if ($module == AttachmentModel::MODULE_IMAGE) {
-            $attachmentModel->filethumb = $filepath;
-        } elseif ($module == AttachmentModel::MODULE_VIDEO) {
-            $attachmentModel->filethumb = $filethumbArray['video'];
-        } else {
-            $attachmentModel->filethumb = $filethumbArray[$fileext] ?? $filethumbArray['file'];
-        }
+        // 设置缩略图（与 UploadService::uploadAny() 保持一致）
+        $attachmentModel->filethumb = UploadService::resolveFileThumb($module, $fileext, $fileurl);
 
         // 设置经白名单及票据双重校验的存储驱动
         $attachmentModel->driver = $resolvedDriver;
