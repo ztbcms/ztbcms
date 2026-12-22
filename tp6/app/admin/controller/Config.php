@@ -179,6 +179,10 @@ class Config extends AdminController
             if (!isset($configField['setting']) || !is_array($configField['setting'])) {
                 $configField['setting'] = [];
             }
+            foreach (['title', 'tips'] as $textKey) {
+                $textVal = $configField['setting'][$textKey] ?? '';
+                $configField['setting'][$textKey] = is_scalar($textVal) && !is_bool($textVal) ? (string) $textVal : '';
+            }
             $optionList = $configField['setting']['option'] ?? [];
             $option = [];
             if (is_array($optionList)) {

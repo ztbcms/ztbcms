@@ -6,6 +6,7 @@ use app\admin\controller\Config as ConfigController;
 use app\admin\service\AdminConfigService;
 use app\admin\service\ConfigFieldService;
 use think\App;
+use think\facade\Cache;
 use think\facade\Config;
 use think\facade\Db;
 use think\Request;
@@ -109,19 +110,32 @@ try {
 
     $service = new ConfigFieldService();
 
-    // 2. 反序列化对象注入防护：顶层序列化对象与嵌套数组中的序列化对象均不得触发 __wakeup/__destruct
+    // 2. 反序列化安全防护：顶层/嵌套对象、损坏串、自引用循环数组、过深嵌套数组、title/tips 为数组的历史脏数据
     $evilTopPayload = 'O:27:"ConfigFieldUnserializeProbe":0:{}';
-    // 构造嵌套恶意对象的序列化串（不实例化真实对象）
     $evilNestedRaw = 'a:3:{s:5:"title";s:12:"正常标题";s:4:"evil";O:27:"ConfigFieldUnserializeProbe":0:{}s:6:"option";a:0:{}}';
+    $selfRefRaw = 'a:1:{s:4:"loop";R:1;}';
+    $deepNested = 'leaf';
+    for ($d = 0; $d < 10; $d++) {
+        $deepNested = ['nest' => $deepNested];
+    }
+    $deepNestedRaw = serialize($deepNested);
+    $arrayTitleTipsRaw = serialize([
+        'title'  => ['bad' => 'array'],
+        'tips'   => ['another' => 'array'],
+        'option' => [['title' => '正常项', 'value' => '1'], 'broken-item'],
+    ]);
 
     Db::name('config_field')->insertAll([
         ['fid' => 1, 'fieldname' => 'evil_top', 'type' => 'input', 'setting' => $evilTopPayload, 'createtime' => 100],
         ['fid' => 2, 'fieldname' => 'evil_nested', 'type' => 'input', 'setting' => $evilNestedRaw, 'createtime' => 100],
         ['fid' => 3, 'fieldname' => 'corrupted_raw', 'type' => 'input', 'setting' => 'not-a-valid-serialized-string', 'createtime' => 100],
+        ['fid' => 4, 'fieldname' => 'self_ref_loop', 'type' => 'input', 'setting' => $selfRefRaw, 'createtime' => 100],
+        ['fid' => 5, 'fieldname' => 'deep_nested', 'type' => 'input', 'setting' => $deepNestedRaw, 'createtime' => 100],
+        ['fid' => 6, 'fieldname' => 'array_title_tips', 'type' => 'select', 'setting' => $arrayTitleTipsRaw, 'createtime' => 100],
     ]);
 
     $listRes = $service->getConfigFielList();
-    assertCfgFieldSec(($listRes['status'] ?? false) === true, 'getConfigFielList 面对恶意与损坏序列化数据应安全返回');
+    assertCfgFieldSec(($listRes['status'] ?? false) === true, 'getConfigFielList 面对恶意/循环引用/损坏序列化数据应安全返回');
     assertCfgFieldSec(ConfigFieldUnserializeProbe::$triggered === false, 'unserialize 禁止实例化任意类，不得触发 __wakeup/__destruct');
 
     $byFid = [];
@@ -131,18 +145,34 @@ try {
     assertCfgFieldSec($byFid[1] === [], '顶层恶意对象应降级为空数组');
     assertCfgFieldSec(($byFid[2]['title'] ?? '') === '正常标题' && !isset($byFid[2]['evil']), '嵌套恶意对象键应被剔除且保留合法标量字段');
     assertCfgFieldSec($byFid[3] === [], '损坏序列化串应安全降级为空数组');
+    assertCfgFieldSec($byFid[4] === [], '自引用循环数组必须有界截断并降级为空数组');
+    assertCfgFieldSec($byFid[5] === [], '超过最大嵌套深度的数组必须安全降级为空数组');
+    assertCfgFieldSec(($byFid[6]['title'] ?? null) === '' && ($byFid[6]['tips'] ?? null) === '', '数组类型 title/tips 必须归一化为空字符串');
 
     $singleEvil = $service->getConfigField(1);
     assertCfgFieldSec(($singleEvil['status'] ?? false) === true && $singleEvil['data']['setting'] === [], 'getConfigField 同样必须安全过滤恶意序列化对象');
     assertCfgFieldSec(ConfigFieldUnserializeProbe::$triggered === false, 'getConfigField 不得触发恶意类反序列化');
 
-    // 3. addOrUpdateConfigField PHP 8 健壮性：缺失 setting / 缺失 option / \r\n 换行
+    // 3. addOrUpdateConfigField PHP 8 健壮性：完全缺失 setting / setting 非数组 / 缺失 option / option 非法类型 / \r\n 换行
+    $missingSettingRes = $service->addOrUpdateConfigField([
+        'fieldname' => 'ext_missing_setting',
+        'type'      => 'input',
+    ]);
+    assertCfgFieldSec(($missingSettingRes['status'] ?? false) === true, '完全缺失 setting 键时应正常保存默认结构');
+
+    $nonArraySettingRes = $service->addOrUpdateConfigField([
+        'fieldname' => 'ext_str_setting',
+        'type'      => 'input',
+        'setting'   => 'not-an-array',
+    ]);
+    assertCfgFieldSec(($nonArraySettingRes['status'] ?? false) === true, 'setting 为非数组标量时不应抛错并正常保存');
+
     $noOptionRes = $service->addOrUpdateConfigField([
         'fieldname' => 'ext_no_option',
         'type'      => 'input',
-        'setting'   => ['title' => '无选项字段'],
+        'setting'   => ['title' => '无选项字段', 'option' => false],
     ]);
-    assertCfgFieldSec(($noOptionRes['status'] ?? false) === true, '缺失 setting.option 时不应报 PHP 8 Undefined array key 崩溃');
+    assertCfgFieldSec(($noOptionRes['status'] ?? false) === true, '缺失或非法 option 时不应报 PHP 8 异常');
 
     $crlfRes = $service->addOrUpdateConfigField([
         'fieldname' => 'ext_crlf',
@@ -164,7 +194,38 @@ try {
         'CRLF 选项解析应正确去除 \r 并过滤空行与无效行，实际: ' . json_encode($crlfDetail['data']['setting']['option'] ?? null)
     );
 
-    // 4. 更新分支事务保护：当更新 config 表触发异常时，config_field 必须完整回滚，避免两表脱节
+    // 3b. 同值重复保存（无字段变化，affected rows = 0）仍须返回成功
+    $repeatSameRes = $service->addOrUpdateConfigField([
+        'fid'       => (int) $crlfRow['fid'],
+        'fieldname' => 'ext_crlf',
+        'type'      => 'select',
+        'setting'   => [
+            'title'  => 'CRLF 选项',
+            'tips'   => '换行兼容',
+            'option' => "选项1|v1\n选项2|v2",
+        ],
+    ]);
+    assertCfgFieldSec(($repeatSameRes['status'] ?? false) === true, '同值重复保存应正常返回成功');
+
+    // 4. 更新分支事务保护：关联 config 记录缺失或触发更新异常时必须回滚且不清理缓存
+    $sentinelKey = 'cfg_field_tx_cache_sentinel';
+    Cache::tag(AdminConfigService::CacheTagName)->set($sentinelKey, 'keep-on-rollback');
+
+    // 4a. 关联 config 表记录缺失时改名必须失败并回滚（不得造成两表脱节）
+    Db::name('config')->where('varname', 'ext_str_setting')->delete();
+    $strRow = Db::name('config_field')->where('fieldname', 'ext_str_setting')->findOrEmpty();
+    $missingConfigUpdate = $service->addOrUpdateConfigField([
+        'fid'       => (int) $strRow['fid'],
+        'fieldname' => 'ext_str_setting_renamed',
+        'type'      => 'textarea',
+        'setting'   => ['title' => '关联缺失'],
+    ]);
+    assertCfgFieldSec(($missingConfigUpdate['status'] ?? true) === false, '关联 config 记录缺失时更新必须返回 status=false');
+    $strRowAfter = Db::name('config_field')->where('fid', $strRow['fid'])->findOrEmpty();
+    assertCfgFieldSec(($strRowAfter['fieldname'] ?? '') === 'ext_str_setting', '关联 config 缺失回滚后 config_field 键名不得改变');
+    assertCfgFieldSec(Cache::get($sentinelKey) === 'keep-on-rollback', '更新失败回滚后不得清空配置缓存');
+
+    // 4b. 更新 config 表触发数据库异常时 config_field 完整回滚
     Db::execute("CREATE TRIGGER abort_config_update
         BEFORE UPDATE ON config
         WHEN NEW.varname = 'ext_crlf_broken'
@@ -184,8 +245,9 @@ try {
         ($afterRollbackRow['fieldname'] ?? '') === 'ext_crlf' && ($afterRollbackRow['type'] ?? '') === 'select',
         '更新失败事务回滚后 config_field 必须保持原值，不得与 config 脱节'
     );
+    assertCfgFieldSec(Cache::get($sentinelKey) === 'keep-on-rollback', '更新异常回滚后不得清空配置缓存');
 
-    // 5. deleteConfigField 回滚必须返回 status=false（修复原误返 true 的 Bug），且数据不丢失
+    // 5. deleteConfigField 回滚必须返回 status=false（修复原误返 true 的 Bug），且数据与缓存不被破坏
     Db::execute("CREATE TRIGGER prevent_config_delete
         BEFORE DELETE ON config
         WHEN OLD.varname = 'ext_no_option'
@@ -203,33 +265,59 @@ try {
         !empty(Db::name('config_field')->where('fid', $noOptionRow['fid'])->findOrEmpty()),
         'deleteConfigField 回滚后 config_field 记录必须保留'
     );
+    assertCfgFieldSec(Cache::get($sentinelKey) === 'keep-on-rollback', '删除回滚后不得清空配置缓存');
 
-    // 正常删除另一条有效扩展字段应成功并同时删除两表记录
+    // 正常删除有效扩展字段应成功、同步删除两表并清理配置缓存
     $delOkRes = $service->deleteConfigField((int) $crlfRow['fid']);
     assertCfgFieldSec(($delOkRes['status'] ?? false) === true, '正常删除扩展配置项应返回 status=true');
     assertCfgFieldSec(empty(Db::name('config_field')->where('fid', $crlfRow['fid'])->findOrEmpty()), '删除后 config_field 记录应已移除');
     assertCfgFieldSec(empty(Db::name('config')->where('varname', 'ext_crlf')->findOrEmpty()), '删除后 config 记录应已同步移除');
+    assertCfgFieldSec(Cache::get($sentinelKey) === null, '删除提交成功后必须清理配置缓存');
 
-    // 6. Config::editExtend() 对不存在或非法 fid 返回 404，不触发 PHP 8 500 崩溃也不误入新建表单
+    // 6. Config::editExtend() 对不存在或非法 fid（含 AJAX 与非 AJAX）返回 404，对历史数组 title/tips 真实视图渲染不报错
     /** @var ConfigController $cfgCtrl */
     $cfgCtrl = (new ReflectionClass(ConfigController::class))->newInstanceWithoutConstructor();
     foreach ([['fid' => '99999'], ['fid' => ['1']], ['fid' => 'abc']] as $badGet) {
-        $req = new Request();
-        $req->setMethod('GET');
-        $req->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest']);
-        $req->withGet($badGet);
-        $resp = $cfgCtrl->editExtend($req);
-        assertCfgFieldSec($resp->getCode() === 404, 'Config::editExtend 对非法/不存在 fid 应返回 404: ' . json_encode($badGet));
-        assertCfgFieldSec(($resp->getData()['status'] ?? true) === false, 'AJAX 请求非法/不存在 fid 应返回 status=false');
+        // AJAX 请求
+        $reqAjax = new Request();
+        $reqAjax->setMethod('GET');
+        $reqAjax->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest']);
+        $reqAjax->withGet($badGet);
+        $respAjax = $cfgCtrl->editExtend($reqAjax);
+        assertCfgFieldSec($respAjax->getCode() === 404, 'AJAX Config::editExtend 对非法/不存在 fid 应返回 404: ' . json_encode($badGet));
+        assertCfgFieldSec(($respAjax->getData()['status'] ?? true) === false, 'AJAX 请求非法/不存在 fid 应返回 status=false');
+
+        // 非 AJAX 页面请求
+        $reqPage = new Request();
+        $reqPage->setMethod('GET');
+        $reqPage->withServer(['REQUEST_METHOD' => 'GET']);
+        $reqPage->withGet($badGet);
+        $respPage = $cfgCtrl->editExtend($reqPage);
+        assertCfgFieldSec($respPage->getCode() === 404, '非 AJAX Config::editExtend 对非法/不存在 fid 应返回 HTTP 404: ' . json_encode($badGet));
     }
+
+    // 历史数组类型 title/tips（fid=6）执行真实视图模板渲染（getContent）不得在 PHP 8 下报 Array to string conversion
+    $dirtyReq = new Request();
+    $dirtyReq->setMethod('GET');
+    $dirtyReq->setController('Config');
+    $dirtyReq->setAction('editExtend');
+    $dirtyReq->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_HOST' => 'localhost', 'REQUEST_URI' => '/admin/Config/editExtend?fid=6']);
+    $dirtyReq->withGet(['fid' => '6']);
+    $app->instance('request', $dirtyReq);
+    $dirtyResp = $cfgCtrl->editExtend($dirtyReq);
+    $dirtyHtml = (string) $dirtyResp->getContent();
+    assertCfgFieldSec($dirtyResp->getCode() === 200 && strpos($dirtyHtml, 'array_title_tips') !== false, '历史数组 title/tips 真实渲染 editExtend 视图应成功且无 PHP 8 异常');
 
     // 正常新建（无 fid）依然渲染 editExtend 视图
     $newReq = new Request();
     $newReq->setMethod('GET');
-    $newReq->withServer(['REQUEST_METHOD' => 'GET']);
+    $newReq->setController('Config');
+    $newReq->setAction('editExtend');
+    $newReq->withServer(['REQUEST_METHOD' => 'GET', 'HTTP_HOST' => 'localhost', 'REQUEST_URI' => '/admin/Config/editExtend']);
     $newReq->withGet([]);
+    $app->instance('request', $newReq);
     $newResp = $cfgCtrl->editExtend($newReq);
-    assertCfgFieldSec($newResp->getCode() === 200, '无 fid 访问 Config::editExtend 应正常渲染新建视图');
+    assertCfgFieldSec($newResp->getCode() === 200 && strpos((string) $newResp->getContent(), 'elForm') !== false, '无 fid 访问 Config::editExtend 应正常渲染新建视图');
 
     echo "config_field_service_security_test: ALL PASSED\n";
 } catch (Throwable $e) {
