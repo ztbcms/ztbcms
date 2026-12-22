@@ -105,19 +105,19 @@ class Login extends AdminController
         }
 
         $now = time();
-        // 1. 基于客户端 IP 的失败频次限制
-        $login_faild_time_interval = max(1, (int) Config::get('admin.login_faild_time_interval', 5));
-        $login_max_faild = max(1, (int) Config::get('admin.login_max_faild', 5));
-        $ban_login_time = max(1, (int) Config::get('admin.ban_login_time', 30));
+        // 1. 基于客户端 IP 的失败频次限制（优先读取规范拼写 *_failed_*，回退兼容历史 *_faild_*）
+        $login_faild_time_interval = $this->getLoginSecurityIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5);
+        $login_max_faild = $this->getLoginSecurityIntConfig('login_max_failed', 'login_max_faild', 5);
+        $ban_login_time = $this->getLoginSecurityIntConfig('ban_login_time', 'ban_login_time', 30);
 
         if ($this->isIpLocked($ip, $now, $login_faild_time_interval, $login_max_faild, $ban_login_time)) {
             return self::makeJsonReturn(false, null, "登录失败次数过多，请" . $ban_login_time . "分钟后再试！");
         }
 
         // 2. 基于目标账号维度的连续失败锁定（防范分布式代理池撞库爆破）
-        $accountFailInterval = max(1, (int) Config::get('admin.login_account_faild_time_interval', 15));
-        $accountMaxFail = max(1, (int) Config::get('admin.login_account_max_faild', 5));
-        $accountBanTime = max(1, (int) Config::get('admin.login_account_ban_time', 15));
+        $accountFailInterval = $this->getLoginSecurityIntConfig('login_account_failed_time_interval', 'login_account_faild_time_interval', 15);
+        $accountMaxFail = $this->getLoginSecurityIntConfig('login_account_max_failed', 'login_account_max_faild', 5);
+        $accountBanTime = $this->getLoginSecurityIntConfig('login_account_ban_time', 'login_account_ban_time', 15);
 
         if ($this->isAccountLocked($username, $now, $accountFailInterval, $accountMaxFail, $accountBanTime)) {
             return self::makeJsonReturn(false, null, "账号登录失败次数过多，请" . $accountBanTime . "分钟后再试！");
@@ -243,6 +243,24 @@ class Login extends AdminController
 
         return ($latestFailTime - $oldestFailInStreak) <= ($intervalMinutes * 60)
             && ($now - $latestFailTime) < ($banMinutes * 60);
+    }
+
+    /**
+     * 读取登录安全配置整数项（优先读取规范拼写键，未设置时回退历史键名）
+     *
+     * @param string $primaryKey 规范配置键名（不含 admin. 前缀）
+     * @param string $legacyKey  历史兼容配置键名（不含 admin. 前缀）
+     * @param int    $default    默认值（>= 1）
+     * @return int
+     */
+    protected function getLoginSecurityIntConfig(string $primaryKey, string $legacyKey, int $default): int
+    {
+        $value = Config::get('admin.' . $primaryKey);
+        if ($value === null || $value === '' || $value === false) {
+            $value = Config::get('admin.' . $legacyKey, $default);
+        }
+        $intVal = (int) $value;
+        return $intVal > 0 ? $intVal : max(1, $default);
     }
 
 }
