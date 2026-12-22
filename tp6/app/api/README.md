@@ -138,6 +138,7 @@ protected $apiRateLimit = [
     'except' => [],
     'max_requests' => 60,
     'decay_seconds' => 60,
+    'http_status' => 429,
     'rules' => [],
 ];
 ```
@@ -149,7 +150,8 @@ protected $apiRateLimit = [
 - `except`：排除哪些方法
 - `max_requests`：时间窗口内允许的最大请求次数
 - `decay_seconds`：时间窗口，单位秒
-- `rules`：给单个方法单独设置规则
+- `http_status`：超限时的 HTTP 响应状态码（默认 `429`，如老客户端依赖 HTTP `200` 可显式设为 `200`）
+- `rules`：给单个方法单独设置规则（同样支持覆盖 `http_status`）
 
 ### 2. 给整个控制器开启限流
 
@@ -267,7 +269,7 @@ class Auth extends BaseApi
 
 ### 被限流时
 
-如果请求过于频繁，会返回提示“请求过于频繁，请稍后再试”，状态码为 `429`。
+如果请求过于频繁，会返回提示“请求过于频繁，请稍后再试”，业务状态码与默认 HTTP 状态码均为 `429`，并附带 `Retry-After` 响应头（单位秒）。如需兼容仅解析 HTTP `200` 的旧客户端，可在 `$apiRateLimit` 或对应 `rules` 中设置 `'http_status' => 200`。
 
 ## 建议
 
