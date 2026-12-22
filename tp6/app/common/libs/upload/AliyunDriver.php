@@ -29,13 +29,30 @@ class AliyunDriver extends UploadDriver
 
         $this->accessKeyId = $config['attachment_aliyun_key_id'] ?? "";
         $this->accessKeySecret = $config['attachment_aliyun_key_secret'] ?? "";
-        $this->endpoint = $config['attachment_aliyun_endpoint'] ?? "";
+        $rawEndpoint = (string) ($config['attachment_aliyun_endpoint'] ?? "");
+        $this->endpoint = self::normalizeEndpointHost($rawEndpoint);
         $this->bucket = $config['attachment_aliyun_bucket'] ?? "";
         $this->isPrivate = intval($config['attachment_aliyun_privilege'] ?? "") == 2;
         $expireTime = intval($config['attachment_aliyun_expire_time'] ?? 3600);
         $this->expireTime = $expireTime > 0 ? $expireTime : 3600;
         $this->roleArn = $config['attachment_aliyun_sts_role_arn'] ?? "";
         $this->regionId = str_replace(['.aliyuncs.com'], '', $this->endpoint);
+    }
+
+    /**
+     * 规范化 OSS endpoint 为纯主机名（剥离 http/https 协议头及尾部路径/斜杠）
+     *
+     * @param string $endpoint 原始 endpoint 配置
+     * @return string
+     */
+    public static function normalizeEndpointHost(string $endpoint): string
+    {
+        $trimmed = trim($endpoint);
+        if ($trimmed === '') {
+            return '';
+        }
+        $withoutScheme = (string) preg_replace('/^https?:\/\//i', '', $trimmed);
+        return rtrim(explode('/', $withoutScheme, 2)[0], '/');
     }
 
     /**
@@ -87,7 +104,7 @@ class AliyunDriver extends UploadDriver
      */
     public function getPublicUrl(string $filePath): string
     {
-        $endpoint = str_replace('https://', '', $this->endpoint);
+        $endpoint = self::normalizeEndpointHost($this->endpoint);
         return "https://{$this->bucket}.{$endpoint}/{$filePath}";
     }
 

@@ -3,6 +3,7 @@
 use app\admin\controller\AdminMessage;
 use app\admin\controller\Logs;
 use app\admin\service\AdminUserService;
+use app\common\libs\upload\AliyunDriver;
 use think\App;
 use think\facade\Config;
 use think\facade\Db;
@@ -98,6 +99,33 @@ try {
     assertViewFixTrue(strpos($uploadPanel, '/statics/admin/aliyun-oss/aliyun-oss-sdk-6.18.1.min.js') !== false, 'upload/panel/index.php 应按需加载本地 ali-oss SDK');
     assertViewFixTrue(strpos($uploadPanel, 'ensureAliOssSdk()') !== false, 'Aliyun 直传分支应调用 ensureAliOssSdk()');
     assertViewFixTrue(strpos($uploadPanel, 'replace(/^https?:\\/\\//i, \'\')') !== false, 'Aliyun endpoint 应同时兼容 http:// 与 https://');
+
+    // 1.1 AliyunDriver endpoint 协议规范化（裸域名 / http:// / https://）端到端回归
+    $endpointCases = [
+        'oss-cn-hangzhou.aliyuncs.com',
+        'http://oss-cn-hangzhou.aliyuncs.com',
+        'https://oss-cn-hangzhou.aliyuncs.com/',
+        '  HTTPS://oss-cn-hangzhou.aliyuncs.com/  ',
+    ];
+    foreach ($endpointCases as $rawEndpoint) {
+        $driver = new AliyunDriver([
+            'attachment_aliyun_endpoint' => $rawEndpoint,
+            'attachment_aliyun_bucket' => 'demo-bucket',
+        ]);
+        $driverRef = new ReflectionObject($driver);
+        $regionProp = $driverRef->getProperty('regionId');
+        $regionProp->setAccessible(true);
+        $endpointProp = $driverRef->getProperty('endpoint');
+        $endpointProp->setAccessible(true);
+
+        assertViewFixSame('oss-cn-hangzhou.aliyuncs.com', $endpointProp->getValue($driver), "AliyunDriver endpoint 规范化失败: {$rawEndpoint}");
+        assertViewFixSame('oss-cn-hangzhou', $regionProp->getValue($driver), "AliyunDriver regionId 生成错误: {$rawEndpoint}");
+        assertViewFixSame(
+            'https://demo-bucket.oss-cn-hangzhou.aliyuncs.com/a.jpg',
+            $driver->getPublicUrl('a.jpg'),
+            "AliyunDriver getPublicUrl 生成错误: {$rawEndpoint}"
+        );
+    }
 
     // 2. logs/userOperateLog.php 与 Logs::userOperateLog() 实测
     $userLogView = (string) file_get_contents($tp6Root . '/app/admin/view/logs/userOperateLog.php');
