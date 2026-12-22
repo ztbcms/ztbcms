@@ -17,9 +17,9 @@ class ConfigFieldService extends BaseService
     private const MAX_SETTING_DEPTH = 5;
 
     /**
-     * setting 反序列化清洗最大遍历节点数（防止超大引用图导致内存/CPU 耗尽）
+     * setting 反序列化清洗最大遍历节点数（远超 MySQL TEXT 列最大合法选项容量，兼顾大型配置与防引用图放大）
      */
-    private const MAX_SETTING_NODES = 1000;
+    private const MAX_SETTING_NODES = 50000;
 
     /**
      * 安全反序列化扩展字段 setting 配置（禁止实例化任何类，限制递归深度与节点数，并归一化 title/tips 类型）
@@ -245,16 +245,28 @@ class ConfigFieldService extends BaseService
                         throw new \RuntimeException('关联配置记录不存在');
                     }
 
-                    Db::name('config_field')->where('fid', $fid)->update([
+                    $isRenaming = $fieldname !== $originFieldname;
+                    $fieldUpdateQuery = Db::name('config_field')->where('fid', $fid);
+                    if ($isRenaming) {
+                        // 重命名采用 CAS 乐观条件校验，防止并发重命名导致两表键名脱节
+                        $fieldUpdateQuery->where('fieldname', $originFieldname);
+                    }
+                    $u1 = $fieldUpdateQuery->update([
                         'fieldname' => $fieldname,
                         'type'      => $type,
                         'setting'   => $serializedSetting,
                     ]);
+                    if ($isRenaming && $u1 < 1) {
+                        throw new \RuntimeException('扩展配置键名已发生并发变更');
+                    }
 
-                    Db::name('config')->where('varname', $originFieldname)->update([
+                    $u2 = Db::name('config')->where('varname', $originFieldname)->update([
                         'varname' => $fieldname,
                         'info'    => $title,
                     ]);
+                    if ($isRenaming && $u2 < 1) {
+                        throw new \RuntimeException('同步更新配置表键名失败');
+                    }
                 });
             } catch (\Throwable $e) {
                 return self::createReturn(false, null, $businessError ?? '操作失败');

@@ -207,6 +207,49 @@ try {
     ]);
     assertCfgFieldSec(($repeatSameRes['status'] ?? false) === true, '同值重复保存应正常返回成功');
 
+    // 3c. 大量合法选项（400 个选项，1203 个节点）保存后读取应完整保留，不得被节点上限误清空
+    $manyLines = [];
+    for ($i = 1; $i <= 400; $i++) {
+        $manyLines[] = "选项{$i}|v{$i}";
+    }
+    $manyAddRes = $service->addOrUpdateConfigField([
+        'fieldname' => 'ext_many_options',
+        'type'      => 'select',
+        'setting'   => [
+            'title'  => '大型选项集',
+            'tips'   => '400项',
+            'option' => implode("\n", $manyLines),
+        ],
+    ]);
+    assertCfgFieldSec(($manyAddRes['status'] ?? false) === true, '400 个合法选项保存应成功');
+    $manyRow = Db::name('config_field')->where('fieldname', 'ext_many_options')->findOrEmpty();
+    $manyRead = $service->getConfigField($manyRow['fid']);
+    assertCfgFieldSec(
+        ($manyRead['status'] ?? false) === true
+        && ($manyRead['data']['setting']['title'] ?? '') === '大型选项集'
+        && count($manyRead['data']['setting']['option'] ?? []) === 400,
+        '400 个合法选项读取后必须完整保留标题与全部选项'
+    );
+
+    // 3d. 重命名时若 config 表更新被忽略（模拟并发改名致影响 0 行），必须回滚且返回失败
+    Db::execute("CREATE TRIGGER ignore_config_rename_race
+        BEFORE UPDATE ON config
+        WHEN OLD.varname = 'ext_many_options' AND NEW.varname = 'ext_many_options_raced'
+        BEGIN
+            SELECT RAISE(IGNORE);
+        END");
+    $raceRenameRes = $service->addOrUpdateConfigField([
+        'fid'       => (int) $manyRow['fid'],
+        'fieldname' => 'ext_many_options_raced',
+        'type'      => 'select',
+        'setting'   => ['title' => '并发改名'],
+    ]);
+    assertCfgFieldSec(($raceRenameRes['status'] ?? true) === false, '重命名时 config 表受影响 0 行必须回滚并返回失败');
+    assertCfgFieldSec(
+        (Db::name('config_field')->where('fid', $manyRow['fid'])->value('fieldname') ?? '') === 'ext_many_options',
+        '并发改名回滚后 config_field 键名必须维持原值'
+    );
+
     // 4. 更新分支事务保护：关联 config 记录缺失或触发更新异常时必须回滚且不清理缓存
     $sentinelKey = 'cfg_field_tx_cache_sentinel';
     Cache::tag(AdminConfigService::CacheTagName)->set($sentinelKey, 'keep-on-rollback');
