@@ -85,7 +85,8 @@ class Cache extends AdminController
      */
     private function clearApplicationRuntimeDirectories(string $directoryName): void
     {
-        $runtimeRoot = rtrim($this->getRuntimeRootPath(), '/\\');
+        $separators = DIRECTORY_SEPARATOR === '\\' ? "/\\" : '/';
+        $runtimeRoot = rtrim($this->getRuntimeRootPath(), $separators);
         $realRuntimeRoot = realpath($runtimeRoot);
         if ($runtimeRoot === '' || $realRuntimeRoot === false) {
             return;
@@ -97,7 +98,10 @@ class Cache extends AdminController
         ) ?: [];
 
         foreach ($paths as $path) {
-            $normalizedPath = rtrim($path, '/\\');
+            $normalizedPath = FileHelper::normalizeDirectoryPath($path);
+            if ($normalizedPath === null) {
+                continue;
+            }
             $appDir = dirname($normalizedPath);
             if (is_link($appDir) || is_link($normalizedPath)) {
                 continue;
@@ -118,12 +122,13 @@ class Cache extends AdminController
      */
     private function clearDirectory(string $path): void
     {
-        $normalizedPath = rtrim($path, '/\\');
-        if ($normalizedPath === '' || is_link($normalizedPath) || !is_dir($normalizedPath)) {
+        $normalizedPath = FileHelper::normalizeDirectoryPath($path);
+        if ($normalizedPath === null || is_link($normalizedPath) || !is_dir($normalizedPath)) {
             return;
         }
 
-        $runtimeRoot = rtrim($this->getRuntimeRootPath(), '/\\');
+        $separators = DIRECTORY_SEPARATOR === '\\' ? "/\\" : '/';
+        $runtimeRoot = rtrim($this->getRuntimeRootPath(), $separators);
         $realRuntimeRoot = realpath($runtimeRoot);
         $realPath = realpath($normalizedPath);
         if ($realRuntimeRoot === false || $realPath === false || strpos($realPath, $realRuntimeRoot . DIRECTORY_SEPARATOR) !== 0) {

@@ -428,6 +428,70 @@ try {
     assertDeldirTrue(!is_link($realVolRuntime . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'vol_ext_link'), '软链 runtime 内子符号链接自身应被解除');
     assertDeldirTrue(is_file($outsideSentinel) && is_file($outsideNestedSentinel), '软链 runtime 内越界符号链接指向的外部文件必须完好');
 
+    // ==================== 6. R1 回归：等价路径 (/.、..、盘符根) 与 POSIX 反斜杠目录名 ====================
+    // 6.1 normalizeDirectoryPath 路径规范化与等价根路径拒绝
+    foreach (['/.', '/..', '/./', '///.' , 'C:', 'C:/', 'C:\\', $topLink . '/.', $topLink . '/.///', $tmpBase . '/a/../b'] as $badNormPath) {
+        assertDeldirSame(null, FileHelper::normalizeDirectoryPath($badNormPath), "normalizeDirectoryPath 应拒绝危险路径: {$badNormPath}");
+        assertDeldirSame(false, $fileHelper->deldir($badNormPath), "FileHelper::deldir 应拒绝危险路径: {$badNormPath}");
+        $badModRes = $installer->_delDir($badNormPath);
+        assertDeldirSame(false, $badModRes['status'] ?? true, "_delDir 应拒绝危险路径: {$badNormPath}");
+        foreach (['status', 'code', 'data', 'msg'] as $requiredKey) {
+            assertDeldirTrue(array_key_exists($requiredKey, $badModRes), "_delDir 返回结构应包含 {$requiredKey}");
+        }
+    }
+    assertDeldirTrue(is_link($topLink), '等价路径 /. 测试后顶层符号链接应保留');
+    assertDeldirTrue(is_file($outsideSentinel) && is_file($outsideNestedSentinel), '等价路径 /. 测试后外部哨兵文件必须完好');
+
+    // 6.2 assertNoSymlinkInside 与 _copyDir 拒绝尾斜杠及 /. 等价软链
+    $probeInstaller = new class('demo') extends ModuleInstaller {
+        public function checkNoSymlink(string $dir, string $boundary): bool
+        {
+            return $this->assertNoSymlinkInside($dir, $boundary);
+        }
+    };
+    assertDeldirSame(false, $probeInstaller->checkNoSymlink($modTopLink . '/', $outsideDir), 'assertNoSymlinkInside 应拒绝带尾斜杠符号链接');
+    assertDeldirSame(false, $probeInstaller->checkNoSymlink($modTopLink . '/.', $outsideDir), 'assertNoSymlinkInside 应拒绝 /. 等价符号链接');
+    assertDeldirSame(false, $installer->_copyDir($modTopLink . '/.', $copyDst)['status'] ?? true, '_copyDir 应拒绝 /. 源符号链接');
+    assertDeldirSame(false, $installer->_copyDir($tmpBase . DIRECTORY_SEPARATOR . 'copy_src_ok', $modTopLink . '/.')['status'] ?? true, '_copyDir 应拒绝 /. 目标符号链接');
+
+    // 6.3 POSIX 下以反斜杠结尾的合法目录名隔离（data vs data\ 与 ..\ 防父目录逃逸）
+    if (DIRECTORY_SEPARATOR === '/') {
+        $posixBase = $tmpBase . DIRECTORY_SEPARATOR . 'posix_bs';
+        $dataPlain = $posixBase . DIRECTORY_SEPARATOR . 'data';
+        $dataBackslash = $posixBase . DIRECTORY_SEPARATOR . 'data\\';
+        mkdir($dataPlain, 0755, true);
+        mkdir($dataBackslash, 0755, true);
+        file_put_contents($dataPlain . DIRECTORY_SEPARATOR . 'keep_plain.txt', 'KEEP');
+        file_put_contents($dataBackslash . DIRECTORY_SEPARATOR . 'del_bs.txt', 'DEL');
+
+        assertDeldirSame(true, $fileHelper->deldir($dataBackslash), 'FileHelper::deldir 清理 POSIX 目录 data\\ 应成功');
+        assertDeldirTrue(is_file($dataPlain . DIRECTORY_SEPARATOR . 'keep_plain.txt'), '清理 data\\ 绝不得误删同级 data 目录文件');
+        assertDeldirTrue(!file_exists($dataBackslash . DIRECTORY_SEPARATOR . 'del_bs.txt'), 'data\\ 内部文件应被清理');
+
+        file_put_contents($dataBackslash . DIRECTORY_SEPARATOR . 'del_bs2.txt', 'DEL');
+        assertDeldirSame(true, $installer->_delDir($dataBackslash)['status'] ?? false, '_delDir 删除 POSIX 目录 data\\ 应成功');
+        assertDeldirTrue(is_file($dataPlain . DIRECTORY_SEPARATOR . 'keep_plain.txt'), '_delDir 删除 data\\ 绝不得误删同级 data 目录文件');
+        assertDeldirTrue(!file_exists($dataBackslash), 'data\\ 自身应被删除');
+
+        // 子目录名为 ".." + "\\" 时，绝不可因去除反斜杠变为 ".." 而逃逸删除父目录
+        $escapeParent = $posixBase . DIRECTORY_SEPARATOR . 'escape_parent';
+        $escapeSub = $escapeParent . DIRECTORY_SEPARATOR . 'sub';
+        $dotDotBackslash = $escapeSub . DIRECTORY_SEPARATOR . '..\\';
+        mkdir($dotDotBackslash, 0755, true);
+        file_put_contents($escapeParent . DIRECTORY_SEPARATOR . 'parent_keep.txt', 'KEEP_PARENT');
+        file_put_contents($dotDotBackslash . DIRECTORY_SEPARATOR . 'inside.txt', 'INSIDE');
+
+        assertDeldirSame(true, $fileHelper->deldir($escapeSub), 'FileHelper::deldir 清理含子目录 ..\\ 的目录应成功');
+        assertDeldirTrue(is_file($escapeParent . DIRECTORY_SEPARATOR . 'parent_keep.txt'), '清理含 ..\\ 子目录绝不可逃逸删除父目录文件');
+        assertDeldirSame(['.', '..'], scandir($escapeSub), 'sub 内 ..\\ 子目录应被正常清空');
+
+        mkdir($dotDotBackslash, 0755, true);
+        file_put_contents($dotDotBackslash . DIRECTORY_SEPARATOR . 'inside.txt', 'INSIDE');
+        assertDeldirSame(true, $installer->_delDir($escapeSub)['status'] ?? false, '_delDir 删除含子目录 ..\\ 的目录应成功');
+        assertDeldirTrue(is_file($escapeParent . DIRECTORY_SEPARATOR . 'parent_keep.txt'), '_delDir 清理含 ..\\ 子目录绝不可逃逸删除父目录文件');
+        assertDeldirTrue(!file_exists($escapeSub), 'escape_parent/sub 应被删除');
+    }
+
     echo "file_helper_and_module_deldir_security_test passed\n";
 } catch (\Throwable $e) {
     $exitCode = 1;

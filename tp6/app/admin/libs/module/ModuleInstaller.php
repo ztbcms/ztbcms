@@ -6,6 +6,7 @@
 
 namespace app\admin\libs\module;
 
+use app\common\libs\helper\FileHelper;
 use app\common\libs\helper\SqlHelper;
 use app\admin\model\MenuModel;
 use app\admin\model\ModuleModel;
@@ -254,12 +255,9 @@ class ModuleInstaller extends BaseService
      */
     protected function assertNoSymlinkInside(string $dir, string $boundaryRoot): bool
     {
-        if ($dir === '' || strpos($dir, "\0") !== false || $boundaryRoot === '' || strpos($boundaryRoot, "\0") !== false) {
-            return false;
-        }
-        $dir = rtrim($dir, "/\\");
-        $boundaryRoot = rtrim($boundaryRoot, "/\\");
-        if ($dir === '' || $boundaryRoot === '') {
+        $dir = FileHelper::normalizeDirectoryPath($dir);
+        $boundaryRoot = FileHelper::normalizeDirectoryPath($boundaryRoot);
+        if ($dir === null || $boundaryRoot === null) {
             return false;
         }
         if (is_link($dir) || !is_dir($dir)) {
@@ -493,16 +491,13 @@ class ModuleInstaller extends BaseService
      */
     function _copyDir($source, $destination, ?string $sourceBoundary = null, ?string $destBoundary = null)
     {
-        if (!is_string($source) || $source === '' || strpos($source, "\0") !== false) {
+        $source = FileHelper::normalizeDirectoryPath($source);
+        if ($source === null) {
             return BaseService::createReturn(false, null, '源目录路径非法');
         }
-        if (!is_string($destination) || $destination === '' || strpos($destination, "\0") !== false) {
+        $destination = FileHelper::normalizeDirectoryPath($destination);
+        if ($destination === null) {
             return BaseService::createReturn(false, null, '目标目录路径非法');
-        }
-        $source = rtrim($source, "/\\");
-        $destination = rtrim($destination, "/\\");
-        if ($source === '' || $destination === '') {
-            return BaseService::createReturn(false, null, '源目录或目标目录路径非法');
         }
         if (is_link($source) || is_dir($source) == false) {
             return BaseService::createReturn(false, null, '源目录不存在或非法');
@@ -511,11 +506,8 @@ class ModuleInstaller extends BaseService
             return BaseService::createReturn(false, null, '目标目录为非法符号链接');
         }
         if ($sourceBoundary !== null) {
-            if ($sourceBoundary === '' || strpos($sourceBoundary, "\0") !== false) {
-                return BaseService::createReturn(false, null, '源目录边界路径非法');
-            }
-            $sourceBoundary = rtrim($sourceBoundary, "/\\");
-            if ($sourceBoundary === '') {
+            $sourceBoundary = FileHelper::normalizeDirectoryPath($sourceBoundary);
+            if ($sourceBoundary === null) {
                 return BaseService::createReturn(false, null, '源目录边界路径非法');
             }
             $realSrc = realpath($source);
@@ -529,11 +521,8 @@ class ModuleInstaller extends BaseService
             }
         }
         if ($destBoundary !== null) {
-            if ($destBoundary === '' || strpos($destBoundary, "\0") !== false) {
-                return BaseService::createReturn(false, null, '目标目录边界路径非法');
-            }
-            $destBoundary = rtrim($destBoundary, "/\\");
-            if ($destBoundary === '') {
+            $destBoundary = FileHelper::normalizeDirectoryPath($destBoundary);
+            if ($destBoundary === null) {
                 return BaseService::createReturn(false, null, '目标目录边界路径非法');
             }
             $realDst = realpath($destination);
@@ -583,12 +572,8 @@ class ModuleInstaller extends BaseService
      */
     function _delDir($directory, ?string $boundaryRoot = null)
     {
-        if (!is_string($directory) || $directory === '' || strpos($directory, "\0") !== false) {
-            return BaseService::createReturn(false, null, '目录路径非法');
-        }
-        // 必须在 is_link() 之前去除尾分隔符：Linux 下 is_link('/path/link/') 返回 false
-        $directory = rtrim($directory, "/\\");
-        if ($directory === '' || preg_match('/^[a-zA-Z]:$/', $directory) === 1) {
+        $directory = FileHelper::normalizeDirectoryPath($directory);
+        if ($directory === null) {
             return BaseService::createReturn(false, null, '拒绝删除根目录或非法路径');
         }
         if (is_link($directory)) {
@@ -597,16 +582,16 @@ class ModuleInstaller extends BaseService
         if (is_dir($directory) === false) {
             return BaseService::createReturn(false, null, '目录不存在');
         }
+        $realDir = realpath($directory);
+        if ($realDir === false || dirname($realDir) === $realDir) {
+            return BaseService::createReturn(false, null, '拒绝删除根目录或非法路径');
+        }
         if ($boundaryRoot !== null) {
-            if ($boundaryRoot === '' || strpos($boundaryRoot, "\0") !== false) {
+            $normalizedBoundary = FileHelper::normalizeDirectoryPath($boundaryRoot);
+            if ($normalizedBoundary === null) {
                 return BaseService::createReturn(false, null, '边界目录路径非法');
             }
-            $normalizedBoundary = rtrim($boundaryRoot, "/\\");
-            if ($normalizedBoundary === '') {
-                return BaseService::createReturn(false, null, '边界目录路径非法');
-            }
-            $realDir = realpath($directory);
-            if ($realDir === false || ($realDir !== $normalizedBoundary && strpos($realDir, $normalizedBoundary . DIRECTORY_SEPARATOR) !== 0)) {
+            if ($realDir !== $normalizedBoundary && strpos($realDir, $normalizedBoundary . DIRECTORY_SEPARATOR) !== 0) {
                 return BaseService::createReturn(false, null, '待删除目录路径越界');
             }
             $boundaryRoot = $normalizedBoundary;
