@@ -87,7 +87,7 @@ class AttachmentModel extends Model
         $driver = $data['driver'] ?? '';
         $filepath = $data['filepath'] ?? '';
         if ($isPrivate == self::IS_PRIVATE_YES
-            && is_string($driver)
+            && is_string($driver) && $driver !== ''
             && is_string($filepath) && $filepath !== ''
         ) {
             $uploadService = new UploadService($driver);

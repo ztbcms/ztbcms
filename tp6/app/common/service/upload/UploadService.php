@@ -451,12 +451,26 @@ class UploadService extends BaseService
     {
         $config = ConfigModel::getConfigs();
         $key = $userType === AttachmentModel::USER_TYPE_ADMIN ? 'uploadmaxsize' : 'qtuploadmaxsize';
-        $sizeKb = is_scalar($config[$key] ?? null) ? intval($config[$key]) : 0;
-        if ($sizeKb <= 0) {
-            $sizeKb = self::DEFAULT_MAX_FILE_SIZE_KB;
+        $value = $config[$key] ?? null;
+
+        $sizeKb = null;
+        if (is_int($value)) {
+            $sizeKb = $value;
+        } elseif (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed !== '' && ctype_digit($trimmed)) {
+                $parsed = filter_var($trimmed, FILTER_VALIDATE_INT);
+                if (is_int($parsed)) {
+                    $sizeKb = $parsed;
+                }
+            }
         }
 
-        return $sizeKb * 1024;
+        if (is_int($sizeKb) && $sizeKb > 0 && $sizeKb <= intdiv(PHP_INT_MAX, 1024)) {
+            return $sizeKb * 1024;
+        }
+
+        return self::DEFAULT_MAX_FILE_SIZE_KB * 1024;
     }
 
     /**

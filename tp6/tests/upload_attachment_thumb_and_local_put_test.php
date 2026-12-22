@@ -177,6 +177,14 @@ try {
         $model->getFileurlAttr('u', ['is_private' => 1, 'driver' => 'Aliyun', 'filepath' => '']) === 'u',
         'fileurl filepath 为空串时应原值返回'
     );
+    assertThumbTrue(
+        $model->getFileurlAttr('u', ['is_private' => 1, 'filepath' => 'file/a.pdf']) === 'u',
+        'fileurl 缺少 driver 时应原值返回'
+    );
+    assertThumbTrue(
+        $model->getFileurlAttr('u', ['is_private' => 1, 'driver' => '', 'filepath' => 'file/a.pdf']) === 'u',
+        'fileurl driver 为空串时应原值返回'
+    );
     $privateUrl = $model->getFileurlAttr('u', ['is_private' => 1, 'driver' => 'Aliyun', 'filepath' => 'file/a.pdf']);
     assertThumbTrue(strpos($privateUrl, 'Signature') !== false, '私有文件访问链接应为签名 URL: ' . $privateUrl);
 
@@ -220,16 +228,42 @@ try {
         'getPublicUrl 不应出现双斜杠'
     );
 
-    // 6. 大小上限配置缺失/非法时回退默认值
-    $defaultBytes = UploadService::DEFAULT_MAX_FILE_SIZE_KB * 1024;
+    // 6. 大小上限配置缺失/非法/溢出时回退默认值（固定验收值 10240KB = 10485760B）
+    $expectedDefaultBytes = 10485760;
     $setConfigs([]);
-    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === $defaultBytes, 'admin 配置缺失应回退默认值');
-    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $defaultBytes, 'user 配置缺失应回退默认值');
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === $expectedDefaultBytes, 'admin 配置缺失应回退 10485760');
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $expectedDefaultBytes, 'user 配置缺失应回退 10485760');
+    $missingUploadConfig = UploadService::getUploadConfig();
+    assertThumbTrue(
+        $missingUploadConfig['max_size'] === 10240 && $missingUploadConfig['max_size_bytes'] === $expectedDefaultBytes,
+        'getUploadConfig 配置缺失时应回退 10240KB / 10485760B'
+    );
+
     $setConfigs(['uploadmaxsize' => '2048', 'qtuploadmaxsize' => '0']);
     assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === 2048 * 1024, 'admin 应使用 uploadmaxsize');
-    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $defaultBytes, 'qtuploadmaxsize<=0 应回退默认值');
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $expectedDefaultBytes, 'qtuploadmaxsize<=0 应回退默认值');
+
+    foreach (['abc', '20MB', '20000oops', '1.5', '1e5', '-10', '9007199254740992', '99999999999999999999', (string) PHP_INT_MAX] as $badSize) {
+        $setConfigs(['uploadmaxsize' => $badSize, 'qtuploadmaxsize' => $badSize]);
+        assertThumbTrue(
+            UploadService::resolveMaxFileSizeBytes('admin') === $expectedDefaultBytes,
+            'admin 非法大小配置应回退默认值: ' . $badSize
+        );
+        assertThumbTrue(
+            UploadService::resolveMaxFileSizeBytes('user') === $expectedDefaultBytes,
+            'user 非法大小配置应回退默认值: ' . $badSize
+        );
+    }
+
+    $setConfigs(['qtuploadmaxsize' => '20MB']);
+    $badUploadConfig = UploadService::getUploadConfig();
+    assertThumbTrue(
+        $badUploadConfig['max_size'] === 10240 && $badUploadConfig['max_size_bytes'] === $expectedDefaultBytes,
+        'getUploadConfig 配置非法时应回退 10240KB / 10485760B'
+    );
+
     $setConfigs(['uploadmaxsize' => 'abc', 'qtuploadmaxsize' => '512']);
-    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === $defaultBytes, '非数字配置应回退默认值');
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === $expectedDefaultBytes, '非数字配置应回退默认值');
     assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === 512 * 1024, 'user 应使用 qtuploadmaxsize');
     $uploadConfig = UploadService::getUploadConfig();
     assertThumbTrue($uploadConfig['max_size'] === 512 && $uploadConfig['max_size_bytes'] === 512 * 1024, 'getUploadConfig 应复用统一解析');
