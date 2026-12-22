@@ -114,8 +114,8 @@ $parseProxyIpListEnv = static function (string $key, array $default = []) use ($
 // 管理后台相关信息（全站唯一配置源，禁止在 app/admin/config/admin.php 重复定义同名键）
 return [
     "cms_name"                          => "ZTBCMS开发框架", //CMS名称
-    "cms_build"                         => '202612210308', //CMS流水号
-    "cms_version"                       => "4.18.1", //CMS版本号
+    "cms_build"                         => '202612221745', //CMS流水号
+    "cms_version"                       => "4.18.2", //CMS版本号
     "application_version"               => "0.0.0", //产品版本号
     "csrf_enabled"                      => env('security.admin_csrf_enabled', false),
     "admin_panel_security_code"         => $parseRawStringEnv('security.admin_panel_security_code', ''), //后台面板安全码
