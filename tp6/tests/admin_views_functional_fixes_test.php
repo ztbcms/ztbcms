@@ -102,15 +102,18 @@ try {
 
     // 1.1 AliyunDriver endpoint 协议规范化（裸域名 / http:// / https://）端到端回归
     $endpointCases = [
-        'oss-cn-hangzhou.aliyuncs.com',
-        'http://oss-cn-hangzhou.aliyuncs.com',
-        'https://oss-cn-hangzhou.aliyuncs.com/',
-        '  HTTPS://oss-cn-hangzhou.aliyuncs.com/  ',
+        ['raw' => 'oss-cn-hangzhou.aliyuncs.com', 'expectSsl' => false, 'expectSignScheme' => 'http'],
+        ['raw' => 'http://oss-cn-hangzhou.aliyuncs.com', 'expectSsl' => false, 'expectSignScheme' => 'http'],
+        ['raw' => 'https://oss-cn-hangzhou.aliyuncs.com/', 'expectSsl' => true, 'expectSignScheme' => 'https'],
+        ['raw' => '  HTTPS://oss-cn-hangzhou.aliyuncs.com/  ', 'expectSsl' => true, 'expectSignScheme' => 'https'],
     ];
-    foreach ($endpointCases as $rawEndpoint) {
+    foreach ($endpointCases as $case) {
+        $rawEndpoint = $case['raw'];
         $driver = new AliyunDriver([
             'attachment_aliyun_endpoint' => $rawEndpoint,
             'attachment_aliyun_bucket' => 'demo-bucket',
+            'attachment_aliyun_key_id' => 'dummy-ak',
+            'attachment_aliyun_key_secret' => 'dummy-sk',
         ]);
         $driverRef = new ReflectionObject($driver);
         $regionProp = $driverRef->getProperty('regionId');
@@ -125,6 +128,13 @@ try {
             $driver->getPublicUrl('a.jpg'),
             "AliyunDriver getPublicUrl 生成错误: {$rawEndpoint}"
         );
+
+        $clientMethod = $driverRef->getMethod('createOssClient');
+        $clientMethod->setAccessible(true);
+        $ossClient = $clientMethod->invoke($driver);
+        assertViewFixSame($case['expectSsl'], $ossClient->isUseSSL(), "AliyunDriver OssClient SSL 模式异常: {$rawEndpoint}");
+        $signedUrl = $ossClient->signUrl('demo-bucket', 'a.jpg', 60);
+        assertViewFixSame($case['expectSignScheme'], parse_url($signedUrl, PHP_URL_SCHEME), "AliyunDriver signUrl 协议异常: {$rawEndpoint}");
     }
 
     // 2. logs/userOperateLog.php 与 Logs::userOperateLog() 实测

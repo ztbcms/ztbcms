@@ -18,6 +18,7 @@ class AliyunDriver extends UploadDriver
     protected string $accessKeyId;
     protected string $accessKeySecret;
     protected string $endpoint;
+    protected string $clientEndpoint;
     protected string $bucket;
     protected int $expireTime;
     protected string $regionId;
@@ -31,6 +32,7 @@ class AliyunDriver extends UploadDriver
         $this->accessKeySecret = $config['attachment_aliyun_key_secret'] ?? "";
         $rawEndpoint = (string) ($config['attachment_aliyun_endpoint'] ?? "");
         $this->endpoint = self::normalizeEndpointHost($rawEndpoint);
+        $this->clientEndpoint = self::buildClientEndpoint($rawEndpoint, $this->endpoint);
         $this->bucket = $config['attachment_aliyun_bucket'] ?? "";
         $this->isPrivate = intval($config['attachment_aliyun_privilege'] ?? "") == 2;
         $expireTime = intval($config['attachment_aliyun_expire_time'] ?? 3600);
@@ -53,6 +55,24 @@ class AliyunDriver extends UploadDriver
         }
         $withoutScheme = (string) preg_replace('/^https?:\/\//i', '', $trimmed);
         return rtrim(explode('/', $withoutScheme, 2)[0], '/');
+    }
+
+    /**
+     * 构造供 OSS PHP SDK 使用的 endpoint（保留原始 https:// 协议语义，避免客户端退化为 HTTP）
+     *
+     * @param string $rawEndpoint    原始 endpoint 配置
+     * @param string $normalizedHost 规范化后的纯主机名
+     * @return string
+     */
+    protected static function buildClientEndpoint(string $rawEndpoint, string $normalizedHost): string
+    {
+        if ($normalizedHost === '') {
+            return '';
+        }
+        if (preg_match('/^https:\/\//i', trim($rawEndpoint)) === 1) {
+            return 'https://' . $normalizedHost;
+        }
+        return $normalizedHost;
     }
 
     /**
@@ -249,6 +269,6 @@ class AliyunDriver extends UploadDriver
      */
     protected function createOssClient(): OssClient
     {
-        return new OssClient($this->accessKeyId, $this->accessKeySecret, $this->endpoint);
+        return new OssClient($this->accessKeyId, $this->accessKeySecret, $this->clientEndpoint);
     }
 }
