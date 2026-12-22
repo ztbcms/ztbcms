@@ -36,6 +36,8 @@ class UploadService extends BaseService
         AttachmentModel::MODULE_FILE,
     ];
 
+    public const DEFAULT_MAX_FILE_SIZE_KB = 10240;
+
     public const DIRECT_UPLOAD_TICKET_PREFIX = 'direct_upload_ticket:';
     public const DIRECT_UPLOAD_TICKET_DEFAULT_TTL = 3600;
 
@@ -427,7 +429,7 @@ class UploadService extends BaseService
     public static function getUploadConfig(): array
     {
         $config = ConfigModel::getConfigs();
-        $maxSize = intval($config['qtuploadmaxsize'] ?? 10240); // KB
+        $maxSize = intdiv(self::resolveMaxFileSizeBytes(AttachmentModel::USER_TYPE_USER), 1024); // KB
         $allowExtStr = $config['qtuploadallowext'] ?? 'jpg|png|gif';
         $allowExt = self::filterAllowedExtensions(explode('|', $allowExtStr));
 
@@ -437,6 +439,24 @@ class UploadService extends BaseService
             'allow_ext' => $allowExt,
             'allow_ext_str' => join('|', $allowExt),
         ];
+    }
+
+    /**
+     * 解析指定用户类型的单文件大小上限（字节），配置缺失或非法时回退默认值
+     *
+     * @param string $userType 用户类型（admin / user）
+     * @return int
+     */
+    public static function resolveMaxFileSizeBytes(string $userType): int
+    {
+        $config = ConfigModel::getConfigs();
+        $key = $userType === AttachmentModel::USER_TYPE_ADMIN ? 'uploadmaxsize' : 'qtuploadmaxsize';
+        $sizeKb = is_scalar($config[$key] ?? null) ? intval($config[$key]) : 0;
+        if ($sizeKb <= 0) {
+            $sizeKb = self::DEFAULT_MAX_FILE_SIZE_KB;
+        }
+
+        return $sizeKb * 1024;
     }
 
     /**
@@ -560,7 +580,7 @@ class UploadService extends BaseService
         $config = ConfigModel::getConfigs();
         $attachmentModel->driver = $this->driverName;  // 使用实例中的驱动名称
 
-        $maxFileSize = ($attachmentModel->user_type == 'admin' ? $config['uploadmaxsize'] : $config['qtuploadmaxsize']) * 1024;
+        $maxFileSize = self::resolveMaxFileSizeBytes((string) $attachmentModel->user_type);
         $rawAllowExt = (string) ($attachmentModel->user_type == 'admin' ? ($config['uploadallowext'] ?? '') : ($config['qtuploadallowext'] ?? ''));
         $filteredAllowExts = self::filterAllowedExtensions(explode('|', $rawAllowExt));
         if (empty($filteredAllowExts)) {
