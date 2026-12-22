@@ -246,7 +246,7 @@ class Login extends AdminController
     }
 
     /**
-     * 读取登录安全配置整数项（优先读取规范拼写键，未设置时回退历史键名）
+     * 读取登录安全配置整数项（优先读取规范拼写键，无效时回退历史键名，再回退默认值）
      *
      * @param string $primaryKey 规范配置键名（不含 admin. 前缀）
      * @param string $legacyKey  历史兼容配置键名（不含 admin. 前缀）
@@ -255,12 +255,42 @@ class Login extends AdminController
      */
     protected function getLoginSecurityIntConfig(string $primaryKey, string $legacyKey, int $default): int
     {
-        $value = Config::get('admin.' . $primaryKey);
-        if ($value === null || $value === '' || $value === false) {
-            $value = Config::get('admin.' . $legacyKey, $default);
+        $primaryValue = $this->parseStrictPositiveInt(Config::get('admin.' . $primaryKey));
+        if ($primaryValue !== null) {
+            return $primaryValue;
         }
-        $intVal = (int) $value;
-        return $intVal > 0 ? $intVal : max(1, $default);
+        if ($legacyKey !== $primaryKey) {
+            $legacyValue = $this->parseStrictPositiveInt(Config::get('admin.' . $legacyKey));
+            if ($legacyValue !== null) {
+                return $legacyValue;
+            }
+        }
+        return max(1, $default);
+    }
+
+    /**
+     * 严格解析正整数配置（拒绝布尔、数组、小数、科学计数法、混合后缀及整数溢出）
+     *
+     * @param mixed $value
+     * @return int|null
+     */
+    protected function parseStrictPositiveInt($value): ?int
+    {
+        if (is_bool($value) || !is_scalar($value)) {
+            return null;
+        }
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value)) {
+            return null;
+        }
+        $trimmed = trim($value);
+        if ($trimmed === '' || !preg_match('/^[1-9]\d*$/', $trimmed)) {
+            return null;
+        }
+        $parsed = filter_var($trimmed, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return $parsed === false ? null : (int) $parsed;
     }
 
 }

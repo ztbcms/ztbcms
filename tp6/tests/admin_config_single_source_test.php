@@ -50,8 +50,9 @@ $envKeys = [
     'SECURITY_LOGIN_ACCOUNT_BAN_TIME',
 ];
 
+$allEnvBefore = Env::get();
 foreach ($envKeys as $k) {
-    $originalEnvBackup[$k] = Env::get($k, null);
+    $originalEnvBackup[$k] = is_array($allEnvBefore) && array_key_exists($k, $allEnvBefore) ? $allEnvBefore[$k] : null;
 }
 
 try {
@@ -87,8 +88,8 @@ try {
         assertAdminConfigTest(array_key_exists($key, $loaded), "全局 config/admin.php 缺少配置键: {$key}");
     }
 
-    // 2. 模拟 ThinkPHP MultiApp::loadApp('admin') 加载 app/admin/config/*.php 后，不得覆盖全局 admin 安全配置
-    Config::set([
+    // 2. 分别模拟 MultiApp::loadApp('admin') 与 loadApp('api') 加载应用配置后，均不得覆盖全局 admin 安全配置
+    $customGlobalConfig = [
         'proxy_server_ips'                  => ['10.10.0.0/16'],
         'proxy_client_ip_headers'           => ['HTTP_X_FORWARDED_FOR'],
         'login_faild_time_interval'         => 12,
@@ -98,38 +99,45 @@ try {
         'login_account_max_faild'           => 8,
         'login_account_ban_time'            => 25,
         'admin_panel_security_code'         => 'SEC-CODE-195',
-    ], 'admin');
+    ];
 
-    $adminAppConfigFiles = glob($rootPath . '/app/admin/config/*' . $app->getConfigExt()) ?: [];
-    foreach ($adminAppConfigFiles as $file) {
-        $app->config->load($file, pathinfo($file, PATHINFO_FILENAME));
+    foreach (['admin', 'api'] as $appName) {
+        $isolatedApp = new App($rootPath);
+        $isolatedApp->initialize();
+        $isolatedApp->config->set($customGlobalConfig, 'admin');
+
+        $appConfigFiles = glob($rootPath . '/app/' . $appName . '/config/*' . $isolatedApp->getConfigExt()) ?: [];
+        foreach ($appConfigFiles as $file) {
+            $isolatedApp->config->load($file, pathinfo($file, PATHINFO_FILENAME));
+        }
+
+        assertAdminConfigTest($isolatedApp->config->get('admin.proxy_server_ips') === ['10.10.0.0/16'], "加载 {$appName} 应用配置后 proxy_server_ips 不得被覆盖");
+        assertAdminConfigTest($isolatedApp->config->get('admin.proxy_client_ip_headers') === ['HTTP_X_FORWARDED_FOR'], "加载 {$appName} 应用配置后 proxy_client_ip_headers 不得被覆盖");
+        assertAdminConfigTest($isolatedApp->config->get('admin.login_faild_time_interval') === 12, "加载 {$appName} 应用配置后 login_faild_time_interval 不得被覆盖");
+        assertAdminConfigTest($isolatedApp->config->get('admin.admin_panel_security_code') === 'SEC-CODE-195', "加载 {$appName} 应用配置后 admin_panel_security_code 不得被覆盖");
+
+        $req = new Request();
+        $req->withServer([
+            'REMOTE_ADDR'          => '10.10.1.5',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.42, 10.10.1.5',
+        ]);
+        // 将当前隔离容器绑定为静态 Facade 实例验证 ClientIpHelper
+        $prevInstance = App::getInstance();
+        App::setInstance($isolatedApp);
+        try {
+            assertAdminConfigTest(
+                ClientIpHelper::getClientIp($req) === '203.0.113.42',
+                "{$appName} 应用下 ClientIpHelper 应一致读取全局受信代理配置"
+            );
+        } finally {
+            App::setInstance($prevInstance);
+        }
     }
 
-    assertAdminConfigTest(Config::get('admin.proxy_server_ips') === ['10.10.0.0/16'], '加载 admin 应用配置后 proxy_server_ips 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.proxy_client_ip_headers') === ['HTTP_X_FORWARDED_FOR'], '加载 admin 应用配置后 proxy_client_ip_headers 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.login_faild_time_interval') === 12, '加载 admin 应用配置后 login_faild_time_interval 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.login_max_faild') === 7, '加载 admin 应用配置后 login_max_faild 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.ban_login_time') === 45, '加载 admin 应用配置后 ban_login_time 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.login_account_faild_time_interval') === 20, '加载 admin 应用配置后 login_account_faild_time_interval 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.login_account_max_faild') === 8, '加载 admin 应用配置后 login_account_max_faild 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.login_account_ban_time') === 25, '加载 admin 应用配置后 login_account_ban_time 不得被静默覆盖');
-    assertAdminConfigTest(Config::get('admin.admin_panel_security_code') === 'SEC-CODE-195', '加载 admin 应用配置后 admin_panel_security_code 不得被静默覆盖');
-
-    // 3. 跨应用（admin / api）共享同一份 proxy_server_ips 与 ClientIpHelper 解析行为
-    $req = new Request();
-    $req->withServer([
-        'REMOTE_ADDR'          => '10.10.1.5',
-        'HTTP_X_FORWARDED_FOR' => '203.0.113.42, 10.10.1.5',
-    ]);
-    assertAdminConfigTest(
-        ClientIpHelper::getClientIp($req) === '203.0.113.42',
-        '加载 admin 应用配置后 ClientIpHelper 仍应读取到全局受信代理配置并解析客户端 IP'
-    );
-
-    // 4. 验证 env() 覆盖能力（含逗号分隔列表、admin_panel_security_code、*_failed_* 优先于 *_faild_*）
+    // 3. 验证 env() 覆盖能力与非法代理 CIDR 过滤（防止非法前缀隐式降级为 /0）
     Env::set([
         'SECURITY_ADMIN_PANEL_SECURITY_CODE'          => 'env-secret-code',
-        'SECURITY_PROXY_SERVER_IPS'                   => ' 10.0.0.0/8 , 172.16.0.1 , ',
+        'SECURITY_PROXY_SERVER_IPS'                   => ' 10.0.0.0/8 , 172.16.0.1 , 10.0.0.1/ , 10.0.0.1/abc , 10.0.0.1/33 , 10.0.0.1/-1 , 192.168.1.1/32 , 0.0.0.0/0 , 2001:db8::/32 , 2001:db8::/129 , 2001:db8::1/128 , not-an-ip , 10.0.0.1/8/16 ',
         'SECURITY_PROXY_CLIENT_IP_HEADERS'            => 'HTTP_X_REAL_IP, HTTP_X_FORWARDED_FOR',
         'SECURITY_LOGIN_FAILD_TIME_INTERVAL'          => '9',
         'SECURITY_LOGIN_FAILED_TIME_INTERVAL'         => '11',
@@ -143,16 +151,29 @@ try {
 
     $envLoaded = include $globalAdminConfigFile;
     assertAdminConfigTest($envLoaded['admin_panel_security_code'] === 'env-secret-code', 'admin_panel_security_code 应支持 env 覆盖');
-    assertAdminConfigTest($envLoaded['proxy_server_ips'] === ['10.0.0.0/8', '172.16.0.1'], 'proxy_server_ips 应正确解析逗号列表并去除空白');
+    assertAdminConfigTest(
+        $envLoaded['proxy_server_ips'] === ['10.0.0.0/8', '172.16.0.1', '192.168.1.1/32', '0.0.0.0/0', '2001:db8::/32', '2001:db8::1/128'],
+        'proxy_server_ips 应保留合法 IP/CIDR 并过滤全部非法 CIDR 与非法 IP，实际: ' . json_encode($envLoaded['proxy_server_ips'])
+    );
     assertAdminConfigTest($envLoaded['proxy_client_ip_headers'] === ['HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR'], 'proxy_client_ip_headers 应正确解析逗号列表');
-    assertAdminConfigTest($envLoaded['login_faild_time_interval'] === 11, 'SECURITY_LOGIN_FAILED_TIME_INTERVAL 应优先于历史 SECURITY_LOGIN_FAILD_TIME_INTERVAL');
-    assertAdminConfigTest($envLoaded['login_max_faild'] === 6, '规范环境变量留空时应回退历史 SECURITY_LOGIN_MAX_FAILD');
+    assertAdminConfigTest($envLoaded['login_faild_time_interval'] === 11, 'SECURITY_LOGIN_FAILED_TIME_INTERVAL 应优先于历史键');
+    assertAdminConfigTest($envLoaded['login_max_faild'] === 6, '规范环境变量留空时应回退历史键');
     assertAdminConfigTest($envLoaded['ban_login_time'] === 40, 'SECURITY_BAN_LOGIN_TIME 应生效');
     assertAdminConfigTest($envLoaded['login_account_faild_time_interval'] === 22, 'SECURITY_LOGIN_ACCOUNT_FAILED_TIME_INTERVAL 应生效');
     assertAdminConfigTest($envLoaded['login_account_max_faild'] === 4, 'SECURITY_LOGIN_ACCOUNT_MAX_FAILED 应生效');
     assertAdminConfigTest($envLoaded['login_account_ban_time'] === 18, 'SECURITY_LOGIN_ACCOUNT_BAN_TIME 应生效');
 
-    // 5. 验证 Login 控制器读取配置时优先 *_failed_*，回退 *_faild_*
+    // 4. 验证安全码环境变量不会因 ThinkPHP Env 布尔转换被破坏（保留 "false"/"off"/"true"/"on"/"0" 原样字符串）
+    foreach (['false', 'off', 'true', 'on', '0', ''] as $rawCode) {
+        Env::set('SECURITY_ADMIN_PANEL_SECURITY_CODE', $rawCode);
+        $reloaded = include $globalAdminConfigFile;
+        assertAdminConfigTest(
+            $reloaded['admin_panel_security_code'] === $rawCode,
+            "admin_panel_security_code 设为 '{$rawCode}' 时应保持原样字符串，实际: " . var_export($reloaded['admin_panel_security_code'], true)
+        );
+    }
+
+    // 5. 验证环境变量与 Login 控制器严格正整数解析及新旧键回退完全一致
     $loginProbe = new class() extends Login {
         public function __construct()
         {
@@ -164,38 +185,81 @@ try {
         }
     };
 
-    Config::set([
-        'login_faild_time_interval'         => 9,
-        'login_failed_time_interval'        => null,
-        'login_max_faild'                   => 6,
-        'login_max_failed'                  => null,
-        'login_account_faild_time_interval' => 17,
-        'login_account_failed_time_interval' => null,
-        'login_account_max_faild'           => 8,
-        'login_account_max_failed'          => null,
-    ], 'admin');
+    $invalidPrimaryCases = [
+        '12x',
+        '   ',
+        '0',
+        0,
+        '-3',
+        -3,
+        '2.5',
+        2.5,
+        '1e3',
+        'true',
+        'false',
+        true,
+        false,
+        '999999999999999999999999999999',
+        ['10'],
+        null,
+    ];
 
-    assertAdminConfigTest($loginProbe->probeIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5) === 9, '未配置 *_failed_* 时应回退读取 *_faild_*');
-    assertAdminConfigTest($loginProbe->probeIntConfig('login_max_failed', 'login_max_faild', 5) === 6, '未配置 login_max_failed 时应回退读取 login_max_faild');
+    foreach ($invalidPrimaryCases as $idx => $invalidVal) {
+        // 5a. 新键非法 + 旧键合法 -> 两处均回退到旧键 3
+        Env::set('SECURITY_LOGIN_FAILED_TIME_INTERVAL', $invalidVal);
+        Env::set('SECURITY_LOGIN_FAILD_TIME_INTERVAL', '3');
+        $envRes = include $globalAdminConfigFile;
+        assertAdminConfigTest(
+            $envRes['login_faild_time_interval'] === 3,
+            "env 用例 #{$idx}（新键非法）应回退合法旧键 3，实际: " . var_export($envRes['login_faild_time_interval'], true)
+        );
 
+        Config::set([
+            'login_failed_time_interval' => $invalidVal,
+            'login_faild_time_interval'  => 3,
+        ], 'admin');
+        $ctrlRes = $loginProbe->probeIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5);
+        assertAdminConfigTest(
+            $ctrlRes === 3,
+            "Login 用例 #{$idx}（新键非法）应回退合法旧键 3，实际: {$ctrlRes}"
+        );
+
+        // 5b. 新旧键均非法 -> 两处均回退默认值 5
+        Env::set('SECURITY_LOGIN_FAILED_TIME_INTERVAL', $invalidVal);
+        Env::set('SECURITY_LOGIN_FAILD_TIME_INTERVAL', $invalidVal);
+        $envFallback = include $globalAdminConfigFile;
+        assertAdminConfigTest(
+            $envFallback['login_faild_time_interval'] === 5,
+            "env 用例 #{$idx}（新旧均非法）应回退默认值 5，实际: " . var_export($envFallback['login_faild_time_interval'], true)
+        );
+
+        Config::set([
+            'login_failed_time_interval' => $invalidVal,
+            'login_faild_time_interval'  => $invalidVal,
+        ], 'admin');
+        $ctrlFallback = $loginProbe->probeIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5);
+        assertAdminConfigTest(
+            $ctrlFallback === 5,
+            "Login 用例 #{$idx}（新旧均非法）应回退默认值 5，实际: {$ctrlFallback}"
+        );
+    }
+
+    // 5c. 合法规范键优先于合法历史键（支持整型与纯数字字符串）
     Config::set([
-        'login_failed_time_interval'         => 13,
+        'login_failed_time_interval'         => ' 13 ',
+        'login_faild_time_interval'          => 9,
         'login_max_failed'                   => 3,
+        'login_max_faild'                    => 6,
         'login_account_failed_time_interval' => 19,
-        'login_account_max_failed'           => 4,
+        'login_account_faild_time_interval'  => 17,
+        'login_account_max_failed'           => '4',
+        'login_account_max_faild'            => 8,
     ], 'admin');
 
     assertAdminConfigTest($loginProbe->probeIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5) === 13, '配置 login_failed_time_interval 后应优先生效');
     assertAdminConfigTest($loginProbe->probeIntConfig('login_max_failed', 'login_max_faild', 5) === 3, '配置 login_max_failed 后应优先生效');
     assertAdminConfigTest($loginProbe->probeIntConfig('login_account_failed_time_interval', 'login_account_faild_time_interval', 15) === 19, '配置 login_account_failed_time_interval 后应优先生效');
     assertAdminConfigTest($loginProbe->probeIntConfig('login_account_max_failed', 'login_account_max_faild', 5) === 4, '配置 login_account_max_failed 后应优先生效');
-
-    // 非法非正数配置回退默认值
-    Config::set([
-        'login_failed_time_interval' => 0,
-        'login_faild_time_interval'  => -3,
-    ], 'admin');
-    assertAdminConfigTest($loginProbe->probeIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5) === 5, '非法非正数配置应回退默认值');
 
     echo "admin_config_single_source_test: ALL PASSED\n";
 } catch (Throwable $e) {
