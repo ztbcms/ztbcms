@@ -6,14 +6,17 @@
 
 namespace app\admin\controller;
 
-use app\admin\model\AdminUserModel;
-use app\admin\model\LoginlogModel;
-use app\admin\service\AdminConfigService;
-use app\admin\service\AdminUserService;
-use app\common\libs\helper\ClientIpHelper;
 use think\facade\Config;
 use think\facade\Request;
 use think\facade\View;
+
+use app\admin\model\AdminUserModel;
+use app\admin\model\LoginlogModel;
+use app\admin\service\AdminConfigService;
+use app\admin\service\AdminPanelSecurityService;
+use app\admin\service\AdminUserService;
+use app\admin\service\RoleService;
+use app\common\libs\helper\ClientIpHelper;
 
 /**
  * 登录
@@ -36,22 +39,31 @@ class Login extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        //如果已经登录，需实时校验账号仍然存在且处于启用状态
+        //如果已经登录，需实时校验账号与所属角色仍然存在且处于启用状态
         $adminUserService = AdminUserService::getInstance();
+        $securityService = AdminPanelSecurityService::getInstance();
         $userId = (int) $adminUserService->isLogin();
         if ($userId > 0) {
             $userInfo = $adminUserService->getRealtimeUserInfoById($userId);
-            if (!empty($userInfo) && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE) {
+            if (
+                !empty($userInfo)
+                && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE
+                && (new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)
+            ) {
                 return redirect(build_url('/admin/dashboard/index'));
             }
             $adminUserService->logout();
+            $securityService->revokeSessionAccess();
         }
 
-        //安全码校验
-        $code = Request::get('code', ' ');
-        $ADMIN_PANEL_SECURITY_CODE = Config::get('admin.admin_panel_security_code');
-        if (!empty($ADMIN_PANEL_SECURITY_CODE) && $code != $ADMIN_PANEL_SECURITY_CODE) {
-            return View::fetch('common/404');
+        //安全码校验（使用常量时间严格比对，通过后写入会话授权标记供验证码与登录接口校验）
+        if ($securityService->isEnabled()) {
+            $code = Request::get('code', '');
+            if (!$securityService->verifyProvidedCode($code)) {
+                $securityService->revokeSessionAccess();
+                return response(View::fetch('common/404'), 404);
+            }
+            $securityService->grantSessionAccess();
         }
 
         $config = AdminConfigService::getInstance()->getConfig()['data'];
@@ -71,6 +83,20 @@ class Login extends AdminController
         if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
+
+        // 后台安全码全链路校验：开启安全码时须已通过登录页会话授权或显式透传正确安全码
+        $securityService = AdminPanelSecurityService::getInstance();
+        if ($securityService->isEnabled()) {
+            $rawForm = Request::post('form', []);
+            $providedSecurityCode = Request::post('security_code', null);
+            if ($providedSecurityCode === null && is_array($rawForm) && array_key_exists('security_code', $rawForm)) {
+                $providedSecurityCode = $rawForm['security_code'];
+            }
+            if (!$securityService->isRequestAuthorized($providedSecurityCode)) {
+                return json(self::createReturn(false, null, '非法访问', 404), 404);
+            }
+        }
+
         //获取受信任的客户端真实 IP（未配置受信代理时忽略 X-Forwarded-For 等伪造头）
         $ip = ClientIpHelper::getClientIp();
         $form = Request::post('form', []);
@@ -146,7 +172,7 @@ class Login extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function _vertify($code, $type = "verify")
+    protected function _vertify($code, $type = "verify")
     {
         $checkcode_type = (int)AdminConfigService::getInstance()->getConfig('checkcode_type')['data'];
         $checkcode = new \app\common\libs\checkcode\Checkcode($checkcode_type);
