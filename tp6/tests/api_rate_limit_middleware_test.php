@@ -286,6 +286,63 @@ try {
     assertRateLimitSame(4, $fallbackRes['count'], '降级路径计数应正确递增为 4');
     assertRateLimitSame(55, $fallbackHandler->expireCalledWith, '降级路径检测到 TTL=-1 时即使 count>1 也必须补设过期时间');
     assertRateLimitSame(55, $fallbackRes['retry_after'], '降级路径 retry_after 应为补设后的 TTL');
+
+    // 8. Predis (__call 动态分发，method_exists('ttl') === false) 降级路径验证
+    $predisFallbackStub = new class implements \Predis\ClientInterface {
+        public int $count = 5;
+        public int $ttlValue = -1;
+        /** @var string[] */
+        public array $calledCommands = [];
+        public int $expireCalledWith = 0;
+
+        public function __call($commandID, $arguments)
+        {
+            $cmd = strtolower((string) $commandID);
+            $this->calledCommands[] = $cmd;
+            if ($cmd === 'eval') {
+                throw new \RuntimeException('ERR unknown command EVAL');
+            }
+            if ($cmd === 'incrby') {
+                $this->count += (int) $arguments[1];
+                return $this->count;
+            }
+            if ($cmd === 'ttl') {
+                return $this->ttlValue;
+            }
+            if ($cmd === 'expire') {
+                $this->expireCalledWith = (int) $arguments[1];
+                $this->ttlValue = (int) $arguments[1];
+                return 1;
+            }
+            return null;
+        }
+        public function getProfile() { return null; }
+        public function getCommandFactory() { return null; }
+        public function getOptions() { return null; }
+        public function connect() {}
+        public function disconnect() {}
+        public function getConnection() { return null; }
+        public function createCommand($commandID, $arguments = []) { return null; }
+        public function executeCommand(\Predis\Command\CommandInterface $command) { return null; }
+        public function executeRaw(array $arguments, &$error = null) { return null; }
+    };
+    assertRateLimitSame(false, method_exists($predisFallbackStub, 'ttl'), '前置断言：模拟 Predis 不显式声明 ttl() 方法');
+    $predisFallbackStore = createMockRedisDriver($predisFallbackStub, '');
+    $predisHealRes = $redisMethod->invoke($middleware, $predisFallbackStore, 'api_rate_limit:api|demo|send|8.8.8.8', 60);
+    assertRateLimitSame(6, $predisHealRes['count'], 'Predis 降级路径计数应从 5 递增到 6');
+    assertRateLimitSame(['eval', 'incrby', 'ttl', 'expire'], $predisFallbackStub->calledCommands, 'Predis 降级路径必须通过 __call 实际调用 ttl 与 expire');
+    assertRateLimitSame(60, $predisFallbackStub->expireCalledWith, 'Predis 降级检测到 TTL=-1 应补设过期时间');
+    assertRateLimitSame(60, $predisHealRes['retry_after'], 'Predis 降级自愈后 retry_after 应为 60');
+
+    // 已有正常 TTL=15 时不应重设过期时间
+    $predisFallbackStub->calledCommands = [];
+    $predisFallbackStub->expireCalledWith = 0;
+    $predisFallbackStub->ttlValue = 15;
+    $predisKeepRes = $redisMethod->invoke($middleware, $predisFallbackStore, 'api_rate_limit:api|demo|send|8.8.8.8', 60);
+    assertRateLimitSame(7, $predisKeepRes['count'], 'Predis 降级保留窗口时计数应为 7');
+    assertRateLimitSame(['eval', 'incrby', 'ttl'], $predisFallbackStub->calledCommands, 'TTL 正常时不得重复调用 expire');
+    assertRateLimitSame(0, $predisFallbackStub->expireCalledWith, 'TTL 正常时 expire 不应被调用');
+    assertRateLimitSame(15, $predisKeepRes['retry_after'], 'TTL 正常时 retry_after 应返回剩余 15 秒');
 } catch (\Throwable $e) {
     fwrite(STDERR, $e->getMessage() . "\n");
     $exitCode = 1;

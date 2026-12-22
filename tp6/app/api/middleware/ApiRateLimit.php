@@ -266,9 +266,8 @@ LUA;
         }
 
         $count = intval($handler->incrby($rawKey, 1));
-        $ttl = method_exists($handler, 'ttl')
-            ? intval($handler->ttl($rawKey))
-            : ($count === 1 ? -1 : $decaySeconds);
+        // 直接调用 ttl() 以兼容 Predis 通过 __call() 动态分发命令（method_exists 会返回 false）
+        $ttl = intval($handler->ttl($rawKey));
 
         if ($count === 1 || $ttl < 0) {
             $handler->expire($rawKey, $decaySeconds);
