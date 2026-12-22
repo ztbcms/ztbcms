@@ -58,6 +58,30 @@ class RbacService extends BaseService
     }
 
     /**
+     * 获取角色已落库的授权映射表（仅用于授权配置页回显，不读写运行时鉴权缓存）
+     *
+     * @param int|string $role_id 角色ID
+     * @return array
+     */
+    public function getConfiguredRoleAccessMap($role_id): array
+    {
+        if (empty($role_id)) {
+            throw new InvalidArgumentException('请指定角色');
+        }
+        $accessService = new AccessService();
+        $access = $accessService->getConfiguredAccessListByRoleId($role_id)['data'];
+        $accessList = [];
+        foreach ($access as $acc) {
+            $app = strtolower($acc['app']);
+            $controller = strtolower($acc['controller']);
+            $action = strtolower($acc['action']);
+            $accessList[$app][$controller][$action] = $action;
+        }
+
+        return self::createReturn(true, $accessList);
+    }
+
+    /**
      * 校验角色权限缓存结构是否有效（允许空权限数组 []，拒绝非数组、空中间层或键值不一致的损坏结构）
      *
      * @param mixed $cacheData 缓存读取结果
@@ -113,6 +137,9 @@ class RbacService extends BaseService
         $userInfo = $res['data'];
         if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
             return self::createReturn(false, null, '账号已被禁用');
+        }
+        if (!(new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)) {
+            return self::createReturn(false, null, '角色已被禁用');
         }
         return $this->enableRoleAccess($userInfo['role_id'], $app, $controller, $action);
     }

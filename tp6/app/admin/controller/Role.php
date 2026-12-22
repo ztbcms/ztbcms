@@ -337,6 +337,7 @@ class Role extends AdminController
             'parentKey' => 'parentid'
         ]);
         $rbacService = new RbacService();
+        $configuredAccessMap = $rbacService->getConfiguredRoleAccessMap($role_id)['data'];
         $list = [];
         // 数据格式化
         foreach ($loginUsermenuList as $a) {
@@ -348,7 +349,7 @@ class Role extends AdminController
                 'status'   => $a['status'],
             ];
             $list [] = $array;
-            // 从父类菜单项开始检测权限，由上至下鉴权
+            // 从父类菜单项开始检测权限，由上至下匹配已落库的授权配置（兼容禁用角色回显）
             if($a['type'] == MenuModel::TYPE_MENU){
                 //如果是菜单项
                 $controller = $a['controller'].$a['id'];
@@ -357,7 +358,7 @@ class Role extends AdminController
                 $controller = $a['controller'];
                 $action = $a['action'];
             }
-            if ($rbacService->enableRoleAccess($role_id, $a['app'], $controller, $action, true)['status']) {
+            if ($rbacService->hasExactAccess($configuredAccessMap, $a['app'], $controller, $action)) {
                 if($a['type'] == MenuModel::TYPE_MENU){
                     $select_menu_paretids [] = $a['id'];
                 } else {
