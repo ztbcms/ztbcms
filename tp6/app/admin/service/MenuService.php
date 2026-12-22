@@ -385,15 +385,20 @@ class MenuService extends BaseService
                     $updateData = $posts;
                     unset($updateData['id']);
 
-                    // 对比归一化后的权限路由三元组及类型，防止仅大小写变化触发误删，同时拦阻非超管借改路由越权
+                    // 对比归一化后的权限路由三元组及原始路由/菜单类型，防止仅大小写变化触发误删，同时拦阻非超管修改路由或类型
                     $updatedMenu = array_merge($originMenu, $updateData, ['id' => $menuId]);
                     $oldIdentity = self::buildAccessIdentity($originMenu);
                     $newIdentity = self::buildAccessIdentity($updatedMenu);
                     $identityChanged = strcasecmp($oldIdentity['app'], $newIdentity['app']) !== 0
                         || strcasecmp($oldIdentity['controller'], $newIdentity['controller']) !== 0
                         || strcasecmp($oldIdentity['action'], $newIdentity['action']) !== 0;
+                    $typeChanged = (int) ($originMenu['type'] ?? MenuModel::TYPE_PERMISSION_MENU)
+                        !== (int) ($updatedMenu['type'] ?? MenuModel::TYPE_PERMISSION_MENU);
+                    $rawRouteChanged = strcasecmp((string) ($originMenu['app'] ?? ''), (string) ($updatedMenu['app'] ?? '')) !== 0
+                        || strcasecmp((string) ($originMenu['controller'] ?? ''), (string) ($updatedMenu['controller'] ?? '')) !== 0
+                        || strcasecmp((string) ($originMenu['action'] ?? ''), (string) ($updatedMenu['action'] ?? '')) !== 0;
 
-                    if ($identityChanged) {
+                    if ($identityChanged || $typeChanged || $rawRouteChanged) {
                         $effectiveRoleId = $operatorRoleId;
                         if ($effectiveRoleId === null) {
                             $adminUserService = AdminUserService::getInstance();
@@ -485,6 +490,15 @@ class MenuService extends BaseService
                 ->where('role_id', $roleId)
                 ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $newBind)
                 ->count();
+
+            if ($existingNewCount > 1) {
+                // 目标路由已存在多条历史重复授权：先全部清理再写入单条权威记录实现严格去重
+                Db::name('access')
+                    ->where('role_id', $roleId)
+                    ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $newBind)
+                    ->delete();
+                $existingNewCount = 0;
+            }
 
             if ($existingNewCount === 0) {
                 Db::name('access')->insert([

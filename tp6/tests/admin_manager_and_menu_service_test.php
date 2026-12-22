@@ -397,7 +397,7 @@ try {
         '非超管改路由被拒后 menu 原路由必须保持不变'
     );
 
-    // 10c. 非超管企图切换菜单类型（TYPE_PERMISSION_MENU -> TYPE_MENU）同样必须拒绝
+    // 10c. 非超管企图切换菜单类型（含常规切换以及同时修改路由使拼接后权限标识巧合一致的边界）均必须拒绝
     $nonSuperTypeRes = MenuService::addEditDetails([
         'id'         => 11,
         'parentid'   => 10,
@@ -409,6 +409,20 @@ try {
         'status'     => 1,
     ], 2);
     assertMgrMenu(($nonSuperTypeRes['status'] ?? true) === false, '非超管切换菜单类型必须被拒绝');
+
+    // 菜单 10 原为 TYPE_MENU (Dir/index -> Dir10/index10)，非超管尝试将其切为 TYPE_PERMISSION_MENU 且改路由为 Dir10/index10（权限标识巧合相同）
+    $nonSuperSameIdTypeSwitch = MenuService::addEditDetails([
+        'id'         => 10,
+        'parentid'   => 0,
+        'name'       => '伪装同标识改类型',
+        'app'        => 'Admin',
+        'controller' => 'Dir10',
+        'action'     => 'index10',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ], 2);
+    assertMgrMenu(($nonSuperSameIdTypeSwitch['status'] ?? true) === false, '非超管即便使计算后权限标识巧合一致，也不得切换菜单类型或改写原始路由');
+    assertMgrMenu((int) Db::name('menu')->where('id', 10)->value('type') === MenuModel::TYPE_MENU, '拦截后菜单 10 类型不得被修改');
 
     // 切回超管会话进行以下路由变更与同步验证
     Session::set(AdminUserService::KEY_USER_ID, 1);
@@ -434,12 +448,13 @@ try {
         );
     }
 
-    // 10e. 多角色 + 原路由存在历史重复授权 + 目标路由已存在授权时的迁移与严格去重
-    // 预置：角色 2 在 Article/index 下存在 2 条重复授权；角色 3 在 Article/index 下有 1 条且已提前拥有 Content/list 1 条
+    // 10e. 多角色 + 原路由存在历史重复授权 + 目标路由已存在 2 条重复授权时的迁移与严格去重
+    // 预置：角色 2 在 Article/index 下存在 2 条重复授权；角色 3 在 Article/index 下有 1 条且已提前拥有 Content/list 2 条重复授权
     Db::name('access')->insertAll([
         ['role_id' => 2, 'app' => 'admin', 'controller' => 'article', 'action' => 'index', 'status' => 1],
         ['role_id' => 3, 'app' => 'Admin', 'controller' => 'Article', 'action' => 'index', 'status' => 1],
         ['role_id' => 3, 'app' => 'Admin', 'controller' => 'Content', 'action' => 'list', 'status' => 1],
+        ['role_id' => 3, 'app' => 'admin', 'controller' => 'content', 'action' => 'list', 'status' => 1],
     ]);
 
     $rbacService = new RbacService();
