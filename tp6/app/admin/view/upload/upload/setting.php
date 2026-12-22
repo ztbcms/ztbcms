@@ -39,7 +39,7 @@
                                         placeholder="请输入OSS-bucket"></el-input>
                                 </el-form-item>
                                 <el-form-item label="oss-开启直传"
-                                    prop="attachment_aliyun_privilege">
+                                    prop="attachment_aliyun_is_direct">
                                     <el-radio v-model="formData.attachment_aliyun_is_direct" label="0">禁止</el-radio>
                                     <el-radio v-model="formData.attachment_aliyun_is_direct" label="1">开启</el-radio>
                                     <div>
@@ -47,7 +47,7 @@
                                     </div>
                                 </el-form-item>
                                 <el-form-item label="oss-STS RoleArn"
-                                    prop="attachment_aliyun_privilege">
+                                    prop="attachment_aliyun_sts_role_arn">
                                     <el-input v-model="formData.attachment_aliyun_sts_role_arn"
                                         placeholder="请输入STS RoleArn"></el-input>
                                     <div>
@@ -191,35 +191,35 @@
                                     </el-input>
                                 </el-form-item>
 
-                                <el-form-item label="JPEG 水印质量" prop="watermarkquality">
+                                <el-form-item label="水印位置" prop="watermarkpos">
                                     <div class="locate">
                                         <ul class="cc" id="J_locate_list">
                                             <li :class="{'current':formData.watermarkpos==1}">
-                                                <a href="" data-value="1">左上</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(1)">左上</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==2}">
-                                                <a href="" data-value="2">中上</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(2)">中上</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==3}">
-                                                <a href="" data-value="3">右上</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(3)">右上</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==4}">
-                                                <a href="" data-value="4">左中</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(4)">左中</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==5}">
-                                                <a href="" data-value="5">中心</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(5)">中心</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==6}">
-                                                <a href="" data-value="6">右中</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(6)">右中</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==7}">
-                                                <a href="" data-value="7">左下</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(7)">左下</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==8}">
-                                                <a href="" data-value="8">中下</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(8)">中下</a>
                                             </li>
                                             <li :class="{'current':formData.watermarkpos==9}">
-                                                <a href="" data-value="9">右下</a>
+                                                <a href="javascript:void(0);" @click.prevent="selectWatermarkPos(9)">右下</a>
                                             </li>
                                         </ul>
                                         <input v-model="formData.watermarkpos" id="J_locate_input" name="watermarkpos"
@@ -300,6 +300,9 @@
                             }
                         })
                     },
+                    selectWatermarkPos: function(pos) {
+                        this.$set(this.formData, 'watermarkpos', String(pos));
+                    },
                     submitForm: function() {
                         var that = this
                         this.$refs['elForm'].validate(function(valid) {
@@ -320,19 +323,6 @@
                         })
                     }
                 }
-            });
-        });
-
-
-        $(function() {
-            //水印位置
-            $('#J_locate_list > li > a').click(function(e) {
-                e.preventDefault();
-                var $this = $(this);
-                $this.parents('li').addClass('current').siblings('.current').removeClass('current');
-                $('#J_locate_input').val($this.data('value'));
-
-                window.app.formData.watermarkpos = $this.data('value');
             });
         });
     </script>

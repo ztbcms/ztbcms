@@ -8,7 +8,7 @@
                 </el-col>
 
                 <el-col :span="3">
-                    <el-input v-model="form.to_mail" placeholder="收件邮箱" size="medium"/>
+                    <el-input v-model="form.to_email" placeholder="收件邮箱" size="medium"/>
                 </el-col>
 
                 <el-col :span="4">
@@ -26,7 +26,7 @@
             <el-row :gutter="10" style="margin-top: 10px;">
 
                 <el-col :span="10">
-                    <el-button type="primary" @click="getList" size="medium">
+                    <el-button type="primary" @click="handleSearch" size="medium">
                         筛选
                     </el-button>
                     <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('admin', 'email.Email', 'sendEmail')){ ?>
@@ -156,6 +156,10 @@
                 }
             },
             methods: {
+                handleSearch: function () {
+                    this.pagination.page = 1;
+                    this.getList();
+                },
                 getList: function () {
                     var that = this
                     var where = {
@@ -187,6 +191,7 @@
                     if (tab.index == 2) {
                         this.form.status = '0';
                     }
+                    this.pagination.page = 1;
                     this.getList()
                 },
                 toSendEmail: function(){

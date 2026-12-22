@@ -758,15 +758,18 @@
                         that.navData = _menuList
                         if (_menuList && _menuList[0]) {
                             var menu1 = _menuList[0]
-                            if (menu1['items'].length === 0) {
+                            var menu1Items = menu1['items'] || []
+                            if (menu1Items.length === 0) {
                                 that.goUrl([menu1['name']], menu1)
                             } else {
-                                var menu2 = menu1['items'][0]
-                                if (menu2['items'].length === 0) {
+                                var menu2 = menu1Items[0]
+                                var menu2Items = menu2['items'] || []
+                                if (menu2Items.length === 0) {
                                     that.goUrl([menu1['name'], menu2['name']], menu2)
                                 } else {
-                                    var menu3 = menu2['items'][0]
-                                    if (menu2['items'].length === 0) {
+                                    var menu3 = menu2Items[0]
+                                    var menu3Items = menu3 && menu3['items'] ? menu3['items'] : []
+                                    if (menu3 && menu3Items.length === 0) {
                                         that.goUrl([menu1['name'], menu2['name'], menu3['name']], menu3)
                                     }
                                 }
@@ -779,7 +782,8 @@
             },
             //注册事件
             registerEvent: function () {
-                window.addEventListener('adminOpenNewFrame', this.handleEvent_adminOpenNewFrame.bind(this))
+                this._boundAdminOpenNewFrame = this.handleEvent_adminOpenNewFrame.bind(this)
+                window.addEventListener('adminOpenNewFrame', this._boundAdminOpenNewFrame)
                 window.__adminOpenNewFrame = function (config) {
                     var title = config.title || ''
                     var url = config.url || ''
@@ -794,7 +798,18 @@
             },
             unregisterEvent: function () {
                 window.__adminOpenNewFrame = null
-                window.removeEventListener('adminOpenNewFrame', this.handleEvent_adminOpenNewFrame.bind(this))
+                if (this._boundAdminOpenNewFrame) {
+                    window.removeEventListener('adminOpenNewFrame', this._boundAdminOpenNewFrame)
+                    this._boundAdminOpenNewFrame = null
+                }
+                if (this._msgInitTimer) {
+                    clearTimeout(this._msgInitTimer)
+                    this._msgInitTimer = null
+                }
+                if (this._msgPollTimer) {
+                    clearInterval(this._msgPollTimer)
+                    this._msgPollTimer = null
+                }
             },
             // 获取管理员信息
             getAdminUserInfo: function () {
@@ -839,27 +854,30 @@
                 if (access_router_arr.length < 4) {
                     return false
                 }
-                var module = access_router_arr[1]
-                var controller = access_router_arr[2]
-                var action = access_router_arr[3]
+                var module = String(access_router_arr[1] || '').toLowerCase()
+                var controller = String(access_router_arr[2] || '').toLowerCase()
+                var action = String(access_router_arr[3] || '').toLowerCase()
 
                 // 检测 module 是否有权限
                 for (var i = 0; i < roleAccessList.length; i++) {
+                    var ruleApp = String(roleAccessList[i].app || '').toLowerCase()
+                    var ruleController = String(roleAccessList[i].controller || '').toLowerCase()
+                    var ruleAction = String(roleAccessList[i].action || '').toLowerCase()
 
-                    if (roleAccessList[i].app === '%') {
+                    if (ruleApp === '%') {
                         return true
                     }
-                    if (roleAccessList[i].app === module) {
+                    if (ruleApp === module) {
                         // 检测 controller 是否有权限
-                        if (roleAccessList[i].controller === '%') {
+                        if (ruleController === '%') {
                             return true
                         }
-                        if (roleAccessList[i].controller === controller) {
+                        if (ruleController === controller) {
                             // 检测 action 是否有权限
-                            if (roleAccessList[i].action === '%') {
+                            if (ruleAction === '%') {
                                 return true
                             }
-                            if (roleAccessList[i].action === action) {
+                            if (ruleAction === action) {
                                 return true
                             }
                         }
@@ -892,11 +910,11 @@
             },
             // 获取后台未读消息
             getAdminMessage: function () {
-                window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                 var that = this
                 $.ajax({
                     url: "{:api_url('/admin/AdminMessage/getAdminMsgList')}",
                     method: 'get',
+                    global: false,
                     data: {
                         page: 1,
                         limit: 10,
@@ -960,19 +978,19 @@
             this.getMenuList()
             this.getAdminUserInfo()
 
-            setTimeout(function () {
+            this._msgInitTimer = setTimeout(function () {
                 // 拉取最新通知
                 that.getAdminMessage()
                 // 轮询消息
                 that.loopPullMsg = localStorage.getItem('__ADMIN_LOOP_PULL_MSG') === '1'
-                setInterval(function () {
+                that._msgPollTimer = setInterval(function () {
                     if (that.loopPullMsg) {
                         that.getAdminMessage()
                     }
                 }, 15 * 1000)
             }, 2 * 1000)
         },
-        unmount: function () {
+        beforeDestroy: function () {
             this.unregisterEvent()
         }
     })
