@@ -157,7 +157,7 @@ try {
     assertAliyunPrivateUrl(count($fakeClient1->signCalls) === 1, '第二次调用应命中缓存，不应重复调用 signUrl');
     assertAliyunPrivateUrl($fakeClient1->signCalls[0]['timeout'] === 1800, '默认过期时间应取配置 attachment_aliyun_expire_time=1800');
     assertAliyunPrivateUrl($url1 === 'https://test-bucket.example/a.jpg?expires=1800' && $url1Cached === $url1, '返回值应为签发 URL 并与缓存一致');
-    assertAliyunPrivateUrl(readFileCacheTtl('aliyun_private_url_' . md5('a.jpg')) === 1200, '1800 秒对应的缓存 TTL 应为 1200');
+    assertAliyunPrivateUrl(readFileCacheTtl('aliyun_private_url_' . md5('test-bucket|oss-cn-hangzhou.aliyuncs.com|1800|a.jpg')) === 1200, '1800 秒对应的缓存 TTL 应为 1200');
 
     // 2. 显式传入不同 expireSeconds（包含小于等于 600 秒与极小值 1 秒），验证签名时长与正整数缓存 TTL
     $cases = [
@@ -170,7 +170,7 @@ try {
         $fakeClient = new FakeSignUrlOssClient();
         $driver = new TestableAliyunDriver($baseConfig, $fakeClient);
         $signed = $driver->getPrivateUrl($path, $case['expire']);
-        $actualTtl = readFileCacheTtl('aliyun_private_url_' . md5($path));
+        $actualTtl = readFileCacheTtl('aliyun_private_url_' . md5('test-bucket|oss-cn-hangzhou.aliyuncs.com|' . $case['expire'] . '|' . $path));
 
         assertAliyunPrivateUrl(count($fakeClient->signCalls) === 1, "用例 {$path} 应签发一次");
         assertAliyunPrivateUrl($fakeClient->signCalls[0]['timeout'] === $case['expire'], "用例 {$path} signUrl 超时应为 {$case['expire']}");
@@ -192,7 +192,7 @@ try {
         $driver->getPrivateUrl($path);
 
         assertAliyunPrivateUrl($fakeClient->signCalls[0]['timeout'] === 3600, "无效配置 {$path} 应回退到 3600 秒");
-        assertAliyunPrivateUrl(readFileCacheTtl('aliyun_private_url_' . md5($path)) === 3000, "回退 3600 秒时缓存 TTL 应为 3000");
+        assertAliyunPrivateUrl(readFileCacheTtl('aliyun_private_url_' . md5('test-bucket|oss-cn-hangzhou.aliyuncs.com|3600|' . $path)) === 3000, "回退 3600 秒时缓存 TTL 应为 3000");
     }
 
     // 4. 真实 OssClient 离线签名校验：非媒体文件（如 PDF）应生成带 response-content-disposition=attachment 的 URL 且独立缓存
@@ -204,14 +204,63 @@ try {
         '非媒体私有文件签名链接必须包含 response-content-disposition=attachment: ' . $pdfUrl
     );
     assertAliyunPrivateUrl(
-        readFileCacheTtl('aliyun_private_url_attach_' . md5('docs/report.pdf')) === 1200,
-        '非媒体附件应使用独立缓存键前缀 aliyun_private_url_attach_'
+        readFileCacheTtl('aliyun_private_url_attach_' . md5('test-bucket|oss-cn-hangzhou.aliyuncs.com|1800|docs/report.pdf')) === 1200,
+        '非媒体附件应使用包含 bucket/endpoint/expireTime 的独立缓存键'
     );
     $imgRealUrl = $realDriver->getPrivateUrl('images/photo.jpg');
     assertAliyunPrivateUrl(
         $imgRealUrl !== '' && strpos($imgRealUrl, 'response-content-disposition=attachment') === false,
         '普通图片私有链接不应强制附加 attachment 下载头'
     );
+
+    // 5. 缓存键按 bucket / endpoint / expireTime 隔离
+    $otherBucketCfg = $baseConfig;
+    $otherBucketCfg['attachment_aliyun_bucket'] = 'other-bucket';
+    $fakeOtherBucket = new FakeSignUrlOssClient();
+    $otherBucketDriver = new TestableAliyunDriver($otherBucketCfg, $fakeOtherBucket);
+    $otherBucketUrl = $otherBucketDriver->getPrivateUrl('a.jpg');
+    assertAliyunPrivateUrl(count($fakeOtherBucket->signCalls) === 1, '不同 bucket 不得命中旧缓存');
+    assertAliyunPrivateUrl(strpos($otherBucketUrl, 'other-bucket') !== false, '应返回新 bucket 的签名 URL');
+
+    $otherEndpointCfg = $baseConfig;
+    $otherEndpointCfg['attachment_aliyun_endpoint'] = 'oss-cn-shanghai.aliyuncs.com';
+    $fakeOtherEndpoint = new FakeSignUrlOssClient();
+    $otherEndpointDriver = new TestableAliyunDriver($otherEndpointCfg, $fakeOtherEndpoint);
+    $otherEndpointDriver->getPrivateUrl('a.jpg');
+    assertAliyunPrivateUrl(count($fakeOtherEndpoint->signCalls) === 1, '不同 endpoint 不得命中旧缓存');
+
+    $fakeOtherExpire = new FakeSignUrlOssClient();
+    $otherExpireDriver = new TestableAliyunDriver($baseConfig, $fakeOtherExpire);
+    $otherExpireDriver->getPrivateUrl('a.jpg', 900);
+    assertAliyunPrivateUrl(count($fakeOtherExpire->signCalls) === 1 && $fakeOtherExpire->signCalls[0]['timeout'] === 900, '不同 expireTime 不得命中旧缓存');
+
+    // 6. normalizeRegionId 规范化校验
+    $regionCases = [
+        'oss-cn-hangzhou.aliyuncs.com'                  => 'cn-hangzhou',
+        'https://oss-cn-hangzhou-internal.aliyuncs.com' => 'cn-hangzhou',
+        'http://OSS-CN-SHANGHAI-INTERNAL.ALIYUNCS.COM/' => 'cn-shanghai',
+        'https://oss-ap-southeast-1.aliyuncs.com/path'  => 'ap-southeast-1',
+        'cn-beijing'                                    => 'cn-beijing',
+        ''                                              => '',
+    ];
+    foreach ($regionCases as $input => $expected) {
+        $actual = AliyunDriver::normalizeRegionId($input);
+        assertAliyunPrivateUrl(
+            $actual === $expected,
+            "normalizeRegionId('{$input}') 应返回 '{$expected}'，实际 '{$actual}'"
+        );
+    }
+
+    // 7. buildObjectKey 格式（默认模板 + 16 位 hex 强随机）与唯一性
+    $keyMethod = new ReflectionMethod(AliyunDriver::class, 'buildObjectKey');
+    $keyMethod->setAccessible(true);
+    $key1 = $keyMethod->invoke($realDriver, 'image', 'photo.jpg', 'jpg');
+    $key2 = $keyMethod->invoke($realDriver, 'image', 'photo.jpg', 'jpg');
+    assertAliyunPrivateUrl(
+        preg_match('#^image/\d{4}/\d{2}/\d{2}/\d{6}_[a-f0-9]{16}\.jpg$#', $key1) === 1,
+        'Aliyun 对象键格式应符合模板与强随机后缀: ' . $key1
+    );
+    assertAliyunPrivateUrl($key1 !== $key2, '连续生成的对象键不得重复');
 
     echo "aliyun_driver_private_url_test passed\n";
 } finally {

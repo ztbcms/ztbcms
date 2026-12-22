@@ -12,6 +12,7 @@ use app\common\service\upload\UploadService;
 use OSS\Core\OssException;
 use OSS\OssClient;
 use think\facade\Cache;
+use think\facade\Log;
 
 class AliyunDriver extends UploadDriver
 {
@@ -38,7 +39,27 @@ class AliyunDriver extends UploadDriver
         $expireTime = intval($config['attachment_aliyun_expire_time'] ?? 3600);
         $this->expireTime = $expireTime > 0 ? $expireTime : 3600;
         $this->roleArn = $config['attachment_aliyun_sts_role_arn'] ?? "";
-        $this->regionId = str_replace(['.aliyuncs.com'], '', $this->endpoint);
+        $this->regionId = self::normalizeRegionId($rawEndpoint);
+    }
+
+    /**
+     * 规范化 OSS endpoint 为 STS 可用的 RegionId
+     *
+     * 剥离协议头、路径、.aliyuncs.com 后缀、-internal 后缀与 oss- 前缀
+     *
+     * @param string $endpoint 原始 endpoint 配置
+     * @return string
+     */
+    public static function normalizeRegionId(string $endpoint): string
+    {
+        $host = strtolower(self::normalizeEndpointHost($endpoint));
+        if ($host === '') {
+            return '';
+        }
+        $region = (string) preg_replace('/\.aliyuncs\.com$/i', '', $host);
+        $region = (string) preg_replace('/-internal$/i', '', $region);
+        $region = (string) preg_replace('/^oss-/i', '', $region);
+        return $region;
     }
 
     /**
@@ -83,7 +104,11 @@ class AliyunDriver extends UploadDriver
         try {
             $file = request()->file('file');
             $filePath = $file->getPath() . '/' . $file->getFilename();
-            $object = $attachmentModel->module . '/' . date('Ymd') . '/' . md5(time() . rand(1000, 9999)) . '.' . $attachmentModel->fileext;
+            $object = $this->buildObjectKey(
+                (string) $attachmentModel->module,
+                (string) $attachmentModel->filename,
+                (string) $attachmentModel->fileext
+            );
 
             $ossClient = $this->createOssClient();
             $res = $ossClient->uploadFile($this->bucket, $object, $filePath);
@@ -137,7 +162,8 @@ class AliyunDriver extends UploadDriver
         $ext = UploadService::normalizeFileExt('', $filePath);
         $safeInlineExts = array_merge(UploadService::IMAGE_EXTENSIONS, UploadService::VIDEO_EXTENSIONS);
         $forceAttachment = !in_array($ext, $safeInlineExts, true);
-        $cacheKey = ($forceAttachment ? 'aliyun_private_url_attach_' : 'aliyun_private_url_') . md5($filePath);
+        $cacheKey = ($forceAttachment ? 'aliyun_private_url_attach_' : 'aliyun_private_url_')
+            . md5($this->bucket . '|' . $this->endpoint . '|' . $expireTime . '|' . $filePath);
         $privateUrl = Cache::get($cacheKey);
 
         if ($privateUrl) {
@@ -148,7 +174,7 @@ class AliyunDriver extends UploadDriver
             $ossClient = $this->createOssClient();
             $options = $forceAttachment ? ['response-content-disposition' => 'attachment'] : null;
             $privateUrl = $ossClient->signUrl($this->bucket, $filePath, $expireTime, OssClient::OSS_HTTP_GET, $options);
-            $cacheTtl = $expireTime > 600 ? ($expireTime - 600) : max(1, intval($expireTime / 2));
+            $cacheTtl = $expireTime > 600 ? ($expireTime - 600) : max(1, intdiv($expireTime, 2));
             Cache::set($cacheKey, $privateUrl, $cacheTtl);
             return $privateUrl;
         } catch (\Exception $e) {
@@ -233,6 +259,19 @@ class AliyunDriver extends UploadDriver
 
             return [];
         } catch (\Throwable $e) {
+            $sanitizedMessage = $e->getMessage();
+            foreach ([$this->accessKeyId, $this->accessKeySecret] as $secret) {
+                if ($secret !== '') {
+                    $sanitizedMessage = str_replace($secret, '***', $sanitizedMessage);
+                }
+            }
+            Log::error('Aliyun STS getUploadCredential failed', [
+                'exception' => get_class($e),
+                'code'      => $e->getCode(),
+                'message'   => $sanitizedMessage,
+                'region'    => $this->regionId,
+                'bucket'    => $this->bucket,
+            ]);
             return [];
         }
     }
