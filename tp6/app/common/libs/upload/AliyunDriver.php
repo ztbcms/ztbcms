@@ -211,6 +211,29 @@ class AliyunDriver extends UploadDriver
     }
 
     /**
+     * 获取 OSS 对象字节大小
+     */
+    public function getFileSize(string $filePath): ?int
+    {
+        if (trim($filePath) === '') {
+            return null;
+        }
+        try {
+            $meta = $this->createOssClient()->getObjectMeta($this->bucket, $filePath);
+            if (!is_array($meta)) {
+                return null;
+            }
+            $normalizedMeta = array_change_key_case($meta, CASE_LOWER);
+            if (!array_key_exists('content-length', $normalizedMeta)) {
+                return null;
+            }
+            return self::parseNonNegativeFileSize($normalizedMeta['content-length']);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * 是否支持直传
      */
     public function supportsDirectUpload(): bool
@@ -221,7 +244,7 @@ class AliyunDriver extends UploadDriver
     /**
      * 获取直传凭证（STS Token）
      */
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         try {
             if (empty($this->bucket)) {
