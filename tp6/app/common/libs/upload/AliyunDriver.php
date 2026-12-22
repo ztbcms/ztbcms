@@ -63,6 +63,21 @@ class AliyunDriver extends UploadDriver
     }
 
     /**
+     * 构造供前端 OSS JS SDK 使用的 region 参数（保留 oss- 前缀）
+     *
+     * @param string $regionId 规范化后的 STS RegionId
+     * @return string
+     */
+    public static function resolveOssSdkRegion(string $regionId): string
+    {
+        $trimmed = trim($regionId);
+        if ($trimmed === '') {
+            return '';
+        }
+        return strpos($trimmed, 'oss-') === 0 ? $trimmed : 'oss-' . $trimmed;
+    }
+
+    /**
      * 规范化 OSS endpoint 为纯主机名（剥离 http/https 协议头及尾部路径/斜杠）
      *
      * @param string $endpoint 原始 endpoint 配置
@@ -163,7 +178,7 @@ class AliyunDriver extends UploadDriver
         $safeInlineExts = array_merge(UploadService::IMAGE_EXTENSIONS, UploadService::VIDEO_EXTENSIONS);
         $forceAttachment = !in_array($ext, $safeInlineExts, true);
         $cacheKey = ($forceAttachment ? 'aliyun_private_url_attach_' : 'aliyun_private_url_')
-            . md5($this->bucket . '|' . $this->endpoint . '|' . $expireTime . '|' . $filePath);
+            . md5($this->bucket . '|' . $this->clientEndpoint . '|' . $expireTime . '|' . $filePath);
         $privateUrl = Cache::get($cacheKey);
 
         if ($privateUrl) {
@@ -217,28 +232,7 @@ class AliyunDriver extends UploadDriver
             $fileDir = dirname($objectKey) . '/';
             $policy = $this->buildUploadSessionPolicy($objectKey);
 
-            AlibabaCloud::accessKeyClient($this->accessKeyId, $this->accessKeySecret)
-                ->regionId($this->regionId)
-                ->asDefaultClient();
-
-            $result = AlibabaCloud::rpc()
-                ->product('Sts')
-                ->scheme('https')
-                ->version('2015-04-01')
-                ->action('AssumeRole')
-                ->method('POST')
-                ->host('sts.aliyuncs.com')
-                ->options([
-                    'query' => [
-                        'RegionId'        => $this->regionId,
-                        'RoleArn'         => $this->roleArn,
-                        'RoleSessionName' => 'upload-session',
-                        'Policy'          => $policy,
-                    ],
-                ])
-                ->request();
-
-            $credentials = $result->toArray()['Credentials'] ?? [];
+            $credentials = $this->requestStsCredentials($policy);
 
             if (!empty($credentials)) {
                 return [
@@ -247,7 +241,7 @@ class AliyunDriver extends UploadDriver
                     'fileext' => UploadService::normalizeFileExt($fileext, $filename),
                     'file_dir' => $fileDir,
                     'object_key' => $objectKey,
-                    'region' => $this->regionId,
+                    'region' => self::resolveOssSdkRegion($this->regionId),
                     'endpoint' => $this->endpoint,
                     'bucket' => $this->bucket,
                     'accessKeyId' => $credentials['AccessKeyId'] ?? '',
@@ -265,15 +259,51 @@ class AliyunDriver extends UploadDriver
                     $sanitizedMessage = str_replace($secret, '***', $sanitizedMessage);
                 }
             }
-            Log::error('Aliyun STS getUploadCredential failed', [
-                'exception' => get_class($e),
-                'code'      => $e->getCode(),
-                'message'   => $sanitizedMessage,
-                'region'    => $this->regionId,
-                'bucket'    => $this->bucket,
-            ]);
+            Log::error(
+                'Aliyun STS getUploadCredential failed [{exception}] code={code} region={region} bucket={bucket} message={message}',
+                [
+                    'exception' => get_class($e),
+                    'code'      => $e->getCode(),
+                    'message'   => $sanitizedMessage,
+                    'region'    => $this->regionId,
+                    'bucket'    => $this->bucket,
+                ]
+            );
             return [];
         }
+    }
+
+    /**
+     * 调用阿里云 STS AssumeRole 接口获取临时上传凭证
+     *
+     * @param string $policy STS 会话策略 JSON
+     * @return array
+     * @throws \Throwable
+     */
+    protected function requestStsCredentials(string $policy): array
+    {
+        AlibabaCloud::accessKeyClient($this->accessKeyId, $this->accessKeySecret)
+            ->regionId($this->regionId)
+            ->asDefaultClient();
+
+        $result = AlibabaCloud::rpc()
+            ->product('Sts')
+            ->scheme('https')
+            ->version('2015-04-01')
+            ->action('AssumeRole')
+            ->method('POST')
+            ->host('sts.aliyuncs.com')
+            ->options([
+                'query' => [
+                    'RegionId'        => $this->regionId,
+                    'RoleArn'         => $this->roleArn,
+                    'RoleSessionName' => 'upload-session',
+                    'Policy'          => $policy,
+                ],
+            ])
+            ->request();
+
+        return $result->toArray()['Credentials'] ?? [];
     }
 
     /**

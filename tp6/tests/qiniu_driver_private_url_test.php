@@ -165,6 +165,15 @@ try {
     );
     assertQiniuPrivateUrl($key1 !== $key2, '连续生成的对象键不得重复');
 
+    $emptyTplCfg = $baseConfig;
+    $emptyTplCfg['attachment_direct_file_dir_template'] = '';
+    $emptyTplDriver = new QiniuDriver($emptyTplCfg);
+    $emptyTplKey = $keyMethod->invoke($emptyTplDriver, 'file', 'report.pdf', 'pdf');
+    assertQiniuPrivateUrl(
+        preg_match('#^file/\d{4}/\d{2}/\d{2}/\d{6}_[a-f0-9]{16}\.pdf$#', $emptyTplKey) === 1,
+        '空模板时 Qiniu buildObjectKey 应回退默认模板: ' . $emptyTplKey
+    );
+
     echo "qiniu_driver_private_url_test passed\n";
 } catch (\Throwable $e) {
     fwrite(STDERR, 'FAILED: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine() . "\n");
