@@ -313,6 +313,29 @@ class UploadService extends BaseService
     const VIDEO_EXTENSIONS = ['mp4', 'avi', 'mov', 'wmv', 'flv', 'mkv', 'webm', 'm4v', '3gp'];
 
     /**
+     * 根据上传模块、扩展名与文件访问 URL 解析统一缩略图地址
+     *
+     * 图片统一返回完整 $fileurl，视频与普通文件返回内置图标路径，
+     * 消除服务端直传与客户端直传记录保存间的语义分裂。
+     *
+     * @param string $module  上传模块（image / video / file）
+     * @param string $fileext 文件扩展名
+     * @param string $fileurl 完整文件访问 URL
+     * @return string
+     */
+    public static function resolveFileThumb(string $module, string $fileext, string $fileurl): string
+    {
+        if ($module === AttachmentModel::MODULE_IMAGE) {
+            return $fileurl;
+        }
+        if ($module === AttachmentModel::MODULE_VIDEO) {
+            return self::FILE_THUMB_ARRAY['video'];
+        }
+        $normalizedExt = self::normalizeFileExt($fileext);
+        return self::FILE_THUMB_ARRAY[$normalizedExt] ?? self::FILE_THUMB_ARRAY['file'];
+    }
+
+    /**
      * 统一上传文件（自动判断类型）
      * @return AttachmentModel|false
      */
@@ -336,13 +359,11 @@ class UploadService extends BaseService
             }
 
             // 自动设置缩略图
-            if ($module === AttachmentModel::MODULE_IMAGE) {
-                $attachmentModel->filethumb = $attachmentModel->getData('fileurl');
-            } elseif ($module === AttachmentModel::MODULE_VIDEO) {
-                $attachmentModel->filethumb = self::FILE_THUMB_ARRAY['video'];
-            } else {
-                $attachmentModel->filethumb = self::FILE_THUMB_ARRAY[$fileext] ?? self::FILE_THUMB_ARRAY['file'];
-            }
+            $attachmentModel->filethumb = self::resolveFileThumb(
+                $module,
+                $fileext,
+                (string) $attachmentModel->getData('fileurl')
+            );
 
             $attachmentModel->save();
 
