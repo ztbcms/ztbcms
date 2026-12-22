@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use app\admin\controller\Role as RoleController;
 use app\admin\middleware\AdminAuth;
 use app\admin\model\AdminUserModel;
 use app\admin\model\RoleModel;
@@ -193,15 +194,27 @@ try {
             'status'   => AdminUserModel::STATUS_ENABLE,
         ],
     ]);
-    Db::name('menu')->insert([
-        'id'         => 10,
-        'name'       => '日志查看',
-        'parentid'   => 0,
-        'app'        => 'Admin',
-        'controller' => 'Logs',
-        'action'     => 'index',
-        'type'       => 1,
-        'status'     => 1,
+    Db::name('menu')->insertAll([
+        [
+            'id'         => 10,
+            'name'       => '日志查看',
+            'parentid'   => 0,
+            'app'        => 'Admin',
+            'controller' => 'Logs',
+            'action'     => 'index',
+            'type'       => 1,
+            'status'     => 1,
+        ],
+        [
+            'id'         => 11,
+            'name'       => '日志详情',
+            'parentid'   => 0,
+            'app'        => 'Admin',
+            'controller' => 'Logs',
+            'action'     => 'detail',
+            'type'       => 1,
+            'status'     => 1,
+        ],
     ]);
     Db::name('access')->insertAll([
         ['role_id' => 2, 'app' => 'Admin', 'controller' => 'Logs', 'action' => 'index', 'status' => 1],
@@ -285,7 +298,40 @@ try {
     $failCountAfter = Db::name('login_log')->where('username', 'editor')->where('status', 0)->count();
     assertDisabledRole($failCountAfter === $failCountBefore + 1, '禁用角色登录被拒后应写入登录失败日志');
 
-    // 3. 重新启用角色 2 后，缓存立即失效，登录与权限恢复正常
+    // 2e. 禁用状态下，超管打开权限设置页仍能正确回显原有授权并增量保存，不会丢失已有权限
+    assertDisabledRole($adminUserService->login('admin', 'AdminPass!123') === true, '超管登录应成功');
+    $roleCtrlRef = new ReflectionClass(RoleController::class);
+    /** @var RoleController $roleCtrl */
+    $roleCtrl = $roleCtrlRef->newInstanceWithoutConstructor();
+
+    $reqAuthList = makeAdminAuthRequest($app, 'Role', 'getAuthorizeList');
+    $reqAuthList->withGet(['id' => 2]);
+    $authListPayload = $roleCtrl->getAuthorizeList()->getData();
+    assertDisabledRole(($authListPayload['status'] ?? false) === true, '超管读取禁用角色授权树应成功');
+    assertDisabledRole(
+        ($authListPayload['data']['select_menu_id'] ?? []) === [10],
+        '禁用角色授权树必须正确回显原有已授权菜单 [10]，实际: ' . json_encode($authListPayload['data']['select_menu_id'] ?? null)
+    );
+    // 验证回显读取未污染运行时 RBAC 权限集（禁用角色仍无运行时权限）
+    assertDisabledRole($rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'index')['status'] === false, '读取禁用角色授权配置不得污染运行时鉴权');
+
+    // 在禁用状态下基于回显结果新增勾选菜单 11 并保存
+    $reqSaveAuth = new Request();
+    $reqSaveAuth->withServer([
+        'REQUEST_METHOD' => 'POST',
+        'REMOTE_ADDR'    => '127.0.0.1',
+        'HTTP_HOST'      => 'localhost',
+        'REQUEST_URI'    => '/admin/Role/saveAuthorize',
+    ]);
+    $reqSaveAuth->setMethod('POST');
+    $reqSaveAuth->withPost(['roleid' => '2', 'menuid' => [10, 11]]);
+    $app->instance('request', $reqSaveAuth);
+    $saveAuthPayload = $roleCtrl->saveAuthorize()->getData();
+    assertDisabledRole(($saveAuthPayload['status'] ?? false) === true, '禁用状态下保存增量授权应成功');
+    // 保存后禁用角色运行时仍无权访问菜单 10 与 11
+    assertDisabledRole($rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'detail')['status'] === false, '禁用角色保存授权后在启用前仍不得具备运行时权限');
+
+    // 3. 重新启用角色 2 后，缓存立即失效，登录与原有+新增权限均完整生效
     $enableRes = $roleService->addOrEditRole([
         'id'       => 2,
         'name'     => '内容编辑',
@@ -296,7 +342,26 @@ try {
     assertDisabledRole(($enableRes['status'] ?? false) === true, '超管重新启用角色 2 应成功');
     assertDisabledRole(Cache::get($role2CacheKey) === null, '重新启用角色后必须清除 RBAC 缓存');
     assertDisabledRole($adminUserService->login('editor', 'EditorPass!123') === true, '角色恢复启用后成员应可重新登录');
-    assertDisabledRole($rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'index')['status'] === true, '角色恢复启用后权限应恢复');
+    assertDisabledRole($rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'index')['status'] === true, '角色恢复启用后原权限 Logs/index 应保留');
+    assertDisabledRole($rbacService->enableRoleAccess(2, 'Admin', 'Logs', 'detail')['status'] === true, '角色恢复启用后新增权限 Logs/detail 应生效');
+
+    // 3b. 独立验证角色实时状态检查：在非空旧 RBAC 缓存未清时直接将库中角色置为禁用，核心鉴权入口仍能拦截
+    assertDisabledRole(!empty(Cache::get($role2CacheKey)), '此时应存在非空 RBAC 权限缓存');
+    Db::name('role')->where('id', 2)->update(['status' => RoleModel::STATUS_NO]);
+    assertDisabledRole(!empty(Cache::get($role2CacheKey)), '直接改库后旧非空权限缓存仍保留');
+    assertDisabledRole($rbacService->enableUserAccess(2, 'Admin', 'Logs', 'index')['status'] === false, '即使旧权限缓存存在，enableUserAccess 仍须实时拦截禁用角色');
+    assertDisabledRole($adminUserService->hasPermission('Admin', 'Logs', 'index') === false, '即使旧权限缓存存在，hasPermission 仍须实时拦截禁用角色');
+    assertDisabledRole($adminUserService->getRealtimeOperatorInfo() === null, '即使旧权限缓存存在，getRealtimeOperatorInfo 仍须实时拦截禁用角色');
+    $passedWithStaleCache = false;
+    $reqStale = makeAdminAuthRequest($app, 'Logs', 'index');
+    $respStale = $auth->handle($reqStale, static function () use (&$passedWithStaleCache): Response {
+        $passedWithStaleCache = true;
+        return Response::create('ok');
+    });
+    assertDisabledRole($passedWithStaleCache === false && ($respStale->getData()['code'] ?? 0) === 403, '即使旧权限缓存存在，AdminAuth 仍须实时拦截禁用角色');
+    // 恢复角色 2 状态并清缓存供后续步骤使用
+    Db::name('role')->where('id', 2)->update(['status' => RoleModel::STATUS_YES]);
+    Cache::tag(RbacService::CacheTagName)->clear();
 
     // 4. 删除角色时也会清理 RBAC 缓存
     $rbacService->getRoleAccessList(3);
