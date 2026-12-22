@@ -108,7 +108,6 @@ use think\Request;
 
 class Feed extends BaseApi
 {
-    protected $skipAuthActions = ['index'];
     protected $tryAuthActions = ['index'];
 
     public function index(Request $request)
@@ -122,8 +121,9 @@ class Feed extends BaseApi
 
 说明：
 
-- 不带 token 也能访问
-- 带了有效 token 时，可以从 `$request->authorization` 里拿到登录信息
+- 无需重复配置到 `$skipAuthActions`；`$tryAuthActions` 优先级高于 `$skipAuthActions`（若历史代码同时配置在两者中，也会优先按尝试登录生效）
+- 不带 token 或 token 无效时也能正常访问，`$request->authorization` 为 `null`
+- 带了有效的 `Authorization: Bearer <token>` 时，可以从 `$request->authorization` 里拿到登录信息
 
 ## 如何配置限流
 
