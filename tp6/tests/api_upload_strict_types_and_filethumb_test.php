@@ -289,6 +289,16 @@ try {
         ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'group_id' => ['1']], 'POST'],
         ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'group_id' => 'abc'], 'POST'],
         ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'is_private' => 'yes'], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'driver' => null], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'filesize' => null], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'group_id' => ''], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'is_private' => '   '], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'filesize' => 1.000000000000001], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'group_id' => '1e3'], 'POST'],
+        ['saveDirectUploadRecord', ['filepath' => 'image/a.jpg', 'filename' => 'a.jpg', 'filesize' => '999999999999999999999999'], 'POST'],
+        ['upload', ['driver' => null], 'POST'],
+        ['upload', ['is_private' => 1.5], 'POST'],
+        ['upload', ['is_private' => ''], 'POST'],
     ];
     foreach ($badParamCases as [$action, $params, $method]) {
         bindStrictUploadRequest($app, $params, ['uid' => 1, 'user_type' => 'user'], $method);
@@ -298,20 +308,51 @@ try {
         assertStrictUploadSame('参数格式错误', $res['msg'] ?? '', "{$action} 非法参数应提示参数格式错误: " . json_encode($params));
     }
 
-    // 4. 畸形 JWT payload 必须返回 code=400 错误 JSON
+    // 4. 畸形 JWT payload 必须返回 code=400 错误 JSON 且不写入附件记录
+    $attCountBeforeBadAuth = (int) Db::name('attachment')->count();
     $badAuthCases = [
+        [],
         ['uid' => ['1'], 'user_type' => 'user'],
         ['uid' => 'abc', 'user_type' => 'user'],
         ['uid' => 1, 'user_type' => ['user']],
         ['uid' => true, 'user_type' => 'user'],
+        ['uid' => null, 'user_type' => 'user'],
+        ['uid' => '', 'user_type' => 'user'],
+        ['uid' => '   ', 'user_type' => 'user'],
+        ['uid' => 0, 'user_type' => 'user'],
+        ['uid' => -1, 'user_type' => 'user'],
+        ['uid' => '-1', 'user_type' => 'user'],
+        ['uid' => 1.000000000000001, 'user_type' => 'user'],
+        ['uid' => 1, 'user_type' => '   '],
+        ['uid' => 1, 'user_type' => ''],
+        ['uid' => 1, 'user_type' => null],
     ];
     foreach ($badAuthCases as $badAuth) {
         bindStrictUploadRequest($app, ['driver' => 'Local'], $badAuth, 'POST');
         $res = $controller->upload()->getData();
-        assertStrictUploadSame(false, $res['status'] ?? true, '畸形 JWT 应返回 false');
-        assertStrictUploadSame(400, (int) ($res['code'] ?? 0), '畸形 JWT 应返回 code=400');
-        assertStrictUploadSame('身份凭证格式错误', $res['msg'] ?? '', '畸形 JWT 应提示身份凭证格式错误');
+        assertStrictUploadSame(false, $res['status'] ?? true, '畸形 JWT 应返回 false: ' . json_encode($badAuth));
+        assertStrictUploadSame(400, (int) ($res['code'] ?? 0), '畸形 JWT 应返回 code=400: ' . json_encode($badAuth));
+        assertStrictUploadSame('身份凭证格式错误', $res['msg'] ?? '', '畸形 JWT 应提示身份凭证格式错误: ' . json_encode($badAuth));
     }
+    assertStrictUploadSame($attCountBeforeBadAuth, (int) Db::name('attachment')->count(), '畸形 JWT 不应写入任何附件记录');
+
+    // 4.1 显式空白 user_type 尝试消费合法票据：必须拒绝且不销毁票据
+    $guardPath = 'image/2026/12/22/guard_blank_usertype.png';
+    $aliyunDriver->existing[$guardPath] = true;
+    $guardTicket = UploadService::issueDirectUploadTicket(10, 'user', 'Aliyun', $guardPath, 'image', 600);
+    bindStrictUploadRequest($app, [
+        'filepath' => $guardPath,
+        'filename' => 'guard_blank_usertype.png',
+        'filesize' => 1024,
+        'driver' => 'Aliyun',
+        'module' => 'image',
+        'is_private' => 0,
+        'upload_ticket' => $guardTicket,
+    ], ['uid' => 10, 'user_type' => '   '], 'POST');
+    $blankUserTypeRes = $controller->saveDirectUploadRecord()->getData();
+    assertStrictUploadSame(false, $blankUserTypeRes['status'] ?? true, '空白 user_type 必须被拒绝');
+    assertStrictUploadSame(400, (int) ($blankUserTypeRes['code'] ?? 0), '空白 user_type 应返回 code=400');
+    assertStrictUploadTrue(UploadService::inspectDirectUploadTicket($guardTicket) !== null, '拒绝空白 user_type 后不应销毁合法票据');
 
     // 5. 直传记录 saveDirectUploadRecord() 图片 filethumb 统一为完整 fileurl；视频/文件仍使用内置图标
     $cases = [

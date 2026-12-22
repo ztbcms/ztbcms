@@ -51,7 +51,7 @@ class Upload extends BaseApi
     }
 
     /**
-     * 严格读取字符串请求参数（仅接受标量或 null/未传；数组/对象/布尔置 $valid=false）
+     * 严格读取字符串请求参数（仅参数键缺失时使用默认值；显式 null/数组/对象/布尔置 $valid=false）
      *
      * @param string $name    参数名
      * @param string $default 默认值
@@ -61,11 +61,11 @@ class Upload extends BaseApi
     protected function readStrictStringParam(string $name, string $default = '', bool &$valid = true): string
     {
         $params = request()->param(false);
-        if (!is_array($params) || !array_key_exists($name, $params) || $params[$name] === null) {
+        if (!is_array($params) || !array_key_exists($name, $params)) {
             return $default;
         }
         $value = $params[$name];
-        if (!is_scalar($value) || is_bool($value)) {
+        if (!is_string($value) && !is_int($value)) {
             $valid = false;
             return '';
         }
@@ -73,7 +73,7 @@ class Upload extends BaseApi
     }
 
     /**
-     * 严格读取整型请求参数（仅接受整数或十进制整数字符串，或 null/空串/未传）
+     * 严格读取整型请求参数（仅参数键缺失时使用默认值；仅接受 int 或十进制整数字符串，拒绝 null/float/bool/空白）
      *
      * @param string $name    参数名
      * @param int    $default 默认值
@@ -83,22 +83,19 @@ class Upload extends BaseApi
     protected function readStrictIntParam(string $name, int $default = 0, bool &$valid = true): int
     {
         $params = request()->param(false);
-        if (!is_array($params) || !array_key_exists($name, $params) || $params[$name] === null) {
+        if (!is_array($params) || !array_key_exists($name, $params)) {
             return $default;
         }
         $value = $params[$name];
         if (is_int($value)) {
             return $value;
         }
-        if (is_bool($value) || !is_scalar($value)) {
+        if (!is_string($value)) {
             $valid = false;
             return 0;
         }
-        $trimmed = trim((string) $value);
-        if ($trimmed === '') {
-            return $default;
-        }
-        if (preg_match('/^-?\d+$/', $trimmed) !== 1) {
+        $trimmed = trim($value);
+        if ($trimmed === '' || preg_match('/^-?\d+$/', $trimmed) !== 1) {
             $valid = false;
             return 0;
         }
@@ -111,7 +108,10 @@ class Upload extends BaseApi
     }
 
     /**
-     * 安全归一化 JWT 上传身份（拒绝非标量 uid / user_type 触发 PHP 8 Warning/TypeError）
+     * 安全归一化 JWT 上传身份
+     *
+     * 要求 uid 必须存在且为严格正整数（支持 int 或纯数字字符串）；
+     * user_type 仅在键缺失时使用默认值，显式 null/空白/非字符串一律判定非法。
      *
      * @param string $defaultUserType 默认用户类型
      * @return array{uid: int, user_type: string}|null 格式非法时返回 null
@@ -119,40 +119,42 @@ class Upload extends BaseApi
     protected function extractAuthIdentity(string $defaultUserType = ''): ?array
     {
         $authorization = request()->authorization ?? [];
-        if (!is_array($authorization)) {
+        if (!is_array($authorization) || !array_key_exists('uid', $authorization)) {
             return null;
         }
 
-        $userId = 0;
-        if (array_key_exists('uid', $authorization) && $authorization['uid'] !== null) {
-            $rawUid = $authorization['uid'];
-            if (is_int($rawUid)) {
-                $userId = $rawUid;
-            } elseif (is_bool($rawUid) || !is_scalar($rawUid)) {
+        $rawUid = $authorization['uid'];
+        if (is_int($rawUid)) {
+            $userId = $rawUid;
+        } elseif (is_string($rawUid)) {
+            $trimmedUid = trim($rawUid);
+            if ($trimmedUid === '' || preg_match('/^[1-9]\d*$/', $trimmedUid) !== 1) {
                 return null;
-            } else {
-                $trimmedUid = trim((string) $rawUid);
-                if ($trimmedUid !== '') {
-                    if (preg_match('/^\d+$/', $trimmedUid) !== 1) {
-                        return null;
-                    }
-                    $parsedUid = filter_var($trimmedUid, FILTER_VALIDATE_INT);
-                    if ($parsedUid === false) {
-                        return null;
-                    }
-                    $userId = $parsedUid;
-                }
             }
+            $parsedUid = filter_var($trimmedUid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($parsedUid === false) {
+                return null;
+            }
+            $userId = $parsedUid;
+        } else {
+            return null;
+        }
+
+        if ($userId <= 0) {
+            return null;
         }
 
         $userType = $defaultUserType;
-        if (array_key_exists('user_type', $authorization) && $authorization['user_type'] !== null) {
+        if (array_key_exists('user_type', $authorization)) {
             $rawUserType = $authorization['user_type'];
-            if (is_bool($rawUserType) || !is_scalar($rawUserType)) {
+            if (!is_string($rawUserType)) {
                 return null;
             }
-            $trimmedUserType = trim((string) $rawUserType);
-            $userType = $trimmedUserType !== '' ? $trimmedUserType : $defaultUserType;
+            $trimmedUserType = trim($rawUserType);
+            if ($trimmedUserType === '') {
+                return null;
+            }
+            $userType = $trimmedUserType;
         }
 
         return [
