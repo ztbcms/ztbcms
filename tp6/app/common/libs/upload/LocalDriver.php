@@ -21,7 +21,7 @@ class LocalDriver extends UploadDriver
     {
         parent::__construct($config);
         $domain = $config['attachment_local_domain'] ?? '';
-        $this->fileDomain = $domain ?: Request::domain();
+        $this->fileDomain = rtrim((string) ($domain ?: Request::domain()), '/');
     }
 
     /**
@@ -35,13 +35,27 @@ class LocalDriver extends UploadDriver
         }
 
         $url = Filesystem::getDiskConfig(self::DISK_CONFIG, 'url', '');
-        $saveName = Filesystem::disk(self::DISK_CONFIG)
-            ->putFile($attachmentModel->module, $file);
+        $saveName = $this->putFile($attachmentModel->module, $file);
+        if (!is_string($saveName) || $saveName === '') {
+            throw new \Exception('文件保存失败，请检查存储目录权限与磁盘空间');
+        }
 
         $attachmentModel->filepath = $saveName;
         $attachmentModel->fileurl = $this->fileDomain . $url . $saveName;
 
         return true;
+    }
+
+    /**
+     * 将上传文件写入本地存储磁盘
+     *
+     * @param string $module 上传模块
+     * @param mixed  $file   上传文件对象
+     * @return string|false 保存后的相对路径，失败返回 false
+     */
+    protected function putFile(string $module, $file)
+    {
+        return Filesystem::disk(self::DISK_CONFIG)->putFile($module, $file);
     }
 
     /**
