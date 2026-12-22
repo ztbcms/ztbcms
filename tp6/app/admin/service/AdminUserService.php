@@ -211,7 +211,9 @@ class AdminUserService extends BaseService
             return null;
         }
 
-        if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
+        if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
+            || !(new RoleService())->isRoleEnabled($freshData['role_id'] ?? 0)
+        ) {
             return null;
         }
 
@@ -288,8 +290,10 @@ class AdminUserService extends BaseService
             return false;
         }
         $userInfo = $res['data'];
-        if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
-            // 账号未启用，记录登录失败日志并拒绝登录
+        if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
+            || !(new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)
+        ) {
+            // 账号或所属角色未启用，记录登录失败日志并拒绝登录
             $this->record($identifier, 0);
             return false;
         }
@@ -477,6 +481,7 @@ class AdminUserService extends BaseService
         if (empty($userInfo)
             || (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
             || empty($userInfo['role_id'])
+            || !(new RoleService())->isRoleEnabled($userInfo['role_id'])
         ) {
             return false;
         }

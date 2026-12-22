@@ -114,6 +114,9 @@ class RbacService extends BaseService
         if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
             return self::createReturn(false, null, '账号已被禁用');
         }
+        if (!(new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)) {
+            return self::createReturn(false, null, '角色已被禁用');
+        }
         return $this->enableRoleAccess($userInfo['role_id'], $app, $controller, $action);
     }
 

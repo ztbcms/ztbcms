@@ -41,6 +41,9 @@ class AccessService extends BaseService
                     'action'     => '%',
                 ]
             ];
+        } elseif ((int) ($roleinfo['status'] ?? RoleModel::STATUS_NO) !== RoleModel::STATUS_YES) {
+            // 禁用角色不具备任何权限
+            $accessList = [];
         } else {
             //该角色全部权限
             $accessList = Db::name('access')->where('role_id', 'IN', [$role_id])

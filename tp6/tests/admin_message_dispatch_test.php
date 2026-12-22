@@ -193,7 +193,7 @@ try {
         read_status INTEGER NOT NULL DEFAULT 0
     )');
 
-    Db::execute('CREATE TABLE role (id INTEGER PRIMARY KEY)');
+    Db::execute('CREATE TABLE role (id INTEGER PRIMARY KEY, status INTEGER NOT NULL DEFAULT 1)');
     Db::execute('CREATE TABLE access (role_id INTEGER, app TEXT, controller TEXT, action TEXT)');
     Db::execute('CREATE TABLE user (id INTEGER PRIMARY KEY, role_id INTEGER, status INTEGER)');
     Db::name('user')->insert(['id' => 10, 'role_id' => 2, 'status' => 1]);
