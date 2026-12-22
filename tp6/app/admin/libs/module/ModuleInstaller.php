@@ -254,6 +254,14 @@ class ModuleInstaller extends BaseService
      */
     protected function assertNoSymlinkInside(string $dir, string $boundaryRoot): bool
     {
+        if ($dir === '' || strpos($dir, "\0") !== false || $boundaryRoot === '' || strpos($boundaryRoot, "\0") !== false) {
+            return false;
+        }
+        $dir = rtrim($dir, "/\\");
+        $boundaryRoot = rtrim($boundaryRoot, "/\\");
+        if ($dir === '' || $boundaryRoot === '') {
+            return false;
+        }
         if (is_link($dir) || !is_dir($dir)) {
             return false;
         }
@@ -264,7 +272,7 @@ class ModuleInstaller extends BaseService
         if ($realDir !== $boundaryRoot && strpos($realDir, $boundaryRoot . DIRECTORY_SEPARATOR) !== 0) {
             return false;
         }
-        $handle = opendir($realDir);
+        $handle = @opendir($realDir);
         if ($handle === false) {
             return false;
         }
@@ -485,6 +493,17 @@ class ModuleInstaller extends BaseService
      */
     function _copyDir($source, $destination, ?string $sourceBoundary = null, ?string $destBoundary = null)
     {
+        if (!is_string($source) || $source === '' || strpos($source, "\0") !== false) {
+            return BaseService::createReturn(false, null, '源目录路径非法');
+        }
+        if (!is_string($destination) || $destination === '' || strpos($destination, "\0") !== false) {
+            return BaseService::createReturn(false, null, '目标目录路径非法');
+        }
+        $source = rtrim($source, "/\\");
+        $destination = rtrim($destination, "/\\");
+        if ($source === '' || $destination === '') {
+            return BaseService::createReturn(false, null, '源目录或目标目录路径非法');
+        }
         if (is_link($source) || is_dir($source) == false) {
             return BaseService::createReturn(false, null, '源目录不存在或非法');
         }
@@ -492,6 +511,13 @@ class ModuleInstaller extends BaseService
             return BaseService::createReturn(false, null, '目标目录为非法符号链接');
         }
         if ($sourceBoundary !== null) {
+            if ($sourceBoundary === '' || strpos($sourceBoundary, "\0") !== false) {
+                return BaseService::createReturn(false, null, '源目录边界路径非法');
+            }
+            $sourceBoundary = rtrim($sourceBoundary, "/\\");
+            if ($sourceBoundary === '') {
+                return BaseService::createReturn(false, null, '源目录边界路径非法');
+            }
             $realSrc = realpath($source);
             if ($realSrc === false || ($realSrc !== $sourceBoundary && strpos($realSrc, $sourceBoundary . DIRECTORY_SEPARATOR) !== 0)) {
                 return BaseService::createReturn(false, null, '源目录路径越界');
@@ -503,12 +529,19 @@ class ModuleInstaller extends BaseService
             }
         }
         if ($destBoundary !== null) {
+            if ($destBoundary === '' || strpos($destBoundary, "\0") !== false) {
+                return BaseService::createReturn(false, null, '目标目录边界路径非法');
+            }
+            $destBoundary = rtrim($destBoundary, "/\\");
+            if ($destBoundary === '') {
+                return BaseService::createReturn(false, null, '目标目录边界路径非法');
+            }
             $realDst = realpath($destination);
             if ($realDst === false || ($realDst !== $destBoundary && strpos($realDst, $destBoundary . DIRECTORY_SEPARATOR) !== 0)) {
                 return BaseService::createReturn(false, null, '目标目录路径越界');
             }
         }
-        $handle = opendir($source);
+        $handle = @opendir($source);
         if ($handle === false) {
             return BaseService::createReturn(false, null, '打开源目录失败');
         }
@@ -550,19 +583,35 @@ class ModuleInstaller extends BaseService
      */
     function _delDir($directory, ?string $boundaryRoot = null)
     {
+        if (!is_string($directory) || $directory === '' || strpos($directory, "\0") !== false) {
+            return BaseService::createReturn(false, null, '目录路径非法');
+        }
+        // 必须在 is_link() 之前去除尾分隔符：Linux 下 is_link('/path/link/') 返回 false
+        $directory = rtrim($directory, "/\\");
+        if ($directory === '' || preg_match('/^[a-zA-Z]:$/', $directory) === 1) {
+            return BaseService::createReturn(false, null, '拒绝删除根目录或非法路径');
+        }
         if (is_link($directory)) {
             return BaseService::createReturn(false, null, '拒绝删除符号链接目录');
         }
-        if (is_dir($directory) == false) {
+        if (is_dir($directory) === false) {
             return BaseService::createReturn(false, null, '目录不存在');
         }
         if ($boundaryRoot !== null) {
+            if ($boundaryRoot === '' || strpos($boundaryRoot, "\0") !== false) {
+                return BaseService::createReturn(false, null, '边界目录路径非法');
+            }
+            $normalizedBoundary = rtrim($boundaryRoot, "/\\");
+            if ($normalizedBoundary === '') {
+                return BaseService::createReturn(false, null, '边界目录路径非法');
+            }
             $realDir = realpath($directory);
-            if ($realDir === false || ($realDir !== $boundaryRoot && strpos($realDir, $boundaryRoot . DIRECTORY_SEPARATOR) !== 0)) {
+            if ($realDir === false || ($realDir !== $normalizedBoundary && strpos($realDir, $normalizedBoundary . DIRECTORY_SEPARATOR) !== 0)) {
                 return BaseService::createReturn(false, null, '待删除目录路径越界');
             }
+            $boundaryRoot = $normalizedBoundary;
         }
-        $handle = opendir($directory);
+        $handle = @opendir($directory);
         if ($handle === false) {
             return BaseService::createReturn(false, null, '打开目录失败');
         }

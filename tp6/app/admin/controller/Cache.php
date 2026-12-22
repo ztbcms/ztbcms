@@ -85,29 +85,51 @@ class Cache extends AdminController
      */
     private function clearApplicationRuntimeDirectories(string $directoryName): void
     {
+        $runtimeRoot = rtrim($this->getRuntimeRootPath(), '/\\');
+        $realRuntimeRoot = realpath($runtimeRoot);
+        if ($runtimeRoot === '' || $realRuntimeRoot === false) {
+            return;
+        }
+
         $paths = glob(
-            $this->getRuntimeRootPath() . '*' . DIRECTORY_SEPARATOR . $directoryName,
+            $runtimeRoot . DIRECTORY_SEPARATOR . '*' . DIRECTORY_SEPARATOR . $directoryName,
             GLOB_ONLYDIR
         ) ?: [];
 
         foreach ($paths as $path) {
-            $this->clearDirectory($path);
+            $normalizedPath = rtrim($path, '/\\');
+            $appDir = dirname($normalizedPath);
+            if (is_link($appDir) || is_link($normalizedPath)) {
+                continue;
+            }
+            $realPath = realpath($normalizedPath);
+            if ($realPath === false || strpos($realPath, $realRuntimeRoot . DIRECTORY_SEPARATOR) !== 0) {
+                continue;
+            }
+            $this->clearDirectory($normalizedPath);
         }
     }
 
     /**
-     * 清除指定目录内的所有文件和子目录
+     * 清除指定目录内的所有文件和子目录（禁止符号链接及越界出 runtime 根目录）
      *
      * @param string $path 目录路径
      * @return void
      */
     private function clearDirectory(string $path): void
     {
-        if (!is_dir($path)) {
+        $normalizedPath = rtrim($path, '/\\');
+        if ($normalizedPath === '' || is_link($normalizedPath) || !is_dir($normalizedPath)) {
             return;
         }
 
-        $path = rtrim($path, '/\\') . DIRECTORY_SEPARATOR;
-        (new FileHelper())->deldir($path);
+        $runtimeRoot = rtrim($this->getRuntimeRootPath(), '/\\');
+        $realRuntimeRoot = realpath($runtimeRoot);
+        $realPath = realpath($normalizedPath);
+        if ($realRuntimeRoot === false || $realPath === false || strpos($realPath, $realRuntimeRoot . DIRECTORY_SEPARATOR) !== 0) {
+            return;
+        }
+
+        (new FileHelper())->deldir($normalizedPath);
     }
 }
