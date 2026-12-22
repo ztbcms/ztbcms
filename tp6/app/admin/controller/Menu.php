@@ -9,6 +9,7 @@ namespace app\admin\controller;
 
 use think\facade\Request;
 
+use app\admin\service\AdminUserService;
 use app\admin\service\MenuService;
 
 /**
@@ -99,7 +100,8 @@ class Menu extends AdminController
             }
             // 编辑接口不允许覆盖排序值，排序统一经由独立 updateSort 权限节点
             unset($data['listorder']);
-            return json(MenuService::addEditDetails($data));
+            $operatorRoleId = AdminUserService::getInstance()->getRealtimeOperatorRoleId();
+            return json(MenuService::addEditDetails($data, $operatorRoleId));
         }
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('POST');

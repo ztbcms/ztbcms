@@ -8,6 +8,7 @@ namespace app\admin\service;
 use think\exception\ValidateException;
 use think\facade\Cache;
 use think\facade\Db;
+use think\facade\Session;
 
 use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
@@ -310,10 +311,11 @@ class MenuService extends BaseService
     /**
      * 添加或者编辑菜单（排除 listorder 字段，校验 parentid 存在性与防成环，事务同步 access 表并清理 RBAC 缓存）
      *
-     * @param array $posts
+     * @param array    $posts
+     * @param int|null $operatorRoleId 操作者角色 ID（控制器入口传入；变更权限路由/类型仅允许超级管理员）
      * @return array
      */
-    static function addEditDetails($posts = [])
+    static function addEditDetails($posts = [], $operatorRoleId = null)
     {
         if (!is_array($posts)) {
             return self::createReturn(false, '', '参数异常');
@@ -365,7 +367,7 @@ class MenuService extends BaseService
 
         $businessError = null;
         try {
-            Db::transaction(static function () use ($posts, $hasId, $menuId, $hasParentId, $parentId, &$businessError): void {
+            Db::transaction(static function () use ($posts, $hasId, $menuId, $hasParentId, $parentId, $operatorRoleId, &$businessError): void {
                 if ($hasId) {
                     $originMenu = Db::name('menu')->where('id', $menuId)->findOrEmpty();
                     if (empty($originMenu)) {
@@ -383,19 +385,33 @@ class MenuService extends BaseService
                     $updateData = $posts;
                     unset($updateData['id']);
 
+                    // 对比归一化后的权限路由三元组及类型，防止仅大小写变化触发误删，同时拦阻非超管借改路由越权
+                    $updatedMenu = array_merge($originMenu, $updateData, ['id' => $menuId]);
+                    $oldIdentity = self::buildAccessIdentity($originMenu);
+                    $newIdentity = self::buildAccessIdentity($updatedMenu);
+                    $identityChanged = strcasecmp($oldIdentity['app'], $newIdentity['app']) !== 0
+                        || strcasecmp($oldIdentity['controller'], $newIdentity['controller']) !== 0
+                        || strcasecmp($oldIdentity['action'], $newIdentity['action']) !== 0;
+
+                    if ($identityChanged) {
+                        $effectiveRoleId = $operatorRoleId;
+                        if ($effectiveRoleId === null) {
+                            $adminUserService = AdminUserService::getInstance();
+                            if ($adminUserService->isLogin() > 0 || Session::has(AdminUserService::KEY_USER_INFO)) {
+                                $effectiveRoleId = $adminUserService->getRealtimeOperatorRoleId();
+                            }
+                        }
+                        if ($effectiveRoleId !== null && (int) $effectiveRoleId !== RoleModel::SUPER_ADMIN_ROLE_ID) {
+                            $businessError = '仅超级管理员可修改菜单路由或类型';
+                            throw new \RuntimeException($businessError);
+                        }
+                    }
+
                     $menuModel = new MenuModel();
                     $saveRes = $menuModel->where('id', $menuId)->save($updateData);
                     if ($saveRes === false) {
                         throw new \RuntimeException('操作失败');
                     }
-
-                    // 同步 access 权限记录：当路由三元组或菜单类型（TYPE_MENU 拼接 id）变更时更新已有授权
-                    $updatedMenu = array_merge($originMenu, $updateData, ['id' => $menuId]);
-                    $oldIdentity = self::buildAccessIdentity($originMenu);
-                    $newIdentity = self::buildAccessIdentity($updatedMenu);
-                    $identityChanged = $oldIdentity['app'] !== $newIdentity['app']
-                        || $oldIdentity['controller'] !== $newIdentity['controller']
-                        || $oldIdentity['action'] !== $newIdentity['action'];
 
                     if ($identityChanged) {
                         self::syncAccessOnMenuRouteChange($oldIdentity, $newIdentity, $menuId);
@@ -424,7 +440,7 @@ class MenuService extends BaseService
     }
 
     /**
-     * 菜单路由或类型变更时，同步更新 access 权限记录并避免产生重复角色授权行
+     * 菜单路由或类型变更时，同步更新 access 权限记录并按角色严格去重（归并为单条）
      *
      * @param array{app: string, controller: string, action: string} $oldIdentity
      * @param array{app: string, controller: string, action: string} $newIdentity
@@ -457,39 +473,27 @@ class MenuService extends BaseService
         $roleIds = array_values(array_unique(array_map('intval', array_column($oldRows, 'role_id'))));
 
         foreach ($roleIds as $roleId) {
-            $alreadyHasNew = !empty(
-                Db::name('access')
-                    ->where('role_id', $roleId)
-                    ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $newBind)
-                    ->findOrEmpty()
-            );
-
-            if ($sharedByOtherMenu) {
-                // 其他菜单仍共用旧路由标识：保留旧记录，为原授权角色补充新路由记录
-                if (!$alreadyHasNew) {
-                    Db::name('access')->insert([
-                        'role_id'    => $roleId,
-                        'app'        => $newIdentity['app'],
-                        'controller' => $newIdentity['controller'],
-                        'action'     => $newIdentity['action'],
-                        'status'     => 1,
-                    ]);
-                }
-            } elseif ($alreadyHasNew) {
-                // 目标角色已拥有新路由权限：清理旧记录避免重复行
+            if (!$sharedByOtherMenu) {
+                // 无其他菜单共用旧路由：清理该角色下全部旧记录（含历史重复行），随后按需写入单一新路由记录
                 Db::name('access')
                     ->where('role_id', $roleId)
                     ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $oldBind)
                     ->delete();
-            } else {
-                Db::name('access')
-                    ->where('role_id', $roleId)
-                    ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $oldBind)
-                    ->update([
-                        'app'        => $newIdentity['app'],
-                        'controller' => $newIdentity['controller'],
-                        'action'     => $newIdentity['action'],
-                    ]);
+            }
+
+            $existingNewCount = (int) Db::name('access')
+                ->where('role_id', $roleId)
+                ->whereRaw('LOWER(app) = ? AND LOWER(controller) = ? AND LOWER(action) = ?', $newBind)
+                ->count();
+
+            if ($existingNewCount === 0) {
+                Db::name('access')->insert([
+                    'role_id'    => $roleId,
+                    'app'        => $newIdentity['app'],
+                    'controller' => $newIdentity['controller'],
+                    'action'     => $newIdentity['action'],
+                    'status'     => 1,
+                ]);
             }
         }
     }

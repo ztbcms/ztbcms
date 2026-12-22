@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use app\admin\controller\AdminManager;
+use app\admin\controller\Menu as MenuController;
 use app\admin\model\AdminUserModel;
 use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
@@ -212,9 +213,13 @@ try {
         '新增失败兜底必须返回 status=false，实际: ' . json_encode($insertFailRes)
     );
 
-    // 3. 编辑无字段变化（update_time 同秒且所有值相同返回 0 行受影响）仍应判定成功
-    $fixedNow = time();
-    Db::name('user')->where('id', $createdUser['id'])->update(['update_time' => $fixedNow]);
+    // 3. 编辑无字段变化（使用 SQLite BEFORE UPDATE RAISE(IGNORE) 确定性返回 0 行受影响）仍应判定成功
+    Db::execute("CREATE TRIGGER zero_rows_user_update
+        BEFORE UPDATE ON user
+        WHEN NEW.info = 'ZERO_ROWS_UPDATE_PROBE'
+        BEGIN
+            SELECT RAISE(IGNORE);
+        END");
     $noChangeRes = $managerService->addOrEditAdminManager([
         'id'       => $createdUser['id'],
         'username' => 'new_oper',
@@ -222,9 +227,9 @@ try {
         'email'    => 'new_oper@example.com',
         'role_id'  => 3,
         'status'   => AdminUserModel::STATUS_ENABLE,
-        'info'     => '负责内容审核',
+        'info'     => 'ZERO_ROWS_UPDATE_PROBE',
     ], $super1);
-    assertMgrMenu(($noChangeRes['status'] ?? false) === true, '编辑无变化返回 0 行影响时应判定为成功');
+    assertMgrMenu(($noChangeRes['status'] ?? false) === true, '编辑底层确定性返回 0 行受影响时必须判定为成功（$res !== false）');
 
     // 4. 禁止禁用 id=1 初始超管（无论是自己还是其他超管），禁止操作者禁用自身
     $disableRootByOther = $managerService->addOrEditAdminManager([
@@ -342,7 +347,101 @@ try {
     ]);
     assertMgrMenu(($grandChildCycle['status'] ?? true) === false, '禁止将菜单 parentid 设为孙子后代菜单');
 
-    // 10. 编辑菜单路由变更时，事务同步更新 access 表并清除 RBAC 缓存
+    // 10. 权限边界：非超管（用户 3，角色 2）可改菜单基础信息，但禁止修改路由或类型以防借菜单编辑越权扩大 RBAC 授权
+    Session::set(AdminUserService::KEY_USER_ID, 3);
+    Session::set(AdminUserService::KEY_USER_INFO, ['id' => 3, 'role_id' => 2]);
+    /** @var MenuController $menuCtrl */
+    $menuCtrl = (new ReflectionClass(MenuController::class))->newInstanceWithoutConstructor();
+
+    // 10a. 非超管修改菜单名称（保持原路由与类型不变）应允许
+    $reqNonSuperBase = new Request();
+    $reqNonSuperBase->setMethod('POST');
+    $reqNonSuperBase->withServer(['REQUEST_METHOD' => 'POST']);
+    $reqNonSuperBase->withPost([
+        'id'         => '11',
+        'parentid'   => '10',
+        'name'       => '二级菜单-非超管改名',
+        'app'        => 'Admin',
+        'controller' => 'Article',
+        'action'     => 'index',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ]);
+    $app->instance('request', $reqNonSuperBase);
+    $nonSuperBaseResp = $menuCtrl->menuEdit()->getData();
+    assertMgrMenu(($nonSuperBaseResp['status'] ?? false) === true, '非超管修改菜单基础名称应允许');
+
+    // 10b. 非超管企图篡改菜单路由至敏感权限 Admin/Role/saveAuthorize -> 必须拒绝且不得修改 menu 或 access
+    $reqNonSuperEsc = new Request();
+    $reqNonSuperEsc->setMethod('POST');
+    $reqNonSuperEsc->withServer(['REQUEST_METHOD' => 'POST']);
+    $reqNonSuperEsc->withPost([
+        'id'         => '11',
+        'parentid'   => '10',
+        'name'       => '越权尝试',
+        'app'        => 'Admin',
+        'controller' => 'Role',
+        'action'     => 'saveAuthorize',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ]);
+    $app->instance('request', $reqNonSuperEsc);
+    $nonSuperEscResp = $menuCtrl->menuEdit()->getData();
+    assertMgrMenu(($nonSuperEscResp['status'] ?? true) === false, '非超管通过 menuEdit 修改菜单路由必须被拒绝以防 RBAC 越权');
+    assertMgrMenu(
+        empty(Db::name('access')->where(['role_id' => 2, 'controller' => 'Role', 'action' => 'saveAuthorize'])->findOrEmpty()),
+        '非超管改路由被拒后不得写入任何新 access 授权'
+    );
+    assertMgrMenu(
+        (Db::name('menu')->where('id', 11)->value('controller') ?? '') === 'Article',
+        '非超管改路由被拒后 menu 原路由必须保持不变'
+    );
+
+    // 10c. 非超管企图切换菜单类型（TYPE_PERMISSION_MENU -> TYPE_MENU）同样必须拒绝
+    $nonSuperTypeRes = MenuService::addEditDetails([
+        'id'         => 11,
+        'parentid'   => 10,
+        'name'       => '改类型尝试',
+        'app'        => 'Admin',
+        'controller' => 'Article',
+        'action'     => 'index',
+        'type'       => MenuModel::TYPE_MENU,
+        'status'     => 1,
+    ], 2);
+    assertMgrMenu(($nonSuperTypeRes['status'] ?? true) === false, '非超管切换菜单类型必须被拒绝');
+
+    // 切回超管会话进行以下路由变更与同步验证
+    Session::set(AdminUserService::KEY_USER_ID, 1);
+    Session::set(AdminUserService::KEY_USER_INFO, ['id' => 1, 'role_id' => 1]);
+
+    // 10d. 仅修改 app / controller / action 大小写时不得误删已有授权
+    foreach ([
+        ['app' => 'admin', 'controller' => 'Article', 'action' => 'index'],
+        ['app' => 'admin', 'controller' => 'article', 'action' => 'index'],
+        ['app' => 'admin', 'controller' => 'article', 'action' => 'INDEX'],
+    ] as $caseEdit) {
+        $caseRes = MenuService::addEditDetails(array_merge([
+            'id'       => 11,
+            'parentid' => 10,
+            'name'     => '大小写调整',
+            'type'     => MenuModel::TYPE_PERMISSION_MENU,
+            'status'   => 1,
+        ], $caseEdit), 1);
+        assertMgrMenu(($caseRes['status'] ?? false) === true, '仅修改大小写应成功');
+        assertMgrMenu(
+            (int) Db::name('access')->where('role_id', 2)->whereRaw('LOWER(app)=? AND LOWER(controller)=? AND LOWER(action)=?', ['admin', 'article', 'index'])->count() === 1,
+            '仅修改大小写不得误删角色 2 的原有授权记录'
+        );
+    }
+
+    // 10e. 多角色 + 原路由存在历史重复授权 + 目标路由已存在授权时的迁移与严格去重
+    // 预置：角色 2 在 Article/index 下存在 2 条重复授权；角色 3 在 Article/index 下有 1 条且已提前拥有 Content/list 1 条
+    Db::name('access')->insertAll([
+        ['role_id' => 2, 'app' => 'admin', 'controller' => 'article', 'action' => 'index', 'status' => 1],
+        ['role_id' => 3, 'app' => 'Admin', 'controller' => 'Article', 'action' => 'index', 'status' => 1],
+        ['role_id' => 3, 'app' => 'Admin', 'controller' => 'Content', 'action' => 'list', 'status' => 1],
+    ]);
+
     $rbacService = new RbacService();
     $rbacService->getRoleAccessList(2);
     $role2CacheKey = 'RbacService_getRoleAccessList_rold_id_2';
@@ -357,21 +456,60 @@ try {
         'action'     => 'list',
         'type'       => MenuModel::TYPE_PERMISSION_MENU,
         'status'     => 1,
-    ]);
-    assertMgrMenu(($editRouteRes['status'] ?? false) === true, '合法编辑菜单路由应成功');
+    ], 1);
+    assertMgrMenu(($editRouteRes['status'] ?? false) === true, '超管编辑菜单路由应成功');
     assertMgrMenu(Cache::get($role2CacheKey) === null, '编辑菜单成功后必须清理 RBAC 缓存');
     assertMgrMenu(
-        empty(Db::name('access')->where(['role_id' => 2, 'app' => 'Admin', 'controller' => 'Article', 'action' => 'index'])->findOrEmpty()),
-        '旧路由 access 记录应已同步更新移除'
+        (int) Db::name('access')->whereRaw('LOWER(app)=? AND LOWER(controller)=? AND LOWER(action)=?', ['admin', 'article', 'index'])->count() === 0,
+        '旧路由全部历史授权（含重复行与多角色）应已清理'
     );
     assertMgrMenu(
-        !empty(Db::name('access')->where(['role_id' => 2, 'app' => 'Admin', 'controller' => 'Content', 'action' => 'list'])->findOrEmpty()),
-        '新路由 Content/list 应已同步写入 access 表'
+        (int) Db::name('access')->where('role_id', 2)->whereRaw('LOWER(app)=? AND LOWER(controller)=? AND LOWER(action)=?', ['admin', 'content', 'list'])->count() === 1,
+        '角色 2 原 2 条重复旧授权迁移后必须严格去重为 1 条'
+    );
+    assertMgrMenu(
+        (int) Db::name('access')->where('role_id', 3)->whereRaw('LOWER(app)=? AND LOWER(controller)=? AND LOWER(action)=?', ['admin', 'content', 'list'])->count() === 1,
+        '角色 3 原已拥有新路由授权时迁移后必须去重保持 1 条'
     );
     assertMgrMenu($rbacService->enableRoleAccess(2, 'Admin', 'Content', 'list')['status'] === true, '刷新缓存后角色 2 应自动获得新路由权限');
     assertMgrMenu($rbacService->enableRoleAccess(2, 'Admin', 'Article', 'index')['status'] === false, '刷新缓存后旧路由权限应立即失效');
 
-    // 11. 编辑 TYPE_MENU（菜单项拼接 id）路由变更同样同步 access 表
+    // 11. TYPE_MENU <-> TYPE_PERMISSION_MENU 双向切换同步 access（是否拼接菜单 ID）
+    $switchToMenu = MenuService::addEditDetails([
+        'id'         => 11,
+        'parentid'   => 10,
+        'name'       => '切换为目录项',
+        'app'        => 'Admin',
+        'controller' => 'Content',
+        'action'     => 'list',
+        'type'       => MenuModel::TYPE_MENU,
+        'status'     => 1,
+    ], 1);
+    assertMgrMenu(($switchToMenu['status'] ?? false) === true, 'TYPE_PERMISSION_MENU -> TYPE_MENU 应成功');
+    assertMgrMenu(
+        (int) Db::name('access')->where('role_id', 2)->where(['app' => 'Admin', 'controller' => 'Content11', 'action' => 'list11'])->count() === 1
+        && (int) Db::name('access')->where('role_id', 2)->where(['app' => 'Admin', 'controller' => 'Content', 'action' => 'list'])->count() === 0,
+        '切换为 TYPE_MENU 后 access 应同步为带菜单 ID 后缀的新标识'
+    );
+
+    $switchBackPerm = MenuService::addEditDetails([
+        'id'         => 11,
+        'parentid'   => 10,
+        'name'       => '切回权限项',
+        'app'        => 'Admin',
+        'controller' => 'Content',
+        'action'     => 'list',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ], 1);
+    assertMgrMenu(($switchBackPerm['status'] ?? false) === true, 'TYPE_MENU -> TYPE_PERMISSION_MENU 应成功');
+    assertMgrMenu(
+        (int) Db::name('access')->where('role_id', 2)->where(['app' => 'Admin', 'controller' => 'Content', 'action' => 'list'])->count() === 1
+        && (int) Db::name('access')->where('role_id', 2)->where(['app' => 'Admin', 'controller' => 'Content11', 'action' => 'list11'])->count() === 0,
+        '切回 TYPE_PERMISSION_MENU 后 access 应还原为不带 ID 后缀标识'
+    );
+
+    // 11b. 编辑 TYPE_MENU（菜单项拼接 id）路由变更同样同步 access 表
     $editTypeMenuRes = MenuService::addEditDetails([
         'id'         => 10,
         'parentid'   => 0,
@@ -381,7 +519,7 @@ try {
         'action'     => 'home',
         'type'       => MenuModel::TYPE_MENU,
         'status'     => 1,
-    ]);
+    ], 1);
     assertMgrMenu(($editTypeMenuRes['status'] ?? false) === true, '编辑 TYPE_MENU 菜单项路由应成功');
     assertMgrMenu(
         empty(Db::name('access')->where(['role_id' => 2, 'app' => 'Admin', 'controller' => 'Dir10', 'action' => 'index10'])->findOrEmpty())
@@ -389,9 +527,71 @@ try {
         'TYPE_MENU 菜单路由变更应同步更新带菜单 ID 后缀的 access 记录'
     );
 
-    // 12. doDelete 同步清理孤立 access 并清 RBAC 缓存；若存在共享同路由菜单则保留 access
+    // 11c. 编辑共享路由菜单 13（与菜单 14 共享 Shared/run）：保留旧 Shared/run 授权并补充新路由 Shared/custom
+    $editSharedRes = MenuService::addEditDetails([
+        'id'         => 13,
+        'parentid'   => 10,
+        'name'       => '独立路由菜单改名',
+        'app'        => 'Admin',
+        'controller' => 'Shared',
+        'action'     => 'custom',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ], 1);
+    assertMgrMenu(($editSharedRes['status'] ?? false) === true, '编辑共享路由菜单 13 应成功');
+    assertMgrMenu(
+        (int) Db::name('access')->where(['role_id' => 2, 'app' => 'Admin', 'controller' => 'Shared', 'action' => 'run'])->count() === 1
+        && (int) Db::name('access')->where(['role_id' => 2, 'app' => 'Admin', 'controller' => 'Shared', 'action' => 'custom'])->count() === 1,
+        '编辑共享路由菜单时必须保留原有 Shared/run 授权（供菜单 14）并补充新路由 Shared/custom'
+    );
+    // 改回 Shared/run 供后续删除共享路由测试使用
+    MenuService::addEditDetails([
+        'id'         => 13,
+        'parentid'   => 10,
+        'name'       => '独立路由菜单',
+        'app'        => 'Admin',
+        'controller' => 'Shared',
+        'action'     => 'run',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ], 1);
+
+    // 11d. 事务异常回滚验证：access 写入异常时 menu 变更必须回滚且不清理 RBAC 缓存
     $rbacService->getRoleAccessList(2);
-    assertMgrMenu(!empty(Cache::get($role2CacheKey)), '删除前角色 2 RBAC 缓存应已建立');
+    assertMgrMenu(!empty(Cache::get($role2CacheKey)), '触发异常前角色 2 RBAC 缓存应存在');
+    Db::execute("CREATE TRIGGER abort_access_insert
+        BEFORE INSERT ON access
+        WHEN NEW.action = 'boom_insert'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated access insert failure');
+        END");
+    $abortEditRes = MenuService::addEditDetails([
+        'id'         => 11,
+        'parentid'   => 10,
+        'name'       => '异常回滚测试',
+        'app'        => 'Admin',
+        'controller' => 'Content',
+        'action'     => 'boom_insert',
+        'type'       => MenuModel::TYPE_PERMISSION_MENU,
+        'status'     => 1,
+    ], 1);
+    assertMgrMenu(($abortEditRes['status'] ?? true) === false, 'access 写入异常时 addEditDetails 必须返回 status=false');
+    assertMgrMenu((Db::name('menu')->where('id', 11)->value('action') ?? '') === 'list', 'access 写入异常回滚后 menu.action 必须保持原值 list');
+    assertMgrMenu((int) Db::name('access')->where(['role_id' => 2, 'controller' => 'Content', 'action' => 'list'])->count() === 1, 'access 写入异常回滚后原授权记录必须保留');
+    assertMgrMenu(!empty(Cache::get($role2CacheKey)), '编辑事务回滚后不得清理 RBAC 缓存');
+
+    // 12. doDelete 事务回滚与同步清理验证：access 删除异常时菜单删除必须回滚且不清理缓存
+    Db::execute("CREATE TRIGGER abort_access_delete
+        BEFORE DELETE ON access
+        WHEN OLD.action = 'delete'
+        BEGIN
+            SELECT RAISE(ABORT, 'simulated access delete failure');
+        END");
+    $delAbortRes = MenuService::doDelete(12);
+    assertMgrMenu(($delAbortRes['status'] ?? true) === false, 'access 删除异常时 doDelete 必须返回 status=false');
+    assertMgrMenu(!empty(Db::name('menu')->where('id', 12)->findOrEmpty()), 'access 删除异常回滚后菜单 12 必须保留');
+    assertMgrMenu(!empty(Cache::get($role2CacheKey)), '删除事务回滚后不得清理 RBAC 缓存');
+    Db::execute('DROP TRIGGER abort_access_delete');
 
     // 有子菜单拒绝删除
     assertMgrMenu((MenuService::doDelete(11)['status'] ?? true) === false, '存在子菜单的节点不得删除');
