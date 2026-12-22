@@ -52,6 +52,7 @@ class BaseApi extends BaseController
      * 3、`actions` 填 `*` 表示对全部 action 生效
      * 4、`except` 可排除不需要限制的 action
      * 5、`rules` 可给单个 action 单独设置更严格或更宽松的规则
+     * 6、`http_status` 指定超限响应 HTTP 状态码（默认 429，需兼容旧客户端时可设为 200）
      *
      * 示例：
      * protected $apiRateLimit = [
@@ -60,6 +61,7 @@ class BaseApi extends BaseController
      *     'except' => ['ping'], // ping 不限制
      *     'max_requests' => 60, // 默认 60 秒最多 60 次
      *     'decay_seconds' => 60,
+     *     'http_status' => 429,
      *     'rules' => [
      *         'login' => [
      *             'max_requests' => 20, // login 单独收紧到 60 秒 20 次
@@ -78,6 +80,7 @@ class BaseApi extends BaseController
         'except' => [],
         'max_requests' => 60,
         'decay_seconds' => 60,
+        'http_status' => 429,
         'rules' => [],
     ];
 
