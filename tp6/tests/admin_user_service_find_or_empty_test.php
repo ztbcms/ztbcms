@@ -121,10 +121,16 @@ try {
         '存在用户传入正确密码应校验成功'
     );
 
-    $emptyPwdBypass = $service->checkUserPassword('admin', '');
+    $emptyPwdReject = $service->checkUserPassword('admin', '');
     assertAdminUserFindOrEmpty(
-        ($emptyPwdBypass['status'] ?? false) === true && (int) ($emptyPwdBypass['data']['id'] ?? 0) === 1,
-        '存在用户且密码参数为空时应按原契约直接返回用户信息'
+        ($emptyPwdReject['status'] ?? true) === false && ($emptyPwdReject['msg'] ?? '') === '密码不正确',
+        '存在用户但传入空密码时必须拒绝校验'
+    );
+
+    $zeroPwdReject = $service->checkUserPassword('admin', '0');
+    assertAdminUserFindOrEmpty(
+        ($zeroPwdReject['status'] ?? true) === false && ($zeroPwdReject['msg'] ?? '') === '密码不正确',
+        '存在用户但传入 "0" 密码时必须拒绝校验，不得因 empty("0") 跳过'
     );
 
     // 4. getAdminUserInfoById：不存在与存在

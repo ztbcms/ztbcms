@@ -179,29 +179,69 @@ class AdminUserService extends BaseService
             return null;
         }
 
+        $currentLoginId = $this->isLogin();
         $sessionUserInfo = session(self::KEY_USER_INFO);
-        if (!is_array($sessionUserInfo) || (int) ($sessionUserInfo['id'] ?? 0) !== $userId) {
-            $sessionUserInfo = [];
-        }
+        $matchesCurrentSession = ($currentLoginId > 0 && $currentLoginId === $userId)
+            || ($currentLoginId === 0 && is_array($sessionUserInfo) && (int) ($sessionUserInfo['id'] ?? 0) === $userId);
 
-        if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE) {
-            $this->syncSessionUserInfo($sessionUserInfo, $freshData);
+        if ($matchesCurrentSession
+            && (int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE
+        ) {
+            $baseSession = (is_array($sessionUserInfo) && (int) ($sessionUserInfo['id'] ?? 0) === $userId)
+                ? $sessionUserInfo
+                : [];
+            $this->syncSessionUserInfo($baseSession, $freshData);
         }
 
         return $freshData;
     }
 
     /**
+     * 严格解析正整数用户 ID（拒绝布尔、数组、非纯数字及溢出值）
+     *
+     * @param mixed $userId
+     * @return int
+     */
+    private function parsePositiveUserId($userId): int
+    {
+        if (is_bool($userId) || !is_scalar($userId)) {
+            return 0;
+        }
+        if (is_int($userId)) {
+            return $userId > 0 ? $userId : 0;
+        }
+        if (!is_string($userId)) {
+            return 0;
+        }
+        $trimmed = trim($userId);
+        if ($trimmed === '' || !preg_match('/^[1-9]\d*$/', $trimmed)) {
+            return 0;
+        }
+        $parsed = filter_var($trimmed, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return $parsed === false ? 0 : (int) $parsed;
+    }
+
+    /**
      * 从数据库获取当前操作者的实时有效信息（校验存在性与启用状态）
      *
-     * @param array|null $operatorUser 指定操作者数组，默认从当前登录会话获取
+     * @param array|null $operatorUser 指定操作者数组，默认从当前登录会话获取；显式传入时绝不修改当前会话缓存
      *
      * @return array|null
      */
     public function getRealtimeOperatorInfo(?array $operatorUser = null): ?array
     {
-        $sessionInfo = $operatorUser ?? session(self::KEY_USER_INFO);
-        $userId = (int) ($sessionInfo['id'] ?? $this->isLogin());
+        $isExplicitOperator = $operatorUser !== null;
+        if ($isExplicitOperator) {
+            $userId = $this->parsePositiveUserId($operatorUser['id'] ?? null);
+        } else {
+            $currentLoginId = $this->isLogin();
+            if ($currentLoginId > 0) {
+                $userId = $currentLoginId;
+            } else {
+                $sessionInfo = session(self::KEY_USER_INFO);
+                $userId = is_array($sessionInfo) ? $this->parsePositiveUserId($sessionInfo['id'] ?? null) : 0;
+            }
+        }
         if ($userId <= 0) {
             return null;
         }
@@ -211,12 +251,23 @@ class AdminUserService extends BaseService
             return null;
         }
 
-        if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
+        if ((int) ($freshData['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
+            || !(new RoleService())->isRoleEnabled($freshData['role_id'] ?? 0)
+        ) {
             return null;
         }
 
-        if (is_array($sessionInfo) && !empty($sessionInfo['id']) && (int) $sessionInfo['id'] === $userId) {
-            $this->syncSessionUserInfo($sessionInfo, $freshData);
+        if (!$isExplicitOperator) {
+            $currentLoginId = $this->isLogin();
+            $sessionInfo = session(self::KEY_USER_INFO);
+            $matchesCurrentSession = ($currentLoginId > 0 && $currentLoginId === $userId)
+                || ($currentLoginId === 0 && is_array($sessionInfo) && (int) ($sessionInfo['id'] ?? 0) === $userId);
+            if ($matchesCurrentSession) {
+                $baseSession = (is_array($sessionInfo) && (int) ($sessionInfo['id'] ?? 0) === $userId)
+                    ? $sessionInfo
+                    : [];
+                $this->syncSessionUserInfo($baseSession, $freshData);
+            }
         }
 
         return $freshData;
@@ -277,7 +328,7 @@ class AdminUserService extends BaseService
     //登录后台
     public function login($identifier, $password)
     {
-        if (empty($identifier) || empty($password)) {
+        if (!is_string($identifier) || $identifier === '' || !is_string($password) || $password === '') {
             return false;
         }
         //验证
@@ -288,8 +339,10 @@ class AdminUserService extends BaseService
             return false;
         }
         $userInfo = $res['data'];
-        if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
-            // 账号未启用，记录登录失败日志并拒绝登录
+        if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
+            || !(new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)
+        ) {
+            // 账号或所属角色未启用，记录登录失败日志并拒绝登录
             $this->record($identifier, 0);
             return false;
         }
@@ -301,24 +354,30 @@ class AdminUserService extends BaseService
     }
 
     /**
-     * 校验用户名+密码
-     * @param $username string 用户名
-     * @param $password string 密码, 密码为空时不校验密码
+     * 校验用户名+密码（强制要求非空字符串密码并使用常量时间 hash_equals 比对）
+     * @param string $username 用户名
+     * @param string $password 密码（必填非空字符串）
      *
-     * @return array|false
+     * @return array
      */
     public function checkUserPassword($username, $password = '')
     {
-        if (empty($username)) {
-            return false;
+        if (!is_string($username) || $username === '') {
+            return self::createReturn(false, null, '用户名不能为空');
         }
         $adminUserModel = new AdminUserModel();
         $userInfo = $adminUserModel->where('username', '=', $username)->findOrEmpty();
         if ($userInfo->isEmpty()) {
             return self::createReturn(false, null, '用户未注册');
         }
-        //密码验证
-        if (!empty($password) && PasswordHelper::hashPassword($password, $userInfo['verify']) != $userInfo['password']) {
+        // 强制校验非空字符串密码并使用常量时间严格比对，杜绝空串/'0'跳过及 0e 宽松比较风险
+        $storedHash = is_string($userInfo['password'] ?? null) ? $userInfo['password'] : '';
+        $verifySalt = is_string($userInfo['verify'] ?? null) ? $userInfo['verify'] : '';
+        if (!is_string($password) || $password === '' || $storedHash === '') {
+            return self::createReturn(false, null, '密码不正确');
+        }
+        $computedHash = (string) PasswordHelper::hashPassword($password, $verifySalt);
+        if (!hash_equals($storedHash, $computedHash)) {
             return self::createReturn(false, null, '密码不正确');
         }
         $info = $userInfo->toArray();
@@ -420,36 +479,20 @@ class AdminUserService extends BaseService
 
     /**
      * 获取后台用户信息
-     * @param $user_id
+     * @param int|string|null $user_id
      *
-     * @return array|null
+     * @return array
      */
     function getAdminUserInfoById($user_id)
     {
-        if (empty($user_id)) {
-            return null;
-        }
-        $normalizedId = null;
-        if (is_int($user_id) && $user_id > 0) {
-            $normalizedId = $user_id;
-        } elseif (is_string($user_id)) {
-            $trimmed = trim($user_id);
-            if ($trimmed !== '' && ctype_digit($trimmed) && (int) $trimmed > 0) {
-                $normalizedId = (int) $trimmed;
-            }
-        }
-        if ($normalizedId !== null) {
-            $userData = $this->fetchUserRecordById($normalizedId);
-            if ($userData !== null) {
-                return self::createReturn(true, $userData);
-            }
+        $normalizedId = $this->parsePositiveUserId($user_id);
+        if ($normalizedId <= 0) {
             return self::createReturn(false, null, '找不到信息');
         }
 
-        $adminUserModel = new AdminUserModel();
-        $res = $adminUserModel->where('id', $user_id)->withoutField('password,verify')->findOrEmpty();
-        if (!$res->isEmpty()) {
-            return self::createReturn(true, $res->toArray());
+        $userData = $this->fetchUserRecordById($normalizedId);
+        if ($userData !== null) {
+            return self::createReturn(true, $userData);
         }
 
         return self::createReturn(false, null, '找不到信息');
@@ -477,6 +520,7 @@ class AdminUserService extends BaseService
         if (empty($userInfo)
             || (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE
             || empty($userInfo['role_id'])
+            || !(new RoleService())->isRoleEnabled($userInfo['role_id'])
         ) {
             return false;
         }
@@ -497,6 +541,9 @@ class AdminUserService extends BaseService
      */
     function changePassword($user_id, $newPassword, $password = null)
     {
+        if (!is_string($newPassword) || $newPassword === '') {
+            return self::createReturn(false, null, '新密码不能为空');
+        }
         //获取会员信息
         $adminUserModel = new AdminUserModel();
         $res = $this->getAdminUserInfoById($user_id);

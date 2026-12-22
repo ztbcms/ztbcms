@@ -6,14 +6,17 @@
 
 namespace app\admin\controller;
 
-use app\admin\model\AdminUserModel;
-use app\admin\model\LoginlogModel;
-use app\admin\service\AdminConfigService;
-use app\admin\service\AdminUserService;
-use app\common\libs\helper\ClientIpHelper;
 use think\facade\Config;
 use think\facade\Request;
 use think\facade\View;
+
+use app\admin\model\AdminUserModel;
+use app\admin\model\LoginlogModel;
+use app\admin\service\AdminConfigService;
+use app\admin\service\AdminPanelSecurityService;
+use app\admin\service\AdminUserService;
+use app\admin\service\RoleService;
+use app\common\libs\helper\ClientIpHelper;
 
 /**
  * 登录
@@ -36,22 +39,31 @@ class Login extends AdminController
         if (!self::isStrictHttpMethod('GET')) {
             return self::returnMethodNotAllowedJson('GET');
         }
-        //如果已经登录，需实时校验账号仍然存在且处于启用状态
+        //如果已经登录，需实时校验账号与所属角色仍然存在且处于启用状态
         $adminUserService = AdminUserService::getInstance();
+        $securityService = AdminPanelSecurityService::getInstance();
         $userId = (int) $adminUserService->isLogin();
         if ($userId > 0) {
             $userInfo = $adminUserService->getRealtimeUserInfoById($userId);
-            if (!empty($userInfo) && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE) {
+            if (
+                !empty($userInfo)
+                && (int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) === AdminUserModel::STATUS_ENABLE
+                && (new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)
+            ) {
                 return redirect(build_url('/admin/dashboard/index'));
             }
             $adminUserService->logout();
+            $securityService->revokeSessionAccess();
         }
 
-        //安全码校验
-        $code = Request::get('code', ' ');
-        $ADMIN_PANEL_SECURITY_CODE = Config::get('admin.admin_panel_security_code');
-        if (!empty($ADMIN_PANEL_SECURITY_CODE) && $code != $ADMIN_PANEL_SECURITY_CODE) {
-            return View::fetch('common/404');
+        //安全码校验（使用常量时间严格比对，通过后写入会话授权标记供验证码与登录接口校验）
+        if ($securityService->isEnabled()) {
+            $code = Request::get('code', '');
+            if (!$securityService->verifyProvidedCode($code)) {
+                $securityService->revokeSessionAccess();
+                return response(View::fetch('common/404'), 404);
+            }
+            $securityService->grantSessionAccess();
         }
 
         $config = AdminConfigService::getInstance()->getConfig()['data'];
@@ -71,6 +83,20 @@ class Login extends AdminController
         if (!self::isStrictHttpMethod('POST')) {
             return self::returnMethodNotAllowedJson('POST');
         }
+
+        // 后台安全码全链路校验：开启安全码时须已通过登录页会话授权或显式透传正确安全码
+        $securityService = AdminPanelSecurityService::getInstance();
+        if ($securityService->isEnabled()) {
+            $rawForm = Request::post('form', []);
+            $providedSecurityCode = Request::post('security_code', null);
+            if ($providedSecurityCode === null && is_array($rawForm) && array_key_exists('security_code', $rawForm)) {
+                $providedSecurityCode = $rawForm['security_code'];
+            }
+            if (!$securityService->isRequestAuthorized($providedSecurityCode)) {
+                return json(self::createReturn(false, null, '非法访问', 404), 404);
+            }
+        }
+
         //获取受信任的客户端真实 IP（未配置受信代理时忽略 X-Forwarded-For 等伪造头）
         $ip = ClientIpHelper::getClientIp();
         $form = Request::post('form', []);
@@ -105,19 +131,19 @@ class Login extends AdminController
         }
 
         $now = time();
-        // 1. 基于客户端 IP 的失败频次限制
-        $login_faild_time_interval = max(1, (int) Config::get('admin.login_faild_time_interval', 5));
-        $login_max_faild = max(1, (int) Config::get('admin.login_max_faild', 5));
-        $ban_login_time = max(1, (int) Config::get('admin.ban_login_time', 30));
+        // 1. 基于客户端 IP 的失败频次限制（优先读取规范拼写 *_failed_*，回退兼容历史 *_faild_*）
+        $login_faild_time_interval = $this->getLoginSecurityIntConfig('login_failed_time_interval', 'login_faild_time_interval', 5);
+        $login_max_faild = $this->getLoginSecurityIntConfig('login_max_failed', 'login_max_faild', 5);
+        $ban_login_time = $this->getLoginSecurityIntConfig('ban_login_time', 'ban_login_time', 30);
 
         if ($this->isIpLocked($ip, $now, $login_faild_time_interval, $login_max_faild, $ban_login_time)) {
             return self::makeJsonReturn(false, null, "登录失败次数过多，请" . $ban_login_time . "分钟后再试！");
         }
 
         // 2. 基于目标账号维度的连续失败锁定（防范分布式代理池撞库爆破）
-        $accountFailInterval = max(1, (int) Config::get('admin.login_account_faild_time_interval', 15));
-        $accountMaxFail = max(1, (int) Config::get('admin.login_account_max_faild', 5));
-        $accountBanTime = max(1, (int) Config::get('admin.login_account_ban_time', 15));
+        $accountFailInterval = $this->getLoginSecurityIntConfig('login_account_failed_time_interval', 'login_account_faild_time_interval', 15);
+        $accountMaxFail = $this->getLoginSecurityIntConfig('login_account_max_failed', 'login_account_max_faild', 5);
+        $accountBanTime = $this->getLoginSecurityIntConfig('login_account_ban_time', 'login_account_ban_time', 15);
 
         if ($this->isAccountLocked($username, $now, $accountFailInterval, $accountMaxFail, $accountBanTime)) {
             return self::makeJsonReturn(false, null, "账号登录失败次数过多，请" . $accountBanTime . "分钟后再试！");
@@ -146,7 +172,7 @@ class Login extends AdminController
      * @throws \think\db\exception\DbException
      * @throws \think\db\exception\ModelNotFoundException
      */
-    function _vertify($code, $type = "verify")
+    protected function _vertify($code, $type = "verify")
     {
         $checkcode_type = (int)AdminConfigService::getInstance()->getConfig('checkcode_type')['data'];
         $checkcode = new \app\common\libs\checkcode\Checkcode($checkcode_type);
@@ -243,6 +269,54 @@ class Login extends AdminController
 
         return ($latestFailTime - $oldestFailInStreak) <= ($intervalMinutes * 60)
             && ($now - $latestFailTime) < ($banMinutes * 60);
+    }
+
+    /**
+     * 读取登录安全配置整数项（优先读取规范拼写键，无效时回退历史键名，再回退默认值）
+     *
+     * @param string $primaryKey 规范配置键名（不含 admin. 前缀）
+     * @param string $legacyKey  历史兼容配置键名（不含 admin. 前缀）
+     * @param int    $default    默认值（>= 1）
+     * @return int
+     */
+    protected function getLoginSecurityIntConfig(string $primaryKey, string $legacyKey, int $default): int
+    {
+        $primaryValue = $this->parseStrictPositiveInt(Config::get('admin.' . $primaryKey));
+        if ($primaryValue !== null) {
+            return $primaryValue;
+        }
+        if ($legacyKey !== $primaryKey) {
+            $legacyValue = $this->parseStrictPositiveInt(Config::get('admin.' . $legacyKey));
+            if ($legacyValue !== null) {
+                return $legacyValue;
+            }
+        }
+        return max(1, $default);
+    }
+
+    /**
+     * 严格解析正整数配置（拒绝布尔、数组、小数、科学计数法、混合后缀及整数溢出）
+     *
+     * @param mixed $value
+     * @return int|null
+     */
+    protected function parseStrictPositiveInt($value): ?int
+    {
+        if (is_bool($value) || !is_scalar($value)) {
+            return null;
+        }
+        if (is_int($value)) {
+            return $value > 0 ? $value : null;
+        }
+        if (!is_string($value)) {
+            return null;
+        }
+        $trimmed = trim($value);
+        if ($trimmed === '' || !preg_match('/^[1-9]\d*$/', $trimmed)) {
+            return null;
+        }
+        $parsed = filter_var($trimmed, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        return $parsed === false ? null : (int) $parsed;
     }
 
 }

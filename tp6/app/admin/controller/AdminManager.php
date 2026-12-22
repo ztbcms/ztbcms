@@ -305,7 +305,7 @@ class AdminManager extends AdminController
             // 角色层级权限判断
             $result = $roleService->compareRoleLevel($operatorRoleId, $roleId)['data'];
             if ($result <= 0) {
-                return json(self::createReturn(true, null, '当前登录用户无权限操作'));
+                return json(self::createReturn(false, null, '当前登录用户无权限操作'));
             }
         }
         if (empty($roleId)) {

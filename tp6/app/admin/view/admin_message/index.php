@@ -138,9 +138,13 @@
                 },
                 doReadAll:function(){
                     var that = this;
+                    var postData = {};
+                    if (that.where && typeof that.where.type === 'string' && that.where.type !== '') {
+                        postData.type = that.where.type;
+                    }
                     $.ajax({
                         url: readMsgAllUrl,
-                        data: {},
+                        data: postData,
                         type: 'post',
                         dataType: 'json',
                         success: function (res) {

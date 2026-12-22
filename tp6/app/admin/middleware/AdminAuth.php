@@ -10,6 +10,7 @@ use think\Response;
 use app\admin\model\AdminUserModel;
 use app\admin\service\AdminUserService;
 use app\admin\service\RbacService;
+use app\admin\service\RoleService;
 
 /**
  * 管理后台用户登录、权限检测
@@ -52,7 +53,12 @@ class AdminAuth
 
             // 账号是否处于启用状态
             if ((int) ($userInfo['status'] ?? AdminUserModel::STATUS_DISABLE) !== AdminUserModel::STATUS_ENABLE) {
-                return $this->_handleDisabled($request);
+                return $this->_handleDisabled($request, '账号已被禁用');
+            }
+
+            // 角色是否处于启用状态（禁用角色禁止继续访问含免权限接口在内的任何后台入口）
+            if (!(new RoleService())->isRoleEnabled($userInfo['role_id'] ?? 0)) {
+                return $this->_handleDisabled($request, '角色已被禁用');
             }
 
             // 权限检测
@@ -97,13 +103,13 @@ class AdminAuth
         return false;
     }
 
-    // 账号已被禁用
-    private function _handleDisabled(Request $request)
+    // 账号或角色已被禁用
+    private function _handleDisabled(Request $request, string $message = '账号已被禁用')
     {
         // 退出账户
         AdminUserService::getInstance()->logout();
         if ($request->isAjax()) {
-            return json(createReturn(false, null, '账号已被禁用', 403));
+            return json(createReturn(false, null, $message, 403));
         } else {
             $file = 'common/403';
             $template_file = app_path(Config::get('view.view_dir_name')) . $file . '.' . Config::get('view.view_suffix');
@@ -111,7 +117,7 @@ class AdminAuth
                 // 默认使用admin模块样式
                 $template_file = base_path() . 'admin' . DIRECTORY_SEPARATOR . Config::get('view.view_dir_name') . DIRECTORY_SEPARATOR . $file . '.' . Config::get('view.view_suffix');
             }
-            return response(View::fetch($template_file, ['title' => '账号已被禁用']));
+            return response(View::fetch($template_file, ['title' => $message]));
         }
     }
 

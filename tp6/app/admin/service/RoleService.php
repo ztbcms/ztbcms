@@ -6,13 +6,15 @@
 namespace app\admin\service;
 
 
+use think\exception\InvalidArgumentException;
+use think\facade\Cache;
+use think\facade\Db;
+
 use app\admin\model\AccessModel;
 use app\admin\model\AdminUserModel;
-use app\admin\model\MenuModel;
 use app\admin\model\RoleModel;
 use app\common\libs\helper\TreeHelper;
 use app\common\service\BaseService;
-use think\exception\InvalidArgumentException;
 
 /**
  * 角色服务
@@ -37,6 +39,26 @@ class RoleService extends BaseService
      * 角色层级对比，层级较高
      */
     const LEVEL_COMPARE_HIGHER = 1;
+
+    /**
+     * 判断角色是否存在且处于启用状态（超级管理员角色恒为启用）
+     *
+     * @param int|string|null $roleId 角色ID
+     * @return bool
+     */
+    public function isRoleEnabled($roleId): bool
+    {
+        $roleIdInt = (int) $roleId;
+        if ($roleIdInt <= 0) {
+            return false;
+        }
+        if ($roleIdInt === RoleModel::SUPER_ADMIN_ROLE_ID) {
+            return true;
+        }
+
+        $role = Db::name('role')->where('id', $roleIdInt)->field('id,status')->findOrEmpty();
+        return !empty($role) && (int) ($role['status'] ?? RoleModel::STATUS_NO) === RoleModel::STATUS_YES;
+    }
 
     /**
      * 校验操作者角色是否有权管理目标角色
@@ -171,7 +193,7 @@ class RoleService extends BaseService
         $data = [
             'name'     => $roleData['name'],
             'remark'   => $roleData['remark'],
-            'status'   => $roleData['status'],
+            'status'   => (int) ($roleData['status'] ?? RoleModel::STATUS_NO) === RoleModel::STATUS_YES ? RoleModel::STATUS_YES : RoleModel::STATUS_NO,
             'parentid' => $parentCheck['data'],
         ];
 
@@ -185,9 +207,10 @@ class RoleService extends BaseService
             $data['create_time'] = $data['update_time'] = time();
             $res = $roleModel->insert($data);
         }
-        if (!$res) {
+        if ($res === false || ($editingRoleId === 0 && !$res)) {
             return self::createReturn(false, null, '操作失败');
         }
+        Cache::tag(RbacService::CacheTagName)->clear();
         return self::createReturn(true, null, '操作成功');
     }
 
@@ -243,6 +266,7 @@ class RoleService extends BaseService
         if ($res) {
             $accessModel = new AccessModel();
             $accessModel->where('role_id', $role_id)->delete();
+            Cache::tag(RbacService::CacheTagName)->clear();
             return self::createReturn(true, null, '操作完成');
         }
 

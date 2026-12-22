@@ -103,6 +103,19 @@ class AdminManagerService extends BaseService
             if (empty($targetUser)) {
                 return self::createReturn(false, null, '该管理员不存在');
             }
+            if (isset($data['status'])) {
+                $data['status'] = (int) $data['status'] === AdminUserModel::STATUS_ENABLE
+                    ? AdminUserModel::STATUS_ENABLE
+                    : AdminUserModel::STATUS_DISABLE;
+                if ($data['status'] !== AdminUserModel::STATUS_ENABLE) {
+                    if ((int) $targetUser['id'] === 1) {
+                        return self::createReturn(false, null, '初始超级管理员不能被禁用');
+                    }
+                    if ((int) $targetUser['id'] === (int) ($operator['id'] ?? 0)) {
+                        return self::createReturn(false, null, '不能禁用当前登录账号自身');
+                    }
+                }
+            }
             if ($operator_role_id !== RoleModel::SUPER_ADMIN_ROLE_ID) {
                 if ((int) $targetUser['id'] === 1 || (int) $targetUser['role_id'] === RoleModel::SUPER_ADMIN_ROLE_ID) {
                     return self::createReturn(false, null, '当前登录用户无权限操作');
@@ -183,7 +196,7 @@ class AdminManagerService extends BaseService
             }
             $data['update_time'] = time();
             $res = $adminUserModel->where('id', $user_id)->save($data);
-            if ($res) {
+            if ($res !== false) {
                 AdminUserService::getInstance()->clearRuntimeUserCache((int) $user_id);
                 return self::createReturn(true, null, '更新成功');
             }
@@ -200,10 +213,10 @@ class AdminManagerService extends BaseService
             }
             $data['create_time'] = $data['update_time'] = time();
 
-            //用户表指定不能为空
-            $data['info'] = '';
-            $data['avatar'] = '';
-            $data['phone'] = '';
+            // 用户表指定非空字段兜底（保留调用方传入的 info 等值，避免无条件覆盖）
+            $data['info'] = $data['info'] ?? '';
+            $data['avatar'] = $data['avatar'] ?? '';
+            $data['phone'] = $data['phone'] ?? '';
 
             $res = $adminUserModel->insert($data);
             if ($res) {
@@ -212,7 +225,7 @@ class AdminManagerService extends BaseService
             }
         }
 
-        return self::createReturn(true, null, '操作失败');
+        return self::createReturn(false, null, '操作失败');
     }
 
     /**

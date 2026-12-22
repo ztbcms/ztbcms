@@ -201,7 +201,7 @@ class Logs extends AdminController
     }
 
     /**
-     * 用户操作日志列表
+     * 用户操作日志列表（仅限只读 GET）
      *
      * @return \think\response\Json|\think\response\View
      * @throws \think\db\exception\DataNotFoundException
@@ -210,39 +210,58 @@ class Logs extends AdminController
      */
     public function userOperateLog()
     {
-        $_action = input('_action');
-        if ($_action == 'getList') {
+        if (!self::isStrictHttpMethod('GET')) {
+            return self::returnMethodNotAllowedJson('GET');
+        }
+        $request = request();
+        $actionRaw = $request->get('_action', '');
+        $_action = is_scalar($actionRaw) ? trim((string) $actionRaw) : '';
+        if ($_action === 'getList') {
             $where = [];
-            $user_id = input('user_id', '', 'trim');
-            if (!empty($user_id)) {
+            $userIdRaw = $request->get('user_id', '');
+            $user_id = is_scalar($userIdRaw) ? trim((string) $userIdRaw) : '';
+            if ($user_id !== '') {
                 $where[] = ['user_id', '=', $user_id];
             }
-            $start_time = input('start_time', '', 'trim');
-            $end_time = input('end_time', '', 'trim');
-            $time = [];
-            if (!empty($start_time) && !empty($end_time)) {
-                $start_time = strtotime($start_time);
-                $end_time = strtotime($end_time) + 24 * 60 * 60 - 1;
-                $time = [$start_time, $end_time];
+            $userNameRaw = $request->get('user_name', '');
+            $user_name = is_scalar($userNameRaw) ? trim((string) $userNameRaw) : '';
+            if ($user_name !== '') {
+                $where[] = ['user_name', 'like', '%' . SqlHelper::escapeLike($user_name) . '%'];
             }
-            $ip = input('ip', '', 'trim');
-            if (!empty($ip)) {
+            $startTimeRaw = $request->get('start_time', '');
+            $endTimeRaw = $request->get('end_time', '');
+            $start_time = is_scalar($startTimeRaw) ? trim((string) $startTimeRaw) : '';
+            $end_time = is_scalar($endTimeRaw) ? trim((string) $endTimeRaw) : '';
+            $time = [];
+            if ($start_time !== '' && $end_time !== '') {
+                $startTs = strtotime($start_time);
+                $endTs = strtotime($end_time);
+                if ($startTs !== false && $endTs !== false) {
+                    $time = [$startTs, $endTs + 24 * 60 * 60 - 1];
+                }
+            }
+            $ipRaw = $request->get('ip', '');
+            $ip = is_scalar($ipRaw) ? trim((string) $ipRaw) : '';
+            if ($ip !== '') {
                 $where[] = ['ip', 'like', '%' . SqlHelper::escapeLike($ip) . '%'];
             }
-            $source_type = input('source_type', '', 'trim');
-            if ($source_type != '') {
+            $sourceTypeRaw = $request->get('source_type', '');
+            $source_type = is_scalar($sourceTypeRaw) ? trim((string) $sourceTypeRaw) : '';
+            if ($source_type !== '') {
                 $where[] = ['source_type', 'like', '%' . SqlHelper::escapeLike($source_type) . '%'];
             }
-            $source = input('source', '', 'trim');
-            if ($source != '') {
-                $where[] = ['source', '=', "$source"];
+            $sourceRaw = $request->get('source', '');
+            $source = is_scalar($sourceRaw) ? trim((string) $sourceRaw) : '';
+            if ($source !== '') {
+                $where[] = ['source', '=', $source];
             }
-            $page = input('page', 1, 'trim');
-            $limit = input('limit', 20, 'trim');
-            $sort_time = input('sort_time', '', 'trim');
+            $page = PaginationHelper::normalizePage($request->get('page', 1));
+            $limit = PaginationHelper::normalizeLimit($request->get('limit', 20));
+            $sortTimeRaw = $request->get('sort_time', '');
+            $sort_time = is_scalar($sortTimeRaw) ? trim((string) $sortTimeRaw) : '';
             $order = ['id' => 'desc'];
-            if (!empty($sort_time)) {
-                $order = ['create_time' => $sort_time == 'desc' ? 'desc' : 'asc'];
+            if ($sort_time !== '') {
+                $order = ['create_time' => $sort_time === 'desc' ? 'desc' : 'asc'];
             }
             $res = UserOperateLogService::getUserOperateLogList($where, $order, $page, $limit, $time);
             return json($res);

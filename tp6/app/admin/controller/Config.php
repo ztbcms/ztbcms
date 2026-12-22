@@ -97,7 +97,8 @@ class Config extends AdminController
 
         if ($request->get('_action') === 'getDetail') {
             $adminConfigService = new AdminConfigService();
-            $configFieldList = $adminConfigService->getConfigFielList()['data'];
+            $configFieldService = new ConfigFieldService();
+            $configFieldList = $configFieldService->getConfigFielList()['data'];
             $config = $adminConfigService->getConfig(null, false)['data'];
             $configMap = [];
             foreach ($configFieldList as $item) {
@@ -126,7 +127,8 @@ class Config extends AdminController
         }
 
         $adminConfigService = new AdminConfigService();
-        $configFieldList = $adminConfigService->getConfigFielList()['data'];
+        $configFieldService = new ConfigFieldService();
+        $configFieldList = $configFieldService->getConfigFielList()['data'];
         $postData = $request->post();
         $data = [];
         foreach ($configFieldList as $item) {
@@ -165,18 +167,35 @@ class Config extends AdminController
 
         $fid = $request->get('fid');
         $configField = null;
-        if (!empty($fid)) {
-            $configField = $configFieldService->getConfigField($fid)['data'];
-            if (is_array($configField)) {
-                $optionList = $configField['setting']['option'] ?? [];
-                $option = [];
-                if (is_array($optionList)) {
-                    foreach ($optionList as $item) {
-                        $option[] = ($item['title'] ?? '') . '|' . ($item['value'] ?? '');
-                    }
+        if ($fid !== null && $fid !== '') {
+            $fieldRes = $configFieldService->getConfigField($fid);
+            if (empty($fieldRes['status']) || !is_array($fieldRes['data'])) {
+                if ($request->isAjax()) {
+                    return json(self::createReturn(false, null, '扩展配置项不存在', 404), 404);
                 }
-                $configField['setting']['option'] = implode("\n", $option);
+                return response('扩展配置项不存在', 404);
             }
+            $configField = $fieldRes['data'];
+            if (!isset($configField['setting']) || !is_array($configField['setting'])) {
+                $configField['setting'] = [];
+            }
+            foreach (['title', 'tips'] as $textKey) {
+                $textVal = $configField['setting'][$textKey] ?? '';
+                $configField['setting'][$textKey] = is_scalar($textVal) && !is_bool($textVal) ? (string) $textVal : '';
+            }
+            $optionList = $configField['setting']['option'] ?? [];
+            $option = [];
+            if (is_array($optionList)) {
+                foreach ($optionList as $item) {
+                    if (!is_array($item)) {
+                        continue;
+                    }
+                    $optionTitle = isset($item['title']) && is_scalar($item['title']) ? (string) $item['title'] : '';
+                    $optionValue = isset($item['value']) && is_scalar($item['value']) ? (string) $item['value'] : '';
+                    $option[] = $optionTitle . '|' . $optionValue;
+                }
+            }
+            $configField['setting']['option'] = implode("\n", $option);
         }
         return view('editExtend', [
             'configField' => $configField,

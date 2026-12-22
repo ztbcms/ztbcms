@@ -70,7 +70,7 @@ class OperationlogModel extends Model
     static function record(\think\Response $response)
     {
         $request = request();
-        if (!$request->isPost() || self::isLoginRequest($request)) {
+        if (!$request->isPost() || self::isLoginRequest($request) || self::isCheckcodeRequest($request)) {
             return false;
         }
 
@@ -164,6 +164,39 @@ class OperationlogModel extends Model
 
         foreach ([$routePath, urldecode($routePath)] as $path) {
             if ($path !== '' && preg_match('#(?:^|/|\b)login/dologin(?:\b|/|\.|$)#i', $path) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 判断是否为后台验证码接口请求（不写入操作日志，避免未授权请求产生脏日志或记录安全码）
+     *
+     * @param  mixed  $request  请求实例
+     *
+     * @return bool
+     */
+    public static function isCheckcodeRequest($request): bool
+    {
+        if (!$request) {
+            return false;
+        }
+
+        $controller = strtolower(trim((string) $request->controller()));
+        $action = strtolower(trim((string) $request->action()));
+        if ($controller !== '') {
+            return $controller === 'checkcode' && in_array($action, ['index', ''], true);
+        }
+
+        $routePath = self::extractRoutePath($request);
+        if ($routePath === '') {
+            return false;
+        }
+
+        foreach ([$routePath, urldecode($routePath)] as $path) {
+            if ($path !== '' && preg_match('#(?:^|/|\b)checkcode(?:/index)?(?:\b|/|\.|$)#i', $path) === 1) {
                 return true;
             }
         }
@@ -373,6 +406,8 @@ class OperationlogModel extends Model
             'credential',
             'credentials',
             'cookie',
+            'security_code',
+            'admin_panel_security_code',
         ];
 
         return in_array($normalized, $exactKeys, true);

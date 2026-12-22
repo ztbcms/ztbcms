@@ -6,7 +6,6 @@
 
 namespace app\admin\service;
 
-use think\facade\Db;
 use app\common\service\BaseService;
 use app\common\service\ConfigService;
 
@@ -67,24 +66,6 @@ class AdminConfigService extends BaseService
     {
         ConfigService::getInstance()->updateExistingConfigs($keyValue);
         return self::createReturn(true, null, '配置更新完成');
-    }
-
-    /**
-     * 获取配置字段列表
-     *
-     * @return array
-     * @throws \think\db\exception\DataNotFoundException
-     * @throws \think\db\exception\DbException
-     * @throws \think\db\exception\ModelNotFoundException
-     */
-    function getConfigFielList()
-    {
-        $lists = Db::name('config_field')->select()->toArray();
-        foreach ($lists as &$item) {
-            $item['setting'] = unserialize($item['setting']);
-        }
-
-        return self::createReturn(true, $lists);
     }
 
     /**
