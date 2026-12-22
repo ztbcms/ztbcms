@@ -11,7 +11,6 @@ use think\facade\Request;
 
 use app\admin\service\AdminConfigService;
 use app\admin\service\AdminPanelSecurityService;
-use app\admin\service\AdminUserService;
 use app\common\libs\checkcode\Checkcode as CheckcodeGenerator;
 
 /**
@@ -27,17 +26,11 @@ class Checkcode extends AdminController
 
     public function index()
     {
-        // 开启后台安全码时，仅放行已通过登录页安全码授权的会话、显式携带有效安全码或已登录有效管理员
+        // 开启后台安全码时，仅放行已通过登录页安全码授权的会话或显式携带有效安全码的请求
         $securityService = AdminPanelSecurityService::getInstance();
         if ($securityService->isEnabled()) {
             $providedSecurityCode = Request::param('security_code', null);
-            $authorized = $securityService->isRequestAuthorized($providedSecurityCode);
-            if (!$authorized) {
-                $adminUserService = AdminUserService::getInstance();
-                $authorized = $adminUserService->isLogin() > 0
-                    && $adminUserService->getRealtimeOperatorInfo() !== null;
-            }
-            if (!$authorized) {
+            if (!$securityService->isRequestAuthorized($providedSecurityCode)) {
                 return response('', 404);
             }
         }

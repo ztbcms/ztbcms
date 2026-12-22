@@ -5,6 +5,7 @@ declare(strict_types=1);
 use app\admin\controller\Checkcode;
 use app\admin\controller\Login;
 use app\admin\model\AdminUserModel;
+use app\admin\model\OperationlogModel;
 use app\admin\model\RoleModel;
 use app\admin\service\AdminPanelSecurityService;
 use app\admin\service\AdminUserService;
@@ -257,6 +258,10 @@ try {
     Config::set(['admin_panel_security_code' => 'rotated-new-secret'], 'admin');
     assertSecCode($securityService->hasValidSessionAccess() === false, '安全码轮换后旧会话标记必须立即失效');
 
+    bindSecRequest($app, 'GET', 'Checkcode', 'index', ['type' => 'verify']);
+    $respCheckAfterRotate = $checkcodeCtrl->index();
+    assertSecCode($respCheckAfterRotate instanceof Response && $respCheckAfterRotate->getCode() === 404, '安全码轮换后旧会话访问 Checkcode::index 必须返回 404');
+
     bindSecRequest($app, 'POST', 'Login', 'doLogin', [], [
         'form' => [
             'username' => base64_encode(urlencode('admin')),
@@ -267,7 +272,7 @@ try {
     $respAfterRotate = $loginCtrl->doLogin();
     assertSecCode($respAfterRotate->getCode() === 404, '安全码轮换后旧会话提交 doLogin 必须被拒绝');
 
-    // 4c. 切回当前安全码（或显式透传 security_code）后，Login::doLogin 登录成功
+    // 4c. 切回当前安全码后，Login::doLogin 登录成功；登录后旧安全码标记被清除，且已登录管理员也不得绕过安全码调用 Checkcode
     Config::set(['admin_panel_security_code' => '0e123456'], 'admin');
     assertSecCode($securityService->hasValidSessionAccess() === true, '安全码一致时会话授权应有效');
     bindSecRequest($app, 'POST', 'Login', 'doLogin', [], [
@@ -282,10 +287,16 @@ try {
     assertSecCode(AdminUserService::getInstance()->isLogin() === 1, '登录成功后应建立管理员会话');
     assertSecCode(!Session::has(AdminPanelSecurityService::SESSION_KEY), '登录成功后 Session 重置应自动清理登录前安全码标记');
 
-    // 4d. 显式透传 security_code 参数支持独立调用 Checkcode 与 doLogin
+    // 已登录但无安全码授权标记时访问 Checkcode::index 必须同样被 404 拦截（杜绝已登录例外绕过）
+    bindSecRequest($app, 'GET', 'Checkcode', 'index', ['type' => 'verify']);
+    $respLoggedInNoSec = $checkcodeCtrl->index();
+    assertSecCode($respLoggedInNoSec instanceof Response && $respLoggedInNoSec->getCode() === 404, '已登录但未持安全码授权时访问 Checkcode::index 必须返回 404');
+
+    // 4d. 显式透传 security_code（含顶层 POST 参数与 form[security_code]）及安全码为 "0" 的完整登录闭环
     AdminUserService::getInstance()->logout();
     Session::clear();
-    bindSecRequest($app, 'GET', 'Checkcode', 'index', ['type' => 'verify', 'security_code' => '0e123456']);
+    Config::set(['admin_panel_security_code' => '0'], 'admin');
+    bindSecRequest($app, 'GET', 'Checkcode', 'index', ['type' => 'verify', 'security_code' => '0']);
     $baseLevel = ob_get_level();
     ob_start();
     ob_start();
@@ -294,29 +305,78 @@ try {
     while (ob_get_level() > $baseLevel) {
         ob_end_clean();
     }
-    assertSecCode(strncmp($pngByParam, "\x89PNG\r\n\x1a\n", 8) === 0, '显式携带合法 security_code 调用 Checkcode 应放行');
+    assertSecCode(strncmp($pngByParam, "\x89PNG\r\n\x1a\n", 8) === 0, '安全码为 "0" 且显式携带 security_code=0 调用 Checkcode 应放行');
     $code2 = (string) Session::get($verifySessionKey);
 
     bindSecRequest($app, 'POST', 'Login', 'doLogin', [], [
-        'form' => [
-            'username'      => base64_encode(urlencode('admin')),
-            'password'      => base64_encode(urlencode('SecretPass!123')),
-            'code'          => $code2,
-            'security_code' => '0e123456',
+        'security_code' => '0',
+        'form'          => [
+            'username' => base64_encode(urlencode('admin')),
+            'password' => base64_encode(urlencode('SecretPass!123')),
+            'code'     => $code2,
         ],
     ]);
     $respByParam = $loginCtrl->doLogin();
-    assertSecCode(($respByParam->getData()['status'] ?? false) === true, '显式携带合法 form[security_code] 调用 doLogin 应成功');
+    assertSecCode(($respByParam->getData()['status'] ?? false) === true, '安全码为 "0" 且顶层 POST 携带 security_code=0 调用 doLogin 应成功');
 
-    // 4e. 安全码错误访问 Login::index 时会撤销已有的会话授权标记
+    // 4e. 篡改 Session 安全码摘要应被拒绝；错误安全码访问 Login::index 应撤销原会话授权标记
     AdminUserService::getInstance()->logout();
     Session::clear();
+    Config::set(['admin_panel_security_code' => '0e123456'], 'admin');
+    Session::set(AdminPanelSecurityService::SESSION_KEY, 'tampered-digest-value');
+    assertSecCode($securityService->hasValidSessionAccess() === false, '篡改 Session 摘要值必须被拒绝');
+
     $securityService->grantSessionAccess();
+    $storedDigest = Session::get(AdminPanelSecurityService::SESSION_KEY);
+    assertSecCode(is_string($storedDigest) && $storedDigest !== '0e123456' && strlen($storedDigest) === 64, 'Session 中应存储 SHA-256 摘要而非明文安全码');
     assertSecCode($securityService->hasValidSessionAccess() === true, '前置会话授权应有效');
     bindSecRequest($app, 'GET', 'Login', 'index', ['code' => 'wrong-code']);
     $respRevoke = $loginCtrl->index();
     assertSecCode($respRevoke instanceof Response && $respRevoke->getCode() === 404, '错误安全码访问 Login::index 应返回 404');
     assertSecCode($securityService->hasValidSessionAccess() === false, '错误安全码访问 Login::index 后必须撤销原会话授权标记');
+
+    // 5. 操作日志脱敏与排除验证码 POST 请求验证
+    assertSecCode(OperationlogModel::isSensitiveKey('security_code') === true, 'OperationlogModel 必须将 security_code 识别为敏感字段');
+    assertSecCode(OperationlogModel::isSensitiveKey('admin_panel_security_code') === true, 'OperationlogModel 必须将 admin_panel_security_code 识别为敏感字段');
+    $sanitized = OperationlogModel::sanitizeParams([
+        'security_code' => 'top-secret-999',
+        'form'          => ['security_code' => 'nested-secret-888', 'username' => 'admin'],
+    ]);
+    assertSecCode(($sanitized['security_code'] ?? '') === OperationlogModel::SENSITIVE_MASK, '顶层 security_code 必须被脱敏');
+    assertSecCode(($sanitized['form']['security_code'] ?? '') === OperationlogModel::SENSITIVE_MASK, '嵌套 form[security_code] 必须被脱敏');
+
+    bindSecRequest($app, 'POST', 'Checkcode', 'index', [], ['security_code' => '0e123456']);
+    assertSecCode(OperationlogModel::record(response('', 404)) === false, 'Checkcode POST 请求不得写入操作日志');
+
+    // 6. 未配置安全码（空串 ''）时三个入口均按原流程正常放行
+    Config::set(['admin_panel_security_code' => ''], 'admin');
+    Session::clear();
+    assertSecCode($securityService->isEnabled() === false, '安全码为空串时应视为未启用');
+    bindSecRequest($app, 'GET', 'Login', 'index', []);
+    $respOpenIndex = $loginCtrl->index();
+    assertSecCode(!($respOpenIndex instanceof Response && $respOpenIndex->getCode() === 404), '未启用安全码时 Login::index 应正常放行');
+
+    bindSecRequest($app, 'GET', 'Checkcode', 'index', ['type' => 'verify']);
+    $baseLevel = ob_get_level();
+    ob_start();
+    ob_start();
+    $checkcodeCtrl->index();
+    $pngOpen = (string) ob_get_contents();
+    while (ob_get_level() > $baseLevel) {
+        ob_end_clean();
+    }
+    assertSecCode(strncmp($pngOpen, "\x89PNG\r\n\x1a\n", 8) === 0, '未启用安全码时 Checkcode::index 应正常输出验证码');
+    $openCode = (string) Session::get($verifySessionKey);
+
+    bindSecRequest($app, 'POST', 'Login', 'doLogin', [], [
+        'form' => [
+            'username' => base64_encode(urlencode('admin')),
+            'password' => base64_encode(urlencode('SecretPass!123')),
+            'code'     => $openCode,
+        ],
+    ]);
+    $respOpenLogin = $loginCtrl->doLogin();
+    assertSecCode(($respOpenLogin->getData()['status'] ?? false) === true, '未启用安全码时 Login::doLogin 应正常登录');
 
     echo "admin_panel_security_code_test: ALL PASSED\n";
 } catch (Throwable $e) {
