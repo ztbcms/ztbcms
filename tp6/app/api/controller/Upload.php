@@ -127,11 +127,10 @@ class Upload extends BaseApi
         if (is_int($rawUid)) {
             $userId = $rawUid;
         } elseif (is_string($rawUid)) {
-            $trimmedUid = trim($rawUid);
-            if ($trimmedUid === '' || preg_match('/^[1-9]\d*$/', $trimmedUid) !== 1) {
+            if ($rawUid === '' || preg_match('/^[1-9]\d*\z/', $rawUid) !== 1) {
                 return null;
             }
-            $parsedUid = filter_var($trimmedUid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $parsedUid = filter_var($rawUid, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             if ($parsedUid === false) {
                 return null;
             }
