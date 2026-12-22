@@ -8,8 +8,8 @@ namespace app\common\libs\upload;
 
 use app\common\model\upload\AttachmentModel;
 use app\common\service\upload\UploadService;
+use think\facade\Config;
 use think\facade\Filesystem;
-use think\facade\Request;
 
 class LocalDriver extends UploadDriver
 {
@@ -20,8 +20,39 @@ class LocalDriver extends UploadDriver
     public function __construct(array $config)
     {
         parent::__construct($config);
-        $domain = $config['attachment_local_domain'] ?? '';
-        $this->fileDomain = rtrim((string) ($domain ?: Request::domain()), '/');
+        $this->fileDomain = self::resolveLocalDomain($config);
+    }
+
+    /**
+     * 按配置优先级解析本地存储访问域名，拒绝回退请求 Host 头
+     *
+     * 优先级：attachment_local_domain -> siteurl -> config('app.app_host') -> ''
+     *
+     * @param array $config 系统配置
+     * @return string 合法且不含尾部斜杠的域名，均不可用时返回空串（使用相对路径）
+     */
+    protected static function resolveLocalDomain(array $config): string
+    {
+        $candidates = [
+            $config['attachment_local_domain'] ?? '',
+            $config['siteurl'] ?? '',
+            Config::get('app.app_host', ''),
+        ];
+
+        foreach ($candidates as $candidate) {
+            if (!is_string($candidate)) {
+                continue;
+            }
+            $trimmed = trim($candidate);
+            if ($trimmed === '') {
+                continue;
+            }
+            if (preg_match('#^https?://[A-Za-z0-9.\-]+(:\d+)?(/[A-Za-z0-9._~\-/]*)?$#', $trimmed) === 1) {
+                return rtrim($trimmed, '/');
+            }
+        }
+
+        return '';
     }
 
     /**
