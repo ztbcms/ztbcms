@@ -243,7 +243,11 @@ try {
     assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === 2048 * 1024, 'admin 应使用 uploadmaxsize');
     assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $expectedDefaultBytes, 'qtuploadmaxsize<=0 应回退默认值');
 
-    foreach (['abc', '20MB', '20000oops', '1.5', '1e5', '-10', '9007199254740992', '99999999999999999999', (string) PHP_INT_MAX] as $badSize) {
+    $setConfigs(['uploadmaxsize' => '0512', 'qtuploadmaxsize' => '000']);
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('admin') === 512 * 1024, '前导零合法十进制 0512 应解析为 512KB');
+    assertThumbTrue(UploadService::resolveMaxFileSizeBytes('user') === $expectedDefaultBytes, '000 应回退默认值');
+
+    foreach (['abc', '20MB', '20000oops', '1.5', '1e5', '-10', '9007199254740992', '09007199254740992', '99999999999999999999', (string) PHP_INT_MAX] as $badSize) {
         $setConfigs(['uploadmaxsize' => $badSize, 'qtuploadmaxsize' => $badSize]);
         assertThumbTrue(
             UploadService::resolveMaxFileSizeBytes('admin') === $expectedDefaultBytes,

@@ -459,9 +459,12 @@ class UploadService extends BaseService
         } elseif (is_string($value)) {
             $trimmed = trim($value);
             if ($trimmed !== '' && ctype_digit($trimmed)) {
-                $parsed = filter_var($trimmed, FILTER_VALIDATE_INT);
-                if (is_int($parsed)) {
-                    $sizeKb = $parsed;
+                $normalized = ltrim($trimmed, '0');
+                if ($normalized !== '') {
+                    $parsed = filter_var($normalized, FILTER_VALIDATE_INT);
+                    if (is_int($parsed)) {
+                        $sizeKb = $parsed;
+                    }
                 }
             }
         }
