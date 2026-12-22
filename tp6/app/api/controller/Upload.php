@@ -354,7 +354,8 @@ class Upload extends BaseApi
             return json(self::createReturn(false, null, '当前存储驱动不支持直传'));
         }
 
-        $credential = $uploadService->getUploadCredential($module, $filename, $fileext);
+        $maxFileSize = UploadService::resolveMaxFileSizeBytes($userType);
+        $credential = $uploadService->getUploadCredential($module, $filename, $fileext, $maxFileSize);
         if (empty($credential)) {
             return json(self::createReturn(false, null, '获取直传凭证失败'));
         }
@@ -492,10 +493,36 @@ class Upload extends BaseApi
             return json(self::createReturn(false, null, '无权操作该文件'));
         }
 
-        // 核验对象在目标存储中真实存在后再消费票据并签发访问链接
+        // 核验对象在目标存储中真实存在与真实大小后，再消费票据并签发访问链接
         $uploadService = $this->createUploadService($resolvedDriver);
         if (!$uploadService->fileExists($filepath)) {
             return json(self::createReturn(false, null, '上传文件不存在，请重新上传'));
+        }
+
+        $actualSize = $uploadService->getFileSize($filepath);
+        if ($actualSize === null || $actualSize < 0) {
+            return json(self::createReturn(false, null, '无法获取文件信息，请重试'));
+        }
+
+        $maxFileSize = UploadService::resolveMaxFileSizeBytes($userType);
+        if ($actualSize > $maxFileSize) {
+            $consumedPayload = UploadService::consumeDirectUploadTicket($uploadTicket);
+            if ($consumedPayload === null
+                || !UploadService::verifyDirectUploadTicketPayload(
+                    $consumedPayload,
+                    $userId,
+                    $userType,
+                    $resolvedDriver,
+                    $filepath,
+                    $module
+                )
+            ) {
+                return json(self::createReturn(false, null, '上传凭证无效或已过期'));
+            }
+            if (empty($existingAny)) {
+                $uploadService->deleteFile($filepath);
+            }
+            return json(self::createReturn(false, null, '文件大小不能超过' . round($maxFileSize / 1024 / 1024, 1) . 'MB'));
         }
 
         // 单次消费票据，防止重放与并发重复入库
@@ -532,7 +559,7 @@ class Upload extends BaseApi
         $attachmentModel->filename = $filename;
         $attachmentModel->filepath = $filepath;
         $attachmentModel->fileurl = $fileurl;
-        $attachmentModel->filesize = $filesize;
+        $attachmentModel->filesize = $actualSize;
         $attachmentModel->fileext = $fileext;
         $attachmentModel->is_private = $isPrivate === 1;
         $attachmentModel->create_time = time();

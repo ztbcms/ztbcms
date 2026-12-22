@@ -143,6 +143,22 @@ class LocalDriver extends UploadDriver
     }
 
     /**
+     * 获取本地文件字节大小
+     */
+    public function getFileSize(string $filePath): ?int
+    {
+        if (trim($filePath) === '') {
+            return null;
+        }
+        try {
+            $size = Filesystem::disk(self::DISK_CONFIG)->fileSize($filePath);
+            return self::parseNonNegativeFileSize($size);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * 本地存储支持直传（上传到服务器 API）
      */
     public function supportsDirectUpload(): bool
@@ -154,7 +170,7 @@ class LocalDriver extends UploadDriver
      * 获取本地上传凭证
      * 本地上传的"直传"是指前端直接调用服务器上传 API
      */
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         $fileDir = $this->renderFileDir($module);
         $normalizedExt = UploadService::normalizeFileExt($fileext, $filename);

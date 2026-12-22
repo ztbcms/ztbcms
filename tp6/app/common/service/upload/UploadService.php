@@ -663,11 +663,22 @@ class UploadService extends BaseService
     }
 
     /**
+     * 获取文件在存储端的真实字节大小
+     *
+     * @param string $filePath 文件路径
+     * @return int|null
+     */
+    public function getFileSize(string $filePath): ?int
+    {
+        return $this->driver->getFileSize($filePath);
+    }
+
+    /**
      * 获取直传凭证
      */
-    public function getUploadCredential(string $module = 'image', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'image', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
-        return $this->driver->getUploadCredential($module, $filename, $fileext);
+        return $this->driver->getUploadCredential($module, $filename, $fileext, $maxFileSize);
     }
 
     /**
