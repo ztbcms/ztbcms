@@ -14,7 +14,7 @@ class CronModel extends Model
             'modified_time' => 'timestamp',
             'next_time' => 'timestamp'
         ];
-    protected $pk = '';
+    protected $pk = 'cron_id';
     const OPEN_STATUS_ON = 1;
     const OPEN_STATUS_OFF = 0;
     const MAX_NEXT_TIME = 4294967295;
