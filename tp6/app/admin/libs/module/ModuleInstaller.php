@@ -12,9 +12,12 @@ use app\admin\model\MenuModel;
 use app\admin\model\ModuleModel;
 use app\admin\service\AdminConfigService;
 use app\admin\service\ModuleService;
+use app\admin\service\RbacService;
 use app\common\service\BaseService;
+use think\facade\Cache;
 use think\facade\Config;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 模块安装器
@@ -91,46 +94,97 @@ class ModuleInstaller extends BaseService
             return $precheckRes;
         }
 
-        $moduleModel = new ModuleModel();
-        $data = [
-            'module'      => ucwords($config['module']),
-            'modulename'  => $config['modulename'],
-            'sign'        => $config['sign'] ?? '',
-            'iscore'      => isset($config['iscore']) ? $config['iscore'] : 0,
-            'disabled'    => 0,
-            'version'     => $config['version'],
-            'setting'     => isset($config['setting']) ? json_encode($config['setting']) : '',
-            'installtime' => time(),
-            'updatetime'  => time(),
-            'listorder'   => 0,
+        $rollbackContext = [
+            'sql_started'     => false,
+            'menu_installed'  => false,
+            'resource_copied' => false,
+            'module_inserted' => false,
         ];
-        $res = $moduleModel->insert($data);
-        if (!$res) {
-            return self::createReturn(false, null, "安装初始化失败");
+
+        try {
+            // 1. 执行数据库脚本安装（先于写 cms_module，避免半途失败永久卡在“已安装”状态）
+            $rollbackContext['sql_started'] = true;
+            $res = $this->_runSQL($moduleName, 'install');
+            if (!$res['status']) {
+                $this->_installRollback($moduleName, $rollbackContext);
+                return $res;
+            }
+
+            // 2. 执行菜单项安装
+            $rollbackContext['menu_installed'] = true;
+            $res = $this->_installMenu($moduleName, $config);
+            if (!$res['status']) {
+                $this->_installRollback($moduleName, $rollbackContext);
+                return $res;
+            }
+
+            // 3. 静态资源文件复制（0755）
+            $publicExtraDir = public_path() . 'statics' . DIRECTORY_SEPARATOR . 'extra' . DIRECTORY_SEPARATOR . $moduleName;
+            $resourceDirExisted = is_dir($publicExtraDir);
+            $res = $this->_copyResource($moduleName);
+            if (!$res['status']) {
+                $rollbackContext['resource_copied'] = !$resourceDirExisted && is_dir($publicExtraDir);
+                $this->_installRollback($moduleName, $rollbackContext);
+                return $res;
+            }
+            $rollbackContext['resource_copied'] = !$resourceDirExisted && is_dir($publicExtraDir);
+
+            // 4. 最后写入 cms_module 安装记录
+            $moduleModel = new ModuleModel();
+            $data = [
+                'module'      => ucwords($config['module']),
+                'modulename'  => $config['modulename'],
+                'sign'        => $config['sign'] ?? '',
+                'iscore'      => isset($config['iscore']) ? $config['iscore'] : 0,
+                'disabled'    => 0,
+                'version'     => $config['version'],
+                'setting'     => isset($config['setting']) ? json_encode($config['setting']) : '',
+                'installtime' => time(),
+                'updatetime'  => time(),
+                'listorder'   => 0,
+            ];
+            $inserted = $moduleModel->insert($data);
+            if (!$inserted) {
+                $this->_installRollback($moduleName, $rollbackContext);
+                return self::createReturn(false, null, '安装初始化失败');
+            }
+            $rollbackContext['module_inserted'] = true;
+        } catch (\Throwable $e) {
+            $this->_installRollback($moduleName, $rollbackContext);
+            return self::createReturn(false, null, '模块安装异常：' . $e->getMessage());
         }
 
-        //执行数据库脚本安装
-        $res = $this->_runSQL($moduleName, 'install');
-        if (!$res['status']) {
-            $this->_installRollback($moduleName);
-            return $res;
-        }
-
-        //执行菜单项安装
-        $res = $this->_installMenu($moduleName, $config);
-        if (!$res['status']) {
-            $this->_installRollback($moduleName);
-            return $res;
-        }
-
-        //静态资源文件
-        $res = $this->_copyResource($moduleName);
-        if (!$res['status']) {
-            $this->_installRollback($moduleName);
-            return $res;
-        }
+        // 5. 刷新 RBAC 缓存，确保新菜单与权限即时生效
+        $this->clearRbacCacheSafely($moduleName, 'install');
 
         return self::createReturn(true, null, '安装完成');
+    }
+
+    /**
+     * 安全清理 RBAC 缓存（异常时仅记日志，不掩盖装卸主流程真实结果）
+     *
+     * @param string $moduleName 模块名称
+     * @param string $stage      操作阶段（install / uninstall / rollback）
+     * @return void
+     */
+    protected function clearRbacCacheSafely(string $moduleName, string $stage): void
+    {
+        try {
+            Cache::tag(RbacService::CacheTagName)->clear();
+        } catch (\Throwable $e) {
+            try {
+                Log::warning(
+                    '模块操作后清理 RBAC 缓存失败 module={module} stage={stage} error={error}',
+                    [
+                        'module' => $moduleName,
+                        'stage'  => $stage,
+                        'error'  => preg_replace('/[\r\n]+/', ' ', $e->getMessage()),
+                    ]
+                );
+            } catch (\Throwable $ignore) {
+                // 忽略日志通道异常
+            }
+        }
     }
 
     /**
@@ -163,16 +217,28 @@ class ModuleInstaller extends BaseService
         if ($realSqlPath === null) {
             return self::createReturn(false, null, 'sql文件路径非法');
         }
-        $sql = file_get_contents($realSqlPath);
+        $sql = @file_get_contents($realSqlPath);
+        if ($sql === false) {
+            return self::createReturn(false, null, '读取sql文件失败');
+        }
         $sql = $this->_resolveSQL($sql);
         if (!empty($sql) && is_array($sql)) {
-            foreach ($sql as $sql_split) {
-                Db::execute($sql_split);
+            try {
+                foreach ($sql as $sql_split) {
+                    Db::execute($sql_split);
+                }
+            } catch (\Throwable $e) {
+                try {
+                    AdminConfigService::getInstance()->clearConfigCache();
+                } catch (\Throwable $ignore) {
+                    // 忽略缓存清理异常，保留原始 SQL 错误
+                }
+                return self::createReturn(false, null, 'SQL执行失败: ' . $e->getMessage());
             }
             // 模块 SQL 可增删站点配置，安装和卸载后均需刷新缓存。
             AdminConfigService::getInstance()->clearConfigCache();
         }
-        return self::createReturn(true, null, 'sql安装完成');
+        return self::createReturn(true, null, $dir === 'uninstall' ? 'sql卸载完成' : 'sql安装完成');
     }
 
     /**
@@ -223,26 +289,126 @@ class ModuleInstaller extends BaseService
     }
 
     /**
-     * 安装回滚
+     * 安全删除模块在 public/statics/extra/<moduleName> 下的静态资源目录
      *
-     * @param $moduleName
-     *
+     * @param string $moduleName 规范化后的小写模块名
      * @return array
-     * @throws \think\db\exception\DbException
      */
-    function _installRollback($moduleName)
+    protected function removeModuleExtraResource(string $moduleName): array
     {
         try {
             $moduleName = ModuleService::assertValidModuleName($moduleName);
         } catch (\InvalidArgumentException $e) {
             return self::createReturn(false, null, $e->getMessage());
         }
-        //删除安装状态及可能已写入的菜单权限
-        Db::name('module')
-            ->whereIn('module', array_values(array_unique([$moduleName, ucfirst($moduleName), ucwords($moduleName)])))
-            ->delete();
-        Db::name('access')->where('app', $moduleName)->delete();
-        Db::name('menu')->where('app', $moduleName)->delete();
+
+        $publicRoot = realpath(public_path());
+        if ($publicRoot === false) {
+            return self::createReturn(false, null, '公共目录不可访问');
+        }
+        if (!$this->assertSafeDescendantPath($publicRoot, ['statics', 'extra', $moduleName])) {
+            return self::createReturn(false, null, '拒绝删除符号链接或越界静态资源目录');
+        }
+
+        $extraBasePath = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra';
+        $extraBase = realpath($extraBasePath);
+        if ($extraBase === false) {
+            return self::createReturn(true, null, '静态资源目录不存在，无需清理');
+        }
+        if (strpos($extraBase, $publicRoot . DIRECTORY_SEPARATOR) !== 0) {
+            return self::createReturn(false, null, '静态资源根目录越界');
+        }
+
+        $targetDir = $extraBase . DIRECTORY_SEPARATOR . $moduleName;
+        if (!file_exists($targetDir) && !is_link($targetDir)) {
+            return self::createReturn(true, null, '静态资源目录不存在，无需清理');
+        }
+        if (is_link($targetDir)) {
+            return self::createReturn(false, null, '拒绝删除符号链接静态资源目录');
+        }
+
+        $realTarget = realpath($targetDir);
+        if ($realTarget === false
+            || strpos($realTarget, $extraBase . DIRECTORY_SEPARATOR) !== 0
+            || $realTarget === $extraBase
+        ) {
+            return self::createReturn(false, null, '静态资源目录路径越界');
+        }
+
+        // 删除前整树预检：确保目录内无任何嵌套符号链接或越界路径，避免半途删除
+        if (!$this->assertNoSymlinkInside($realTarget, $realTarget)) {
+            return self::createReturn(false, null, '静态资源目录内包含非法符号链接，已拒绝删除');
+        }
+
+        return $this->_delDir($realTarget, $realTarget);
+    }
+
+    /**
+     * 安装回滚（按逆序清理安装记录、菜单权限、新建资源目录及可执行的卸载 SQL，并刷新 RBAC 缓存）
+     *
+     * @param string $moduleName 模块名称
+     * @param array  $context    可选阶段上下文（sql_started / resource_copied）
+     *
+     * @return array
+     * @throws \think\db\exception\DbException
+     */
+    function _installRollback($moduleName, array $context = [])
+    {
+        try {
+            $moduleName = ModuleService::assertValidModuleName($moduleName);
+        } catch (\InvalidArgumentException $e) {
+            return self::createReturn(false, null, $e->getMessage());
+        }
+
+        // 1. 删除安装记录（大小写无关匹配）
+        Db::name('module')->whereRaw('LOWER(`module`) = ?', [$moduleName])->delete();
+
+        // 2. 清理可能已写入的权限与菜单（大小写无关匹配）
+        Db::name('access')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
+        Db::name('menu')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
+
+        // 3. 若本次安装新建了静态资源目录，安全清理之
+        if (!empty($context['resource_copied'])) {
+            $rmRes = $this->removeModuleExtraResource($moduleName);
+            if (empty($rmRes['status'])) {
+                try {
+                    Log::warning(
+                        '模块安装回滚清理静态资源失败 module={module} error={error}',
+                        [
+                            'module' => $moduleName,
+                            'error'  => preg_replace('/[\r\n]+/', ' ', (string) ($rmRes['msg'] ?? '')),
+                        ]
+                    );
+                } catch (\Throwable $ignore) {
+                    // 忽略日志通道异常
+                }
+            }
+        }
+
+        // 4. 若已开始执行安装 SQL，尽力执行合法的卸载 SQL 清理残留表/配置（不覆盖原始失败原因）
+        if (!empty($context['sql_started'])) {
+            $uninstSqlCheck = $this->precheckSqlPath($moduleName, 'uninstall');
+            if (!empty($uninstSqlCheck['status'])) {
+                $rollbackSqlRes = $this->_runSQL($moduleName, 'uninstall');
+                if (empty($rollbackSqlRes['status'])) {
+                    try {
+                        Log::warning(
+                            '模块安装回滚执行卸载 SQL 失败 module={module} error={error}',
+                            [
+                                'module' => $moduleName,
+                                'error'  => preg_replace('/[\r\n]+/', ' ', (string) ($rollbackSqlRes['msg'] ?? '')),
+                            ]
+                        );
+                    } catch (\Throwable $ignore) {
+                        // 忽略日志通道异常
+                    }
+                }
+            }
+        }
+
+        // 5. 刷新 RBAC 缓存
+        $this->clearRbacCacheSafely($moduleName, 'rollback');
+
         return self::createReturn(true, null, '安装回滚完成');
     }
 
@@ -453,7 +619,7 @@ class ModuleInstaller extends BaseService
         $extraBase = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra';
         $des_dir = $extraBase . DIRECTORY_SEPARATOR . $moduleName;
         if (!is_dir($des_dir)) {
-            if (!@mkdir($des_dir, 0700, true) && !is_dir($des_dir)) {
+            if (!@mkdir($des_dir, 0755, true) && !is_dir($des_dir)) {
                 return self::createReturn(false, null, '创建目标静态资源目录失败');
             }
         }
@@ -516,7 +682,7 @@ class ModuleInstaller extends BaseService
             }
         }
         if (is_dir($destination) == false) {
-            if (!@mkdir($destination, 0700, true) && !is_dir($destination)) {
+            if (!@mkdir($destination, 0755, true) && !is_dir($destination)) {
                 return BaseService::createReturn(false, null, '创建目标目录失败');
             }
         }

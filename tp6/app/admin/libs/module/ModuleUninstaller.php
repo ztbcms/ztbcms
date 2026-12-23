@@ -47,6 +47,14 @@ class ModuleUninstaller extends ModuleInstaller
             return self::createReturn(true, null, '该模块未安装，无需卸载');
         }
 
+        // 常规卸载前执行逆向依赖检查：若存在其他已安装模块依赖当前模块，则拒绝卸载
+        if (!$allowCoreModule) {
+            $dependers = $this->findReverseDependents($moduleName, $moduleService);
+            if (!empty($dependers)) {
+                return self::createReturn(false, null, '以下已安装模块依赖当前模块，无法卸载：' . implode('、', $dependers));
+            }
+        }
+
         // 在产生任何磁盘删除或数据库变更前，统一预检卸载 SQL 与静态资源路径安全性
         $precheckRes = $this->precheckUninstallPaths($moduleName);
         if (!$precheckRes['status']) {
@@ -67,12 +75,50 @@ class ModuleUninstaller extends ModuleInstaller
         // 删除菜单与权限
         $this->_uninstallMenu($moduleName);
 
-        // 最后删除安装记录（兼容数据库小写及首字母大写存储，确保前序失败可重试）
+        // 最后删除安装记录（大小写无关匹配，确保混合大小写记录也能彻底清理）
         Db::name('module')
-            ->whereIn('module', array_values(array_unique([$moduleName, ucfirst($moduleName), ucwords($moduleName)])))
+            ->whereRaw('LOWER(`module`) = ?', [$moduleName])
             ->delete();
 
+        // 清理 RBAC 缓存，防止后台菜单与权限缓存陈旧
+        $this->clearRbacCacheSafely($moduleName, 'uninstall');
+
         return self::createReturn(true, null, '卸载完成');
+    }
+
+    /**
+     * 查找依赖当前模块的其他已安装模块（逆向依赖检查）
+     *
+     * @param string        $moduleName    待卸载的小写模块名
+     * @param ModuleService $moduleService 模块服务实例
+     * @return array<int, string>
+     */
+    protected function findReverseDependents(string $moduleName, ModuleService $moduleService): array
+    {
+        $installedMap = $moduleService->getInstallModuleMap()['data'] ?? [];
+        $dependers = [];
+        foreach ($installedMap as $otherMod => $record) {
+            $otherModName = strtolower(trim((string) $otherMod));
+            if ($otherModName === '' || $otherModName === $moduleName) {
+                continue;
+            }
+            $cfgFile = ModuleService::resolveSafeModuleFile($otherModName, 'Config.inc.php');
+            if ($cfgFile === null) {
+                continue;
+            }
+            $otherCfg = include $cfgFile;
+            if (!is_array($otherCfg) || empty($otherCfg['depend']) || !is_array($otherCfg['depend'])) {
+                continue;
+            }
+            foreach (ModuleService::normalizeDepends($otherCfg['depend']) as $dep) {
+                if (!empty($dep['valid']) && $dep['module'] === $moduleName) {
+                    $dependers[] = $otherModName;
+                    break;
+                }
+            }
+        }
+        sort($dependers);
+        return $dependers;
     }
 
     /**
@@ -134,12 +180,10 @@ class ModuleUninstaller extends ModuleInstaller
     function _uninstallMenu($moduleName)
     {
         $moduleName = ModuleService::assertValidModuleName($moduleName);
-        //删除权限
-        Db::name('access')->where('app', $moduleName)->delete();
-        //移除菜单项和权限项
-        Db::name('menu')->where([
-            ['app', '=', $moduleName],
-        ])->delete();
+        // 删除权限（大小写无关匹配）
+        Db::name('access')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
+        // 移除菜单项和权限项（大小写无关匹配）
+        Db::name('menu')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
     }
 
     /**
@@ -150,50 +194,6 @@ class ModuleUninstaller extends ModuleInstaller
      */
     function _removeResource($moduleName)
     {
-        try {
-            $moduleName = ModuleService::assertValidModuleName($moduleName);
-        } catch (\InvalidArgumentException $e) {
-            return self::createReturn(false, null, $e->getMessage());
-        }
-
-        $publicRoot = realpath(public_path());
-        if ($publicRoot === false) {
-            return self::createReturn(false, null, '公共目录不可访问');
-        }
-        if (!$this->assertSafeDescendantPath($publicRoot, ['statics', 'extra', $moduleName])) {
-            return self::createReturn(false, null, '拒绝删除符号链接或越界静态资源目录');
-        }
-
-        $extraBasePath = $publicRoot . DIRECTORY_SEPARATOR . 'statics' . DIRECTORY_SEPARATOR . 'extra';
-        $extraBase = realpath($extraBasePath);
-        if ($extraBase === false) {
-            return self::createReturn(true, null, '静态资源目录不存在，无需清理');
-        }
-        if (strpos($extraBase, $publicRoot . DIRECTORY_SEPARATOR) !== 0) {
-            return self::createReturn(false, null, '静态资源根目录越界');
-        }
-
-        $targetDir = $extraBase . DIRECTORY_SEPARATOR . $moduleName;
-        if (!file_exists($targetDir) && !is_link($targetDir)) {
-            return self::createReturn(true, null, '静态资源目录不存在，无需清理');
-        }
-        if (is_link($targetDir)) {
-            return self::createReturn(false, null, '拒绝删除符号链接静态资源目录');
-        }
-
-        $realTarget = realpath($targetDir);
-        if ($realTarget === false
-            || strpos($realTarget, $extraBase . DIRECTORY_SEPARATOR) !== 0
-            || $realTarget === $extraBase
-        ) {
-            return self::createReturn(false, null, '静态资源目录路径越界');
-        }
-
-        // 删除前整树预检：确保目录内无任何嵌套符号链接或越界路径，避免半途删除
-        if (!$this->assertNoSymlinkInside($realTarget, $realTarget)) {
-            return self::createReturn(false, null, '静态资源目录内包含非法符号链接，已拒绝删除');
-        }
-
-        return $this->_delDir($realTarget, $realTarget);
+        return $this->removeModuleExtraResource((string) $moduleName);
     }
 }
