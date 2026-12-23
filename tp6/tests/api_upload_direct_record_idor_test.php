@@ -122,12 +122,17 @@ class MockCloudUploadDriver extends UploadDriver
         return !empty($this->existingObjects[$filePath]);
     }
 
+    public function getFileSize(string $filePath): ?int
+    {
+        return !empty($this->existingObjects[$filePath]) ? 1024 : null;
+    }
+
     public function supportsDirectUpload(): bool
     {
         return true;
     }
 
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         $objectKey = $this->buildObjectKey($module, $filename, $fileext);
         return [
@@ -192,12 +197,25 @@ class IsolatedLocalUploadDriver extends UploadDriver
         return $filePath !== '' && is_file($this->storageRoot . $filePath);
     }
 
+    public function getFileSize(string $filePath): ?int
+    {
+        if ($filePath === '') {
+            return null;
+        }
+        $target = $this->storageRoot . $filePath;
+        if (!is_file($target)) {
+            return null;
+        }
+        $size = filesize($target);
+        return $size === false ? null : $size;
+    }
+
     public function supportsDirectUpload(): bool
     {
         return true;
     }
 
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         return [
             'driver'     => AttachmentModel::DRIVER_LOCAL,

@@ -106,12 +106,17 @@ class StrictUploadTestDriver extends UploadDriver
         return !empty($this->existing[$filePath]);
     }
 
+    public function getFileSize(string $filePath): ?int
+    {
+        return !empty($this->existing[$filePath]) ? 1024 : null;
+    }
+
     public function supportsDirectUpload(): bool
     {
         return true;
     }
 
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         return ['driver' => $this->driverName, 'module' => $module, 'fileext' => $fileext];
     }

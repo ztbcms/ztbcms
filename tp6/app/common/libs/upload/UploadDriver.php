@@ -71,18 +71,52 @@ abstract class UploadDriver
      * @param string $filePath 文件路径
      * @return bool 文件是否存在
      */
-    public function exists(string $filePath): bool
+    abstract public function exists(string $filePath): bool;
+
+    /**
+     * 获取对象在存储端的真实字节大小
+     *
+     * @param string $filePath 文件路径
+     * @return int|null 文件字节数；不存在或获取失败时返回 null
+     */
+    abstract public function getFileSize(string $filePath): ?int;
+
+    /**
+     * 将存储端返回的文件大小原始值校验并转换为非负整数
+     *
+     * @param mixed $value 存储端返回的大小值
+     * @return int|null
+     */
+    protected static function parseNonNegativeFileSize($value): ?int
     {
-        return !empty($filePath);
+        if (is_int($value)) {
+            return $value >= 0 ? $value : null;
+        }
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '' || !ctype_digit($trimmed)) {
+                return null;
+            }
+            $normalized = ltrim($trimmed, '0');
+            if ($normalized === '') {
+                return 0;
+            }
+            $parsed = filter_var($normalized, FILTER_VALIDATE_INT);
+            return is_int($parsed) && $parsed >= 0 ? $parsed : null;
+        }
+        return null;
     }
 
     /**
      * 获取前端直传凭证
      *
-     * @param string $module 模块类型 (image/video/file)
+     * @param string $module      模块类型 (image/video/file)
+     * @param string $filename    原始文件名
+     * @param string $fileext     文件扩展名
+     * @param int    $maxFileSize 允许的最大文件字节数（0 表示不限制）
      * @return array 直传凭证信息，为空表示不支持直传
      */
-    public function getUploadCredential(string $module = 'image', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'image', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         return [];
     }
@@ -95,9 +129,9 @@ abstract class UploadDriver
      */
     protected function renderFileDir(string $module): string
     {
-        $template = trim($this->config['attachment_direct_file_dir_template'] ?? '{module}/{Y}/{m}/{d}/');
+        $template = trim((string) ($this->config['attachment_direct_file_dir_template'] ?? ''));
         if ($template === '') {
-            throw new \Exception('file_dir 模板非法');
+            $template = '{module}/{Y}/{m}/{d}/';
         }
 
         if (preg_match_all('/\{([^}]+)\}/', $template, $matches)) {
@@ -143,7 +177,7 @@ abstract class UploadDriver
         }
 
         $fileDir = $this->renderFileDir($module);
-        $suffix = date('His') . '_' . substr(md5(uniqid('', true)), 0, 10);
+        $suffix = date('His') . '_' . bin2hex(random_bytes(8));
         $objectKey = $fileDir . $suffix . '.' . $normalizedExt;
         if (preg_match('/^[a-z0-9_\/.\-]+$/i', $objectKey) !== 1 || strpos($objectKey, '..') !== false) {
             throw new \Exception('对象路径非法');

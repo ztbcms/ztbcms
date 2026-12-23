@@ -30,7 +30,8 @@ class QiniuDriver extends UploadDriver
         $this->secretKey = $config['attachment_qiniu_secret_key'] ?? "";
         $this->bucket = $config['attachment_qiniu_bucket'] ?? "";
         $this->domain = rtrim($config['attachment_qiniu_domain'] ?? "", '/');
-        $this->expireTime = intval($config['attachment_qiniu_expire_time'] ?? 3600);
+        $expireTime = intval($config['attachment_qiniu_expire_time'] ?? 3600);
+        $this->expireTime = $expireTime > 0 ? $expireTime : 3600;
         $this->isPrivate = intval($config['attachment_qiniu_privilege'] ?? "") == 2;
     }
 
@@ -53,7 +54,11 @@ class QiniuDriver extends UploadDriver
         try {
             $file = request()->file('file');
             $filePath = $file->getPath() . '/' . $file->getFilename();
-            $key = $attachmentModel->module . '/' . date('Ymd') . '/' . md5(time() . rand(1000, 9999)) . '.' . $attachmentModel->fileext;
+            $key = $this->buildObjectKey(
+                (string) $attachmentModel->module,
+                (string) $attachmentModel->filename,
+                (string) $attachmentModel->fileext
+            );
 
             $token = $this->getAuth()->uploadToken($this->bucket);
             $uploadMgr = new UploadManager();
@@ -98,9 +103,14 @@ class QiniuDriver extends UploadDriver
     /**
      * 获取私有访问 URL
      */
-    public function getPrivateUrl(string $filePath, int $expireSeconds = 3600): string
+    public function getPrivateUrl(string $filePath, int $expireSeconds = 0): string
     {
-        $cacheKey = 'qiniu_private_url_' . md5($filePath);
+        $expireTime = $expireSeconds > 0 ? $expireSeconds : ($this->expireTime > 0 ? $this->expireTime : 3600);
+        $ext = UploadService::normalizeFileExt('', $filePath);
+        $safeInlineExts = array_merge(UploadService::IMAGE_EXTENSIONS, UploadService::VIDEO_EXTENSIONS);
+        $forceAttachment = !in_array($ext, $safeInlineExts, true);
+        $cacheKey = ($forceAttachment ? 'qiniu_private_url_attach_' : 'qiniu_private_url_')
+            . md5($this->bucket . '|' . $this->domain . '|' . $expireTime . '|' . $filePath);
         $privateUrl = Cache::get($cacheKey);
 
         if ($privateUrl) {
@@ -108,12 +118,16 @@ class QiniuDriver extends UploadDriver
         }
 
         try {
-            $expireTime = $expireSeconds ?: $this->expireTime;
-            $baseUrl = $this->domain . '/' . $filePath;
+            $baseUrl = $this->domain . '/' . ltrim($filePath, '/');
+            if ($forceAttachment) {
+                $separator = strpos($baseUrl, '?') === false ? '?' : '&';
+                $baseUrl .= $separator . 'attname=' . rawurlencode(basename($filePath));
+            }
             $privateUrl = $this->getAuth()->privateDownloadUrl($baseUrl, $expireTime);
-            Cache::set($cacheKey, $privateUrl, $expireTime - 600);
+            $cacheTtl = $expireTime > 600 ? ($expireTime - 600) : max(1, intdiv($expireTime, 2));
+            Cache::set($cacheKey, $privateUrl, $cacheTtl);
             return $privateUrl;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return "";
         }
     }
@@ -133,6 +147,26 @@ class QiniuDriver extends UploadDriver
     }
 
     /**
+     * 获取七牛对象字节大小
+     */
+    public function getFileSize(string $filePath): ?int
+    {
+        if (trim($filePath) === '') {
+            return null;
+        }
+        try {
+            $bucketMgr = new BucketManager($this->getAuth());
+            list($fileInfo, $err) = $bucketMgr->stat($this->bucket, $filePath);
+            if ($err !== null || !is_array($fileInfo) || !array_key_exists('fsize', $fileInfo)) {
+                return null;
+            }
+            return self::parseNonNegativeFileSize($fileInfo['fsize']);
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * 是否支持直传
      */
     public function supportsDirectUpload(): bool
@@ -141,17 +175,33 @@ class QiniuDriver extends UploadDriver
     }
 
     /**
+     * 构造七牛上传策略（可选附加 fsizeLimit 大小上限）
+     *
+     * @param string $objectKey   服务端核准的对象键
+     * @param int    $maxFileSize 允许的最大文件字节数（0 表示不限制）
+     * @return array
+     */
+    protected function buildUploadPolicy(string $objectKey, int $maxFileSize = 0): array
+    {
+        $policy = [
+            'scope'    => $this->bucket . ':' . $objectKey,
+            'deadline' => time() + $this->expireTime,
+        ];
+        if ($maxFileSize > 0) {
+            $policy['fsizeLimit'] = $maxFileSize;
+        }
+        return $policy;
+    }
+
+    /**
      * 获取直传凭证（上传 Token）
      */
-    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = ''): array
+    public function getUploadCredential(string $module = 'file', string $filename = '', string $fileext = '', int $maxFileSize = 0): array
     {
         try {
             $objectKey = $this->buildObjectKey($module, $filename, $fileext);
             $fileDir = dirname($objectKey) . '/';
-            $policy = [
-                'scope' => $this->bucket . ':' . $objectKey,
-                'deadline' => time() + $this->expireTime,
-            ];
+            $policy = $this->buildUploadPolicy($objectKey, $maxFileSize);
 
             $token = $this->getAuth()->uploadToken($this->bucket, $objectKey, $this->expireTime, $policy);
 

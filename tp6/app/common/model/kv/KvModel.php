@@ -11,5 +11,7 @@ class KvModel extends Model
 {
     protected $name = 'kv';
 
+    protected $pk = 'key';
+
     protected $autoWriteTimestamp = true;
 }

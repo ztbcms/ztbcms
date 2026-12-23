@@ -8,6 +8,7 @@ use think\console\Command;
 use think\console\Input;
 use think\console\input\Argument;
 use think\console\Output;
+use think\facade\Log;
 
 /**
  * 模块安装命令
@@ -33,19 +34,37 @@ class ModuleInstallCommand extends Command
         }
         $output->writeln("正在安装模块: {$moduleName} ...");
 
-        UserOperateLogService::addUserOperateLog([
-            'user_id'     => 0,
-            'user_name'   => 'cli',
-            'ip'          => '127.0.0.1',
-            'source_type' => 'admin_module',
-            'source'      => $moduleName,
-            'content'     => '安装模块 ' . $moduleName,
-        ]);
-
         $service = new ModuleService();
         $res = $service->install($moduleName);
 
-        if ($res['status']) {
+        $ok = !empty($res['status']);
+        $content = $ok
+            ? "安装模块 {$moduleName} 成功"
+            : "安装模块 {$moduleName} 失败：" . mb_substr((string) ($res['msg'] ?? ''), 0, 180, 'UTF-8');
+        try {
+            UserOperateLogService::addUserOperateLog([
+                'user_id'     => 0,
+                'user_name'   => 'cli',
+                'ip'          => '127.0.0.1',
+                'source_type' => 'admin_module',
+                'source'      => $moduleName,
+                'content'     => mb_substr($content, 0, 255, 'UTF-8'),
+            ]);
+        } catch (\Throwable $e) {
+            try {
+                Log::warning(
+                    'CLI 模块安装审计日志写入失败 module={module} error={error}',
+                    [
+                        'module' => $moduleName,
+                        'error'  => preg_replace('/[\r\n]+/', ' ', $e->getMessage()),
+                    ]
+                );
+            } catch (\Throwable $ignore) {
+                // 忽略日志通道异常
+            }
+        }
+
+        if ($ok) {
             $output->writeln("<info>{$res['msg']}</info>");
             return 0;
         } else {
