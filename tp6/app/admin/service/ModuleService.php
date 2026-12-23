@@ -93,9 +93,10 @@ class ModuleService extends ModuleLifecycleService
                 $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
             }
             if ($rawVersion === null) {
-                $version = '';
+                $version = '*';
             } elseif (is_scalar($rawVersion) && !is_bool($rawVersion)) {
-                $version = trim((string) $rawVersion);
+                $trimmedVersion = trim((string) $rawVersion);
+                $version = $trimmedVersion === '' ? '*' : $trimmedVersion;
             } else {
                 $valid = false;
                 $version = '';
@@ -110,10 +111,10 @@ class ModuleService extends ModuleLifecycleService
     }
 
     /**
-     * 将版本字符串解析为 3 段数值版本（major.minor.patch）
+     * 将版本字符串严格解析为 SemVer 结构（剥离 build metadata，拒绝前导零及非法预发布标识符）
      *
      * @param string $version 原始版本号
-     * @return array{normalized: string, parts: array{0: int, 1: int, 2: int}, segment_count: int}|null
+     * @return array{parts: array{0: int, 1: int, 2: int}, pre: array<int, string>, segment_count: int}|null
      */
     private static function parseSemverCore(string $version): ?array
     {
@@ -122,9 +123,16 @@ class ModuleService extends ModuleLifecycleService
             return null;
         }
         $trimmed = preg_replace('/^[vV]/', '', $trimmed);
-        if (!is_string($trimmed) || preg_match('/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/', $trimmed, $matches) !== 1) {
+        if (!is_string($trimmed)
+            || preg_match(
+                '/^(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/',
+                $trimmed,
+                $matches
+            ) !== 1
+        ) {
             return null;
         }
+
         $major = (int) $matches[1];
         $minor = isset($matches[2]) && $matches[2] !== '' ? (int) $matches[2] : 0;
         $patch = isset($matches[3]) && $matches[3] !== '' ? (int) $matches[3] : 0;
@@ -135,89 +143,207 @@ class ModuleService extends ModuleLifecycleService
         if (isset($matches[3]) && $matches[3] !== '') {
             $segmentCount = 3;
         }
-        $normalized = "{$major}.{$minor}.{$patch}";
-        if (strpos($trimmed, '-') !== false) {
-            $normalized = $trimmed;
+
+        $pre = [];
+        if (isset($matches[4]) && $matches[4] !== '') {
+            $pre = explode('.', $matches[4]);
+            foreach ($pre as $identifier) {
+                if ($identifier === '') {
+                    return null;
+                }
+                if (ctype_digit($identifier) && strlen($identifier) > 1 && $identifier[0] === '0') {
+                    return null;
+                }
+            }
         }
+
         return [
-            'normalized'    => $normalized,
             'parts'         => [$major, $minor, $patch],
+            'pre'           => $pre,
             'segment_count' => $segmentCount,
         ];
     }
 
     /**
-     * 判断单个原子版本约束条件是否匹配已安装版本
+     * 按 SemVer 2.0 规则比较两个已解析版本（忽略构建元数据）
      *
-     * @param array{normalized: string, parts: array{0: int, 1: int, 2: int}, segment_count: int} $installed 已解析的已安装版本
-     * @param string $atom 单个约束 token
-     * @return bool
+     * @param array{parts: array{0: int, 1: int, 2: int}, pre: array<int, string>} $left
+     * @param array{parts: array{0: int, 1: int, 2: int}, pre: array<int, string>} $right
+     * @return int 小于返回 -1，相等返回 0，大于返回 1
      */
-    private static function matchesSingleConstraint(array $installed, string $atom): bool
+    private static function compareSemver(array $left, array $right): int
+    {
+        for ($i = 0; $i < 3; $i++) {
+            if ($left['parts'][$i] !== $right['parts'][$i]) {
+                return $left['parts'][$i] < $right['parts'][$i] ? -1 : 1;
+            }
+        }
+
+        $leftPre = $left['pre'];
+        $rightPre = $right['pre'];
+        $leftHasPre = !empty($leftPre);
+        $rightHasPre = !empty($rightPre);
+
+        if (!$leftHasPre && !$rightHasPre) {
+            return 0;
+        }
+        if ($leftHasPre && !$rightHasPre) {
+            return -1;
+        }
+        if (!$leftHasPre && $rightHasPre) {
+            return 1;
+        }
+
+        $count = min(count($leftPre), count($rightPre));
+        for ($i = 0; $i < $count; $i++) {
+            $l = $leftPre[$i];
+            $r = $rightPre[$i];
+            if ($l === $r) {
+                continue;
+            }
+            $lNum = ctype_digit($l);
+            $rNum = ctype_digit($r);
+            if ($lNum && $rNum) {
+                $lenDiff = strlen($l) <=> strlen($r);
+                return $lenDiff !== 0 ? $lenDiff : strcmp($l, $r);
+            }
+            if ($lNum) {
+                return -1;
+            }
+            if ($rNum) {
+                return 1;
+            }
+            return strcmp($l, $r) < 0 ? -1 : 1;
+        }
+
+        return count($leftPre) <=> count($rightPre);
+    }
+
+    /**
+     * 将单个原子版本约束解析为可求值条件列表（解析失败返回 null）
+     *
+     * @param string $atom 单个约束 token
+     * @return array<int, array{op: string, target: array|null}>|null
+     */
+    private static function parseConstraintAtom(string $atom): ?array
     {
         $atom = trim($atom);
-        if ($atom === '' || $atom === '*') {
-            return $atom === '*';
+        if ($atom === '') {
+            return null;
         }
-        $installedVersion = $installed['normalized'];
+        if ($atom === '*') {
+            return [['op' => '*', 'target' => null]];
+        }
 
         if (strpos($atom, '^') === 0) {
             $base = self::parseSemverCore(substr($atom, 1));
             if ($base === null) {
-                return false;
+                return null;
             }
             [$major, $minor, $patch] = $base['parts'];
             if ($major > 0) {
-                $upper = ($major + 1) . '.0.0';
+                $upperParts = [$major + 1, 0, 0];
             } elseif ($minor > 0) {
-                $upper = '0.' . ($minor + 1) . '.0';
+                $upperParts = [0, $minor + 1, 0];
             } elseif ($base['segment_count'] >= 3) {
-                $upper = '0.0.' . ($patch + 1);
+                $upperParts = [0, 0, $patch + 1];
             } elseif ($base['segment_count'] === 2) {
-                $upper = '0.1.0';
+                $upperParts = [0, 1, 0];
             } else {
-                $upper = '1.0.0';
+                $upperParts = [1, 0, 0];
             }
-            return version_compare($installedVersion, $base['normalized'], '>=')
-                && version_compare($installedVersion, $upper, '<');
+            return [
+                ['op' => '>=', 'target' => $base],
+                ['op' => '<', 'target' => ['parts' => $upperParts, 'pre' => ['0'], 'segment_count' => 3]],
+            ];
         }
 
         if (strpos($atom, '~') === 0) {
             $base = self::parseSemverCore(substr($atom, 1));
             if ($base === null) {
-                return false;
+                return null;
             }
             [$major, $minor] = $base['parts'];
             if ($base['segment_count'] >= 3) {
-                $upper = $major . '.' . ($minor + 1) . '.0';
+                $upperParts = [$major, $minor + 1, 0];
             } else {
-                $upper = ($major + 1) . '.0.0';
+                $upperParts = [$major + 1, 0, 0];
             }
-            return version_compare($installedVersion, $base['normalized'], '>=')
-                && version_compare($installedVersion, $upper, '<');
+            return [
+                ['op' => '>=', 'target' => $base],
+                ['op' => '<', 'target' => ['parts' => $upperParts, 'pre' => ['0'], 'segment_count' => 3]],
+            ];
         }
 
-        if (preg_match('/^(>=|<=|==|>|<|=)\s*(.+)$/', $atom, $matches) === 1) {
+        if (preg_match('/^(>=|<=|==|>|<|=)(.+)$/', $atom, $matches) === 1) {
             $op = $matches[1] === '=' ? '==' : $matches[1];
             $target = self::parseSemverCore($matches[2]);
             if ($target === null) {
-                return false;
+                return null;
             }
-            return version_compare($installedVersion, $target['normalized'], $op);
+            return [['op' => $op, 'target' => $target]];
         }
 
         // 纯版本号（如 "1.0.0"）按最低版本 >= 处理
         $plain = self::parseSemverCore($atom);
         if ($plain === null) {
-            return false;
+            return null;
         }
-        return version_compare($installedVersion, $plain['normalized'], '>=');
+        return [['op' => '>=', 'target' => $plain]];
+    }
+
+    /**
+     * 完整解析版本约束表达式（先校验全部 OR 分支与 AND 原子语法，任一非法整体返回 null）
+     *
+     * @param string $constraint 版本约束表达式
+     * @return array<int, array<int, array{op: string, target: array|null}>>|null
+     */
+    private static function parseConstraintExpression(string $constraint): ?array
+    {
+        $constraint = trim($constraint);
+        if ($constraint === '') {
+            return null;
+        }
+
+        $orBranches = explode('||', $constraint);
+        $parsedBranches = [];
+        foreach ($orBranches as $branch) {
+            $branch = trim($branch);
+            if ($branch === '') {
+                return null;
+            }
+            // 拒绝首尾逗号及连续逗号产生的空条件（如 ">=1,,<2"）
+            if (preg_match('/(^,)|(,$)|(,\s*,)/', $branch) === 1) {
+                return null;
+            }
+            $normalizedBranch = preg_replace('/(>=|<=|==|>|<|=|\^|~)\s+/', '$1', $branch);
+            if (!is_string($normalizedBranch)) {
+                return null;
+            }
+            $atoms = preg_split('/[\s,]+/', trim($normalizedBranch), -1, PREG_SPLIT_NO_EMPTY);
+            if (empty($atoms)) {
+                return null;
+            }
+            $checks = [];
+            foreach ($atoms as $atom) {
+                $atomChecks = self::parseConstraintAtom($atom);
+                if ($atomChecks === null) {
+                    return null;
+                }
+                foreach ($atomChecks as $check) {
+                    $checks[] = $check;
+                }
+            }
+            $parsedBranches[] = $checks;
+        }
+
+        return !empty($parsedBranches) ? $parsedBranches : null;
     }
 
     /**
      * 校验已安装版本号是否满足模块依赖版本约束（支持 ^ / ~ / >= / <= / > / < / = / * / 纯最低版本 / 复合 AND / ||）
      *
-     * 非法版本号或无法识别的约束一律 fail-closed 返回 false。
+     * 非法版本号、空表达式或包含任何非法分支的复合约束一律 fail-closed 返回 false。
      *
      * @param string $installedVersion 已安装模块版本号
      * @param string $constraint       版本约束表达式
@@ -229,29 +355,26 @@ class ModuleService extends ModuleLifecycleService
         if ($installed === null) {
             return false;
         }
-        $constraint = trim($constraint);
-        if ($constraint === '') {
-            return true;
+        $branches = self::parseConstraintExpression($constraint);
+        if ($branches === null) {
+            return false;
         }
 
-        $orBranches = explode('||', $constraint);
-        foreach ($orBranches as $branch) {
-            $branch = trim($branch);
-            if ($branch === '') {
-                return false;
-            }
-            // 将 ">= 1.0.0" 等运算符与版本号间的空白去掉，再按逗号或空白切分 AND 条件
-            $normalizedBranch = preg_replace('/(>=|<=|==|>|<|=|\^|~)\s+/', '$1', $branch);
-            if (!is_string($normalizedBranch)) {
-                return false;
-            }
-            $atoms = preg_split('/[\s,]+/', trim($normalizedBranch), -1, PREG_SPLIT_NO_EMPTY);
-            if (empty($atoms)) {
-                return false;
-            }
+        foreach ($branches as $checks) {
             $allMatched = true;
-            foreach ($atoms as $atom) {
-                if (!self::matchesSingleConstraint($installed, $atom)) {
+            foreach ($checks as $check) {
+                $op = $check['op'];
+                if ($op === '*') {
+                    continue;
+                }
+                $cmp = self::compareSemver($installed, $check['target']);
+                if (
+                    ($op === '>=' && $cmp < 0)
+                    || ($op === '<=' && $cmp > 0)
+                    || ($op === '>' && $cmp <= 0)
+                    || ($op === '<' && $cmp >= 0)
+                    || ($op === '==' && $cmp !== 0)
+                ) {
                     $allMatched = false;
                     break;
                 }

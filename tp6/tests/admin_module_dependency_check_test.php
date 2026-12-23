@@ -149,6 +149,18 @@ try {
         ['v1.5.0', '>=1.2.0', true],
         ['1.2.0', 'invalid-constraint', false],
         ['not-a-version', '^1.0.0', false],
+        ['1.2.3', '^1 ||', false],
+        ['1.2.3', 'bad || ^1', false],
+        ['1.2.3', '>=1,,<2', false],
+        ['1.2.3', '', false],
+        ['01.2.3', '*', false],
+        ['1.2.3-alpha..1', '*', false],
+        ['1.2.3-01', '*', false],
+        ['1.2.3+build-1', '=1.2.3', true],
+        ['1.0.0-rc.1+build.5', '=1.0.0-rc.1', true],
+        ['1.0.0-1', '<1.0.0', true],
+        ['2.0.0-alpha.1', '^1.0.0', false],
+        ['1.0.0-alpha.1', '<1.0.0-alpha.beta', true],
     ];
     foreach ($cases as [$installedVer, $constraint, $expected]) {
         assertDepSame(
@@ -202,7 +214,25 @@ try {
     $tooHighRes = (new ModuleInstaller($tmpConsumerMod))->run();
     assertDepSame(false, $tooHighRes['status'], '依赖版本超出上限（3.0.0 vs ^2.0.0）必须拒绝安装');
 
-    // 3d. 满足混合大小写依赖约束后应成功安装
+    // 3d. 空约束（null / 空白串）不得绕过已安装版本合法性检查
+    $writeConsumerConfig(['WeChat' => null, 'DemoMod' => '   ']);
+    Db::name('module')->where('module', 'Wechat')->update(['version' => 'not-a-version']);
+    $nullConstraintBadVer = (new ModuleInstaller($tmpConsumerMod))->run();
+    assertDepSame(false, $nullConstraintBadVer['status'], '空约束遇到非法已安装版本必须拒绝安装');
+
+    // 3e. 非数组 depend 声明必须 fail-closed 拒绝
+    $badTypeCode = '<?php return ' . var_export([
+        'modulename' => '依赖测试模块',
+        'version'    => '1.0.0',
+        'adaptation' => '4.0.0',
+        'depend'     => 'invalid-depend',
+    ], true) . ';';
+    file_put_contents($tmpConsumerDir . '/Config.inc.php', $badTypeCode);
+    $badTypeRes = (new ModuleInstaller($tmpConsumerMod))->run();
+    assertDepSame(false, $badTypeRes['status'], '非数组 depend 声明必须拒绝安装');
+
+    // 3f. 满足混合大小写依赖约束后应成功安装
+    $writeConsumerConfig(['DemoMod', 'WeChat' => '^2.0.0']);
     Db::name('module')->where('module', 'Wechat')->update(['version' => '2.11.0']);
     $okRes = (new ModuleInstaller($tmpConsumerMod))->run();
     assertDepSame(true, $okRes['status'], '满足所有依赖后 ModuleInstaller::run() 应成功');

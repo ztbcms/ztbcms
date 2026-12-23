@@ -58,6 +58,9 @@ class ModuleInstaller extends BaseService
             }
         }
         //依赖模块检测
+        if (array_key_exists('depend', $config) && $config['depend'] !== null && !is_array($config['depend'])) {
+            return self::createReturn(false, null, '依赖模块配置格式无效');
+        }
         if (!empty($config['depend']) && is_array($config['depend'])) {
             $installedModuleMap = $moduleService->getInstallModuleMap()['data'];
             foreach (ModuleService::normalizeDepends($config['depend']) as $dep) {
@@ -69,13 +72,11 @@ class ModuleInstaller extends BaseService
                 if (!isset($installedModuleMap[$mod])) {
                     return self::createReturn(false, null, "缺少依赖模块 {$mod}");
                 }
-                if ($version !== '') {
-                    $modInfo = $installedModuleMap[$mod];
-                    $installedVersion = (string) ($modInfo['version'] ?? '');
-                    if (!ModuleService::satisfiesVersionConstraint($installedVersion, $version)) {
-                        $displayVer = $installedVersion !== '' ? $installedVersion : '未知';
-                        return self::createReturn(false, null, "依赖模块 {$mod} 版本不兼容（要求 {$version}，当前 {$displayVer}）");
-                    }
+                $modInfo = $installedModuleMap[$mod];
+                $installedVersion = (string) ($modInfo['version'] ?? '');
+                if (!ModuleService::satisfiesVersionConstraint($installedVersion, $version)) {
+                    $displayVer = $installedVersion !== '' ? $installedVersion : '未知';
+                    return self::createReturn(false, null, "依赖模块 {$mod} 版本不兼容（要求 {$version}，当前 {$displayVer}）");
                 }
             }
         }
