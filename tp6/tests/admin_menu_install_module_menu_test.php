@@ -236,6 +236,26 @@ try {
     assertMenuSame(false, $rollbackChildRes['status'], '子菜单失败时父调用必须透传返回失败');
     assertMenuSame(0, (int) Db::name('menu')->where('app', 'atomicmod')->count(), '子菜单失败时已插入的父/子菜单必须事务回滚无残留');
 
+    // 7. 显式传入非零父菜单 ID（如 54）时同样开启事务，子菜单失败不残留父菜单
+    $rollbackNonZeroPidRes = $menuModel->installModuleMenu([
+        [
+            'route'  => 'nonzero/Main/index',
+            'type'   => 0,
+            'status' => 1,
+            'name'   => '非零父级测试',
+            'child'  => [
+                [
+                    'route'  => 'broken_route',
+                    'type'   => 1,
+                    'status' => 1,
+                    'name'   => '非法子菜单',
+                ],
+            ],
+        ],
+    ], ['modulename' => 'nonzero'], 54);
+    assertMenuSame(false, $rollbackNonZeroPidRes['status'], '显式非零父菜单 ID 下子菜单失败必须返回失败');
+    assertMenuSame(0, (int) Db::name('menu')->where('app', 'nonzero')->count(), '显式非零父菜单 ID 下失败时不得残留父菜单');
+
     echo "ALL TESTS PASSED: admin_menu_install_module_menu_test\n";
 } catch (\Throwable $e) {
     $exitCode = 1;

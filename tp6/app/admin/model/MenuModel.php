@@ -159,18 +159,14 @@ class MenuModel extends Model
         $rootParentId = (int) $parentid;
         $defaultMenuParentid = null;
         $startedTrans = false;
-        if ($rootParentId === 0) {
+        try {
             Db::startTrans();
             $startedTrans = true;
-        }
-        try {
             $res = $this->installModuleMenuNodes($data, $config, $rootParentId, $defaultMenuParentid);
-            if ($startedTrans) {
-                if (!empty($res['status'])) {
-                    Db::commit();
-                } else {
-                    Db::rollback();
-                }
+            if (!empty($res['status'])) {
+                Db::commit();
+            } else {
+                Db::rollback();
             }
             return $res;
         } catch (\Throwable $e) {
