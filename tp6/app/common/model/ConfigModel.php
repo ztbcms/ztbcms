@@ -15,14 +15,19 @@ class ConfigModel extends Model
     /** @var string 站点配置表名。 */
     protected $name = 'config';
 
-    /** @var string 配置模型主键。 */
+    /**
+     * 配置模型历史主键字段。
+     * 注意：数据库表 `cms_config` 实际自增主键为 `id`，此处保留 `$pk = "varname"` 仅用于历史 `editConfigs()` 兼容。
+     *
+     * @var string
+     */
     protected $pk = "varname";
 
 
     /**
      * 保存旧接口传入的配置，并使全量快照失效。
      *
-     * @deprecated 请使用 ConfigService
+     * @deprecated 请使用 ConfigService；数据库表 `cms_config` 实际主键为 `id`，本模型 `$pk = 'varname'` 仅用于本方法历史兼容。
      * @param $configs
      *
      * @return array|mixed
