@@ -184,18 +184,46 @@ try {
         'status'     => 1,
     ]);
 
-    // 1. SQL 异常不逃逸、不写入 module 残留，且能执行回滚卸载 SQL
+    // 1. SQL 异常不逃逸、不写入 module 残留，仅回滚本次新建表且绝不执行完整卸载 SQL 误删既有业务表
     @mkdir($appDir . $sqlFailMod . '/install', 0755, true);
     @mkdir($appDir . $sqlFailMod . '/uninstall', 0755, true);
     file_put_contents($appDir . $sqlFailMod . '/Config.inc.php', "<?php return ['modulename' => 'SQL失败模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
     file_put_contents($appDir . $sqlFailMod . '/install/' . ucfirst($sqlFailMod) . '.sql', "CREATE TABLE tmp_life_partial (id INTEGER PRIMARY KEY);\nINVALID SQL SYNTAX HERE;");
-    file_put_contents($appDir . $sqlFailMod . '/uninstall/' . ucfirst($sqlFailMod) . '.sql', "DROP TABLE IF EXISTS tmp_life_partial;");
+    file_put_contents($appDir . $sqlFailMod . '/uninstall/' . ucfirst($sqlFailMod) . '.sql', "DROP TABLE IF EXISTS tmp_life_partial;\nDROP TABLE IF EXISTS tmp_life_existing_keep;");
+
+    // 预建已有业务表与已有混合大小写菜单，验证 SQL 首句失败/部分失败绝不误删既有业务数据与菜单
+    Db::execute('CREATE TABLE tmp_life_existing_keep (id INTEGER PRIMARY KEY, note TEXT)');
+    Db::execute("INSERT INTO tmp_life_existing_keep (id, note) VALUES (42, 'must-survive')");
+    Db::name('menu')->insert([
+        'name'       => '既有混合大小写菜单',
+        'parentid'   => 54,
+        'app'        => ucfirst($sqlFailMod),
+        'controller' => 'Keep',
+        'action'     => 'index',
+        'type'       => 0,
+        'status'     => 1,
+    ]);
 
     $sqlFailRes = (new ModuleInstaller($sqlFailMod))->run();
     assertLifeSame(false, $sqlFailRes['status'], '安装 SQL 抛异常时必须捕获并返回 status=false');
     assertLife(strpos($sqlFailRes['msg'], 'SQL执行失败') !== false, '错误信息应包含 SQL执行失败');
     assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$sqlFailMod])->count(), 'SQL 失败后 module 表不得有残留');
-    assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_partial'"), 'SQL 失败回滚应清理已创建的半成品表');
+    assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_partial'"), 'SQL 失败回滚应仅删除本次新建的半成品表');
+    assertLifeSame('must-survive', Db::table('tmp_life_existing_keep')->where('id', 42)->value('note'), 'SQL 失败回滚绝不得执行卸载 SQL 误删既有业务表及数据');
+    assertLifeSame(1, (int) Db::name('menu')->whereRaw('LOWER(app) = ?', [$sqlFailMod])->count(), 'SQL 阶段失败不得误删此前已有的同模块菜单');
+    Db::name('menu')->whereRaw('LOWER(app) = ?', [$sqlFailMod])->delete();
+
+    // 1b. 首句 CREATE TABLE 因表已存在而失败时，原有表数据 100% 完好
+    $existMod = 'tmplifeexist_' . $suffix;
+    $createdModDirs[] = $appDir . $existMod;
+    @mkdir($appDir . $existMod . '/install', 0755, true);
+    @mkdir($appDir . $existMod . '/uninstall', 0755, true);
+    file_put_contents($appDir . $existMod . '/Config.inc.php', "<?php return ['modulename' => '既有表保护模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
+    file_put_contents($appDir . $existMod . '/install/' . ucfirst($existMod) . '.sql', "CREATE TABLE tmp_life_existing_keep (id INTEGER PRIMARY KEY);");
+    file_put_contents($appDir . $existMod . '/uninstall/' . ucfirst($existMod) . '.sql', "DROP TABLE IF EXISTS tmp_life_existing_keep;");
+    $existFailRes = (new ModuleInstaller($existMod))->run();
+    assertLifeSame(false, $existFailRes['status'], '首句建表冲突时安装必须失败');
+    assertLifeSame('must-survive', Db::table('tmp_life_existing_keep')->where('id', 42)->value('note'), '首句失败后已有业务表及数据 id=42 必须完好无损');
 
     // 2. 菜单安装失败时逆序回滚（不残留 module 记录与已建表）
     @mkdir($appDir . $menuFailMod . '/install', 0755, true);
@@ -209,6 +237,54 @@ try {
     assertLifeSame(false, $menuFailRes['status'], '菜单安装失败必须返回失败');
     assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$menuFailMod])->count(), '菜单安装失败不得残留 module 记录');
     assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_menufail'"), '菜单安装失败回滚应清理安装 SQL 建的表');
+
+    // 2b. 回滚自身抛出 DB 异常时：不逃逸、不覆盖原始错误、继续执行后续清理
+    $rbErrMod = 'tmpliferberr_' . $suffix;
+    $createdModDirs[] = $appDir . $rbErrMod;
+    @mkdir($appDir . $rbErrMod . '/install', 0755, true);
+    file_put_contents($appDir . $rbErrMod . '/Config.inc.php', "<?php return ['modulename' => '回滚异常隔离模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
+    file_put_contents($appDir . $rbErrMod . '/install/' . ucfirst($rbErrMod) . '.sql', "CREATE TABLE tmp_life_rberr_tbl (id INTEGER PRIMARY KEY);");
+    Db::execute('DROP TABLE access');
+    $rbErrInstaller = new class($rbErrMod) extends ModuleInstaller {
+        protected function clearRbacCache(): bool
+        {
+            return false;
+        }
+    };
+    $rbErrRes = $rbErrInstaller->run();
+    assertLifeSame(false, $rbErrRes['status'], '回滚期间 access 表异常时 run() 仍应返回 status=false 而非抛出异常');
+    assertLife(strpos($rbErrRes['msg'], 'RBAC 缓存清理失败') !== false, '回滚自身异常不得覆盖原始安装失败原因');
+    assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_rberr_tbl'"), '回滚某步抛异常后仍必须继续清理后续新建表');
+    Db::execute('CREATE TABLE access (
+        role_id INTEGER NOT NULL,
+        app VARCHAR(64) NOT NULL,
+        controller VARCHAR(64) NOT NULL,
+        action VARCHAR(64) NOT NULL,
+        status INTEGER NOT NULL DEFAULT 1
+    )');
+
+    // 2c. 已有静态资源目录备份与回滚恢复（安装失败时原文件完好，无半成品残留）
+    $resBackupMod = 'tmpliferesbak_' . $suffix;
+    $createdModDirs[] = $appDir . $resBackupMod;
+    $createdExtraDirs[] = $extraBaseDir . '/' . $resBackupMod;
+    @mkdir($appDir . $resBackupMod . '/install/extra', 0755, true);
+    file_put_contents($appDir . $resBackupMod . '/Config.inc.php', "<?php return ['modulename' => '资源备份模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
+    file_put_contents($appDir . $resBackupMod . '/install/extra/orig.js', 'NEW_OVERWRITE_CONTENT');
+    file_put_contents($appDir . $resBackupMod . '/install/extra/added.js', 'SHOULD_BE_REMOVED');
+    @mkdir($extraBaseDir . '/' . $resBackupMod, 0755, true);
+    file_put_contents($extraBaseDir . '/' . $resBackupMod . '/orig.js', 'ORIGINAL_SAFE_CONTENT');
+
+    $resBakInstaller = new class($resBackupMod) extends ModuleInstaller {
+        protected function clearRbacCache(): bool
+        {
+            return false;
+        }
+    };
+    $resBakFail = $resBakInstaller->run();
+    assertLifeSame(false, $resBakFail['status'], '缓存清理失败时安装必须触发回滚并返回失败');
+    assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$resBackupMod])->count(), '缓存失败回滚应删除 module 记录');
+    assertLifeSame('ORIGINAL_SAFE_CONTENT', file_get_contents($extraBaseDir . '/' . $resBackupMod . '/orig.js'), '安装失败回滚必须原样恢复既有静态资源文件');
+    assertLifeSame(false, file_exists($extraBaseDir . '/' . $resBackupMod . '/added.js'), '安装失败回滚不得残留新复制的静态文件');
 
     // 3. 正常安装：清理 RBAC 缓存 + 静态资源目录权限非 0700
     @mkdir($appDir . $okMod . '/install/extra/sub', 0755, true);
@@ -258,6 +334,19 @@ try {
     $ghostRes = (new ModuleUninstaller($ghostMod))->run();
     assertLifeSame(true, $ghostRes['status'], '无 Config.inc.php 的残留模块仍应支持卸载');
     assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$ghostMod])->count(), '残留模块记录应已清空');
+
+    // 5b. 卸载时 RBAC 缓存清理失败必须明确返回 status=false 与 cache_cleared=false
+    Db::name('module')->insert(['module' => 'TmpLifeGhost_' . $suffix, 'modulename' => '残留模块', 'version' => '1.0.0', 'installtime' => time()]);
+    $cacheFailUninstaller = new class($ghostMod) extends ModuleUninstaller {
+        protected function clearRbacCache(): bool
+        {
+            throw new RuntimeException('redis down');
+        }
+    };
+    $cacheFailUninstRes = $cacheFailUninstaller->run();
+    assertLifeSame(false, $cacheFailUninstRes['status'], '卸载后 RBAC 缓存清理异常时不得误报成功');
+    assertLifeSame(false, $cacheFailUninstRes['data']['cache_cleared'] ?? true, '返回值应明确标示 cache_cleared=false');
+    assertLifeSame(true, $cacheFailUninstRes['data']['data_committed'] ?? false, '返回值应明确标示 data_committed=true');
 
     // 6. Web 控制器与 CLI 命令审计日志后置写入并记录真实成败
     $ctrlRef = new ReflectionClass(ModuleController::class);
