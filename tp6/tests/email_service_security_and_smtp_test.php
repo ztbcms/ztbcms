@@ -141,6 +141,7 @@ try {
     assertEmailSame(PHPMailer::ENCRYPTION_SMTPS, $m465->SMTPSecure, '465 端口未配置 mail_secure 时应自动推断为 SMTPS (ssl)');
     assertEmailSame(true, $m465->SMTPAutoTLS, '465 端口 SMTPAutoTLS 应为 true');
     assertEmailSame(15, $m465->Timeout, '未配置 mail_timeout 时默认超时应为 15 秒');
+    assertEmailSame(15, $m465->getSMTPInstance()->Timelimit, '465 端口 SMTP Timelimit 应同步为 15 秒');
 
     $m587 = EmailService::buildMailer(array_merge($baseConfig, ['mail_port' => '587']), 'to@example.com', '主题', '正文');
     assertEmailSame(PHPMailer::ENCRYPTION_STARTTLS, $m587->SMTPSecure, '587 端口未配置 mail_secure 时应自动推断为 STARTTLS (tls)');
@@ -159,6 +160,7 @@ try {
     );
     assertEmailSame(PHPMailer::ENCRYPTION_STARTTLS, $mStartTls->SMTPSecure, 'mail_secure=STARTTLS 应解析为 tls');
     assertEmailSame(30, $mStartTls->Timeout, 'mail_timeout=30 应生效');
+    assertEmailSame(30, $mStartTls->getSMTPInstance()->Timelimit, 'SMTP Timelimit 应同步为 30 秒');
 
     $mSmtps = EmailService::buildMailer(
         array_merge($baseConfig, ['mail_port' => '25', 'mail_secure' => 'smtps', 'mail_timeout' => 999]),
@@ -168,6 +170,7 @@ try {
     );
     assertEmailSame(PHPMailer::ENCRYPTION_SMTPS, $mSmtps->SMTPSecure, 'mail_secure=smtps 应解析为 ssl');
     assertEmailSame(EmailService::MAX_SMTP_TIMEOUT, $mSmtps->Timeout, '超大 mail_timeout 应裁剪至上限');
+    assertEmailSame(EmailService::MAX_SMTP_TIMEOUT, $mSmtps->getSMTPInstance()->Timelimit, 'SMTP Timelimit 应同步裁剪至上限');
 
     $mNone = EmailService::buildMailer(
         array_merge($baseConfig, ['mail_port' => '465', 'mail_secure' => 'none', 'mail_timeout' => '0']),
@@ -226,9 +229,18 @@ try {
 
     $logFile = $tmpLogDir . 'single.log';
     assertEmail(is_file($logFile), '日志表写入失败后必须写入系统错误日志');
-    $logContent = (string) file_get_contents($logFile);
-    assertEmail(strpos($logContent, 'EmailService 日志表写入失败') !== false, '错误日志应包含 EmailService 日志表写入失败');
-    assertEmail(strpos($logContent, 'to@example.com') !== false, '错误日志应包含收件人上下文');
+    $logLines = file($logFile, FILE_IGNORE_NEW_LINES) ?: [];
+    $errorLogLine = '';
+    foreach ($logLines as $line) {
+        if (strpos($line, 'EmailService 日志表写入失败') !== false) {
+            $errorLogLine = $line;
+            break;
+        }
+    }
+    assertEmail($errorLogLine !== '', '错误日志应包含 EmailService 日志表写入失败');
+    assertEmail(strpos($errorLogLine, 'to=to@example.com') !== false, '该错误日志行应包含收件人占位符替换值');
+    assertEmail(strpos($errorLogLine, 'exception=') !== false, '该错误日志行应包含异常类名');
+    assertEmail(strpos($errorLogLine, 'error=') !== false && strpos($errorLogLine, 'email_send_log') !== false, '该错误日志行应包含实际数据库异常原因');
 
     echo "ALL TESTS PASSED: email_service_security_and_smtp_test\n";
 } catch (\Throwable $e) {

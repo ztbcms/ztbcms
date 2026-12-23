@@ -133,6 +133,7 @@ class EmailService extends BaseService
         $mailer->SMTPSecure = $secureConfig['secure'];
         $mailer->SMTPAutoTLS = $secureConfig['auto_tls'];
         $mailer->Timeout = $timeout;
+        $mailer->getSMTPInstance()->Timelimit = $timeout;
         $mailer->setFrom($fromEmail, $fromName);
         $mailer->addAddress($toEmail);
         $mailer->isHTML(true);
@@ -189,13 +190,16 @@ class EmailService extends BaseService
         } catch (\Throwable $logEx) {
             // 日志表写入失败不影响邮件真实发送结果返回，但记录错误日志便于排查
             try {
-                Log::error('EmailService 日志表写入失败', [
-                    'to_email'    => $log['to_email'],
-                    'from_email'  => $log['from_email'],
-                    'send_status' => $log['status'],
-                    'exception'   => get_class($logEx),
-                    'error'       => $logEx->getMessage(),
-                ]);
+                Log::error(
+                    'EmailService 日志表写入失败 to={to_email} from={from_email} status={send_status} exception={exception} error={error}',
+                    [
+                        'to_email'    => $log['to_email'],
+                        'from_email'  => $log['from_email'],
+                        'send_status' => $log['status'],
+                        'exception'   => get_class($logEx),
+                        'error'       => preg_replace('/[\r\n]+/', ' ', $logEx->getMessage()),
+                    ]
+                );
             } catch (\Throwable $ignore) {
                 // 避免日志通道本身异常破坏邮件发送结果返回
             }
