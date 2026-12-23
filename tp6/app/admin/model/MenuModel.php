@@ -140,7 +140,7 @@ class MenuModel extends Model
     }
 
     /**
-     * 模块安装时进行菜单注册
+     * 模块安装时进行菜单注册（顶层调用启用事务，保证子菜单失败时整体原子回滚）
      * @param array $data 菜单数据
      * @param array $config 模块配置
      * @param int $parentid 父菜单ID
@@ -155,17 +155,97 @@ class MenuModel extends Model
         if (empty($config)) {
             return BaseService::createReturn(false, null, '模块配置信息为空');
         }
-        //默认安装时父级ID
-        $localMenu = Db::name('menu')->where([['app', '=', 'Admin'], ['controller', '=', 'Module'], ['action', '=', 'local']])->findOrEmpty();
-        $defaultMenuParentid = $localMenu && isset($localMenu['id']) ? $localMenu['id'] : 42;
+
+        $rootParentId = (int) $parentid;
+        $defaultMenuParentid = null;
+        $startedTrans = false;
+        if ($rootParentId === 0) {
+            Db::startTrans();
+            $startedTrans = true;
+        }
+        try {
+            $res = $this->installModuleMenuNodes($data, $config, $rootParentId, $defaultMenuParentid);
+            if ($startedTrans) {
+                if (!empty($res['status'])) {
+                    Db::commit();
+                } else {
+                    Db::rollback();
+                }
+            }
+            return $res;
+        } catch (\Throwable $e) {
+            if ($startedTrans) {
+                Db::rollback();
+            }
+            return BaseService::createReturn(false, null, 'Menu 安装异常：' . $e->getMessage());
+        }
+    }
+
+    /**
+     * 惰性查询系统默认“模块”父菜单 ID（与 ModuleMenuSynchronizer::findDefaultParentMenu() 口径一致）
+     *
+     * @return int|null 找到唯一匹配项返回其 ID；缺失或重名歧义返回 null
+     */
+    private function findDefaultModuleParentId(): ?int
+    {
+        $menus = Db::name('menu')
+            ->whereRaw('LOWER(`app`) = ?', ['admin'])
+            ->whereRaw('LOWER(`controller`) = ?', ['module'])
+            ->whereRaw('LOWER(`action`) = ?', ['index'])
+            ->where('type', '=', self::TYPE_MENU)
+            ->order('id', 'ASC')
+            ->select()
+            ->toArray();
+        if (count($menus) !== 1) {
+            return null;
+        }
+        return (int) $menus[0]['id'];
+    }
+
+    /**
+     * 递归写入模块菜单节点
+     *
+     * @param array    $data                菜单节点列表
+     * @param array    $config              模块配置
+     * @param int      $parentid            调用方指定的父菜单 ID（0 表示顶层按节点配置解析）
+     * @param int|null $defaultMenuParentid 惰性缓存的系统默认“模块”父菜单 ID
+     * @return array
+     */
+    private function installModuleMenuNodes(array $data, array $config, int $parentid, ?int &$defaultMenuParentid): array
+    {
         foreach ($data as $index => $rs) {
-            if (empty($rs['route'])) {
+            if (!is_array($rs)) {
+                return BaseService::createReturn(false, null, '菜单信息配置有误，节点必须为数组');
+            }
+            if (!isset($rs['name']) || !is_scalar($rs['name']) || trim((string) $rs['name']) === '') {
+                return BaseService::createReturn(false, null, '菜单信息配置有误，name 不能为空');
+            }
+            if (empty($rs['route']) || !is_string($rs['route'])) {
                 return BaseService::createReturn(false, null, '菜单信息配置有误，route 不能为空');
             }
             $route = $this->menuRoute($rs['route']);
-            $pid = $parentid ?: ((is_null($rs['parentid']) || !isset($rs['parentid'])) ? (int)$defaultMenuParentid : $rs['parentid']);
+            if ($route === null) {
+                return BaseService::createReturn(false, null, '菜单路由配置有误：' . $rs['route']);
+            }
+            if ($parentid > 0) {
+                $pid = $parentid;
+            } elseif (!isset($rs['parentid'])) {
+                if ($defaultMenuParentid === null) {
+                    $defaultMenuParentid = $this->findDefaultModuleParentId();
+                    if ($defaultMenuParentid === null) {
+                        return BaseService::createReturn(false, null, '无法唯一定位系统“模块”父菜单 admin/Module/index');
+                    }
+                }
+                $pid = $defaultMenuParentid;
+            } elseif (is_int($rs['parentid']) && $rs['parentid'] >= 0) {
+                $pid = $rs['parentid'];
+            } elseif (is_string($rs['parentid']) && ctype_digit($rs['parentid'])) {
+                $pid = (int) $rs['parentid'];
+            } else {
+                return BaseService::createReturn(false, null, '菜单 parentid 配置有误');
+            }
             $newData = array_merge(array(
-                'name' => $rs['name'],
+                'name' => trim((string) $rs['name']),
                 'parentid' => $pid,
                 'type' => isset($rs['type']) ? $rs['type'] : 1,
                 'status' => isset($rs['status']) ? $rs['status'] : 0,
@@ -180,28 +260,42 @@ class MenuModel extends Model
             }
             //是否有子菜单
             if (!empty($rs['child'])) {
-                $this->installModuleMenu($rs['child'], $config, $newId);
+                if (!is_array($rs['child'])) {
+                    return BaseService::createReturn(false, null, '子菜单 child 必须为数组');
+                }
+                $childRes = $this->installModuleMenuNodes($rs['child'], $config, (int) $newId, $defaultMenuParentid);
+                if (empty($childRes['status'])) {
+                    return $childRes;
+                }
             }
         }
         return BaseService::createReturn(true, null, '安装菜单完成');
     }
 
     /**
-     * 把模块安装时，Menu.php中配置的route进行转换
-     * @param $route
-     * @return array
+     * 把模块安装时，Menu.php中配置的route进行转换并严格校验 3 段均非空
+     * @param string $route
+     * @return array|null
      */
-    private function menuRoute($route)
+    private function menuRoute($route): ?array
     {
-        $route = explode('/', $route, 3);
-        if (count($route) < 3) {
-            array_unshift($route, $route[0]);
+        $parts = explode('/', trim($route));
+        if (count($parts) === 2) {
+            array_unshift($parts, $parts[0]);
         }
-        $data = array(
-            'app' => $route[0],
-            'controller' => $route[1],
-            'action' => $route[2],
-        );
-        return $data;
+        if (count($parts) !== 3) {
+            return null;
+        }
+        $app = trim($parts[0]);
+        $controller = trim($parts[1]);
+        $action = trim($parts[2]);
+        if ($app === '' || $controller === '' || $action === '') {
+            return null;
+        }
+        return [
+            'app' => $app,
+            'controller' => $controller,
+            'action' => $action,
+        ];
     }
 }
