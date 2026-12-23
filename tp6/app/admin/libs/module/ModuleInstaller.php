@@ -98,7 +98,7 @@ class ModuleInstaller extends BaseService
             'module_inserted'     => false,
             'resource_attempted'  => false,
             'resource_backup_dir' => null,
-            'menu_installed'      => false,
+            'installed_menu_ids'  => [],
             'created_tables'      => [],
             'need_cache_clear'    => false,
         ];
@@ -125,16 +125,23 @@ class ModuleInstaller extends BaseService
                 return $res;
             }
 
-            // 2. 执行菜单项安装（仅在成功写入且实际存在 Menu.php 时置位，避免误删既有菜单）
-            $menuFileExists = is_file(base_path() . "{$moduleName}/install/Menu.php");
+            // 2. 执行菜单项安装（仅记录本次实际新增的菜单 ID 集合，绝不误删历史菜单与历史权限）
+            $menuFilePath = base_path() . "{$moduleName}/install/Menu.php";
+            $beforeMenuIds = is_file($menuFilePath)
+                ? array_map('intval', Db::name('menu')->whereRaw('LOWER(`app`) = ?', [$moduleName])->column('id'))
+                : [];
             $res = $this->_installMenu($moduleName, $config);
             if (!$res['status']) {
                 $rollbackOnce();
                 return $res;
             }
-            if ($menuFileExists) {
-                $rollbackContext['menu_installed'] = true;
-                $rollbackContext['need_cache_clear'] = true;
+            if (is_file($menuFilePath)) {
+                $afterMenuIds = array_map('intval', Db::name('menu')->whereRaw('LOWER(`app`) = ?', [$moduleName])->column('id'));
+                $newMenuIds = array_values(array_diff($afterMenuIds, $beforeMenuIds));
+                if (!empty($newMenuIds)) {
+                    $rollbackContext['installed_menu_ids'] = $newMenuIds;
+                    $rollbackContext['need_cache_clear'] = true;
+                }
             }
 
             // 3. 静态资源文件复制（0755）：若目标目录已存在先原子移至备份目录，支持失败原样恢复
@@ -281,10 +288,16 @@ class ModuleInstaller extends BaseService
         $defaultConn = (string) Config::get('database.default');
         $driver = strtolower((string) Config::get("database.connections.{$defaultConn}.type"));
         if ($driver === 'sqlite') {
-            $rows = Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name = ?", [$tableName]);
+            $rows = Db::query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE LIMIT 1",
+                [$tableName]
+            );
             return !empty($rows);
         }
-        $rows = Db::query('SHOW TABLES LIKE ?', [$tableName]);
+        $rows = Db::query(
+            'SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND LOWER(table_name) = LOWER(?) LIMIT 1',
+            [$tableName]
+        );
         return !empty($rows);
     }
 
@@ -482,11 +495,15 @@ class ModuleInstaller extends BaseService
         $cleanModule = $context === null ? true : !empty($context['module_inserted']);
         $cleanResource = $context !== null && !empty($context['resource_attempted']);
         $backupDir = ($context !== null && !empty($context['resource_backup_dir'])) ? (string) $context['resource_backup_dir'] : '';
-        $cleanMenu = $context === null ? true : !empty($context['menu_installed']);
+        $installedMenuIds = ($context !== null && !empty($context['installed_menu_ids']) && is_array($context['installed_menu_ids']))
+            ? array_values(array_filter(array_map('intval', $context['installed_menu_ids']), static function (int $id): bool {
+                return $id > 0;
+            }))
+            : [];
         $createdTables = ($context !== null && !empty($context['created_tables']) && is_array($context['created_tables']))
             ? $context['created_tables']
             : [];
-        $needCacheClear = $context === null ? true : (!empty($context['need_cache_clear']) || $cleanModule || $cleanMenu || !empty($createdTables));
+        $needCacheClear = $context === null ? true : (!empty($context['need_cache_clear']) || $cleanModule || !empty($installedMenuIds) || !empty($createdTables));
 
         // 1. 删除安装记录（大小写无关匹配）
         if ($cleanModule) {
@@ -529,8 +546,8 @@ class ModuleInstaller extends BaseService
             }
         }
 
-        // 3. 清理本次已安装的权限与菜单（大小写无关匹配）
-        if ($cleanMenu) {
+        // 3. 清理本次已安装的菜单（仅按本次新增 ID 精确删除；单参 null 历史模式保留全量清理 access 与 menu）
+        if ($context === null) {
             try {
                 Db::name('access')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
             } catch (\Throwable $e) {
@@ -543,6 +560,15 @@ class ModuleInstaller extends BaseService
                 Db::name('menu')->whereRaw('LOWER(`app`) = ?', [$moduleName])->delete();
             } catch (\Throwable $e) {
                 $this->logModuleWarning('模块安装回滚删除 menu 失败 module={module} error={error}', [
+                    'module' => $moduleName,
+                    'error'  => $e->getMessage(),
+                ]);
+            }
+        } elseif (!empty($installedMenuIds)) {
+            try {
+                Db::name('menu')->whereIn('id', $installedMenuIds)->delete();
+            } catch (\Throwable $e) {
+                $this->logModuleWarning('模块安装回滚删除本次新增 menu 失败 module={module} error={error}', [
                     'module' => $moduleName,
                     'error'  => $e->getMessage(),
                 ]);

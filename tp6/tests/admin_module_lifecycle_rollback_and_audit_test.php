@@ -225,6 +225,60 @@ try {
     assertLifeSame(false, $existFailRes['status'], '首句建表冲突时安装必须失败');
     assertLifeSame('must-survive', Db::table('tmp_life_existing_keep')->where('id', 42)->value('note'), '首句失败后已有业务表及数据 id=42 必须完好无损');
 
+    // 1c. 混合大小写已有表 + CREATE TABLE IF NOT EXISTS + 后续失败回滚：不得误删原有表（R2-2）
+    Db::execute('CREATE TABLE TmpLifeMixedCase (id INTEGER PRIMARY KEY, note TEXT)');
+    Db::execute("INSERT INTO TmpLifeMixedCase (id, note) VALUES (42, 'mixed-must-survive')");
+    $mixedTblMod = 'tmplifemixedtbl_' . $suffix;
+    $createdModDirs[] = $appDir . $mixedTblMod;
+    @mkdir($appDir . $mixedTblMod . '/install', 0755, true);
+    file_put_contents($appDir . $mixedTblMod . '/Config.inc.php', "<?php return ['modulename' => '大小写表保护模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
+    file_put_contents($appDir . $mixedTblMod . '/install/' . ucfirst($mixedTblMod) . '.sql', "CREATE TABLE IF NOT EXISTS tmplifemixedcase (id INTEGER PRIMARY KEY);");
+    $mixedTblInstaller = new class($mixedTblMod) extends ModuleInstaller {
+        protected function clearRbacCache(): bool
+        {
+            return false;
+        }
+    };
+    $mixedTblFailRes = $mixedTblInstaller->run();
+    assertLifeSame(false, $mixedTblFailRes['status'], '缓存失败时安装必须失败');
+    assertLifeSame('mixed-must-survive', Db::table('TmpLifeMixedCase')->where('id', 42)->value('note'), '大小写不一致已有表 + IF NOT EXISTS 在回滚后必须完好无损');
+
+    // 1d. 空 Menu.php 或非空 Menu.php 回滚时均不得误删历史菜单与历史权限（R2-3）
+    $histMenuMod = 'tmplifehistmenu_' . $suffix;
+    $createdModDirs[] = $appDir . $histMenuMod;
+    @mkdir($appDir . $histMenuMod . '/install', 0755, true);
+    file_put_contents($appDir . $histMenuMod . '/Config.inc.php', "<?php return ['modulename' => '历史菜单保护模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
+    $histMenuId = (int) Db::name('menu')->insertGetId([
+        'name'       => '历史遗留菜单',
+        'parentid'   => 54,
+        'app'        => ucfirst($histMenuMod),
+        'controller' => 'Old',
+        'action'     => 'index',
+        'type'       => 0,
+        'status'     => 1,
+    ]);
+    Db::name('access')->insert(['role_id' => 2, 'app' => ucfirst($histMenuMod), 'controller' => 'Old', 'action' => 'index', 'status' => 1]);
+
+    $histFailInstaller = new class($histMenuMod) extends ModuleInstaller {
+        protected function clearRbacCache(): bool
+        {
+            return false;
+        }
+    };
+    // 场景 A: 空 Menu.php
+    file_put_contents($appDir . $histMenuMod . '/install/Menu.php', "<?php return [];");
+    assertLifeSame(false, $histFailInstaller->run()['status'], '空 Menu.php 下缓存失败应返回失败');
+    assertLifeSame(1, (int) Db::name('menu')->where('id', $histMenuId)->count(), '空 Menu.php 回滚不得误删历史菜单');
+    assertLifeSame(1, (int) Db::name('access')->whereRaw('LOWER(app) = ?', [$histMenuMod])->count(), '空 Menu.php 回滚不得误删历史权限');
+    // 场景 B: 新增菜单 Menu.php
+    file_put_contents($appDir . $histMenuMod . '/install/Menu.php', "<?php return [['parentid' => null, 'route' => '{$histMenuMod}/NewPage/index', 'type' => 0, 'status' => 1, 'name' => '新增菜单']];");
+    assertLifeSame(false, $histFailInstaller->run()['status'], '新增 Menu.php 下缓存失败应返回失败');
+    assertLifeSame(1, (int) Db::name('menu')->where('id', $histMenuId)->count(), '非空 Menu.php 回滚不得误删历史菜单');
+    assertLifeSame(0, (int) Db::name('menu')->whereRaw('LOWER(app) = ?', [$histMenuMod])->where('controller', 'NewPage')->count(), '非空 Menu.php 回滚必须删除本次新增菜单');
+    assertLifeSame(1, (int) Db::name('access')->whereRaw('LOWER(app) = ?', [$histMenuMod])->count(), '安装回滚不得误删历史权限');
+    Db::name('menu')->where('id', $histMenuId)->delete();
+    Db::name('access')->whereRaw('LOWER(app) = ?', [$histMenuMod])->delete();
+
     // 2. 菜单安装失败时逆序回滚（不残留 module 记录与已建表）
     @mkdir($appDir . $menuFailMod . '/install', 0755, true);
     @mkdir($appDir . $menuFailMod . '/uninstall', 0755, true);
@@ -238,30 +292,43 @@ try {
     assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$menuFailMod])->count(), '菜单安装失败不得残留 module 记录');
     assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_menufail'"), '菜单安装失败回滚应清理安装 SQL 建的表');
 
-    // 2b. 回滚自身抛出 DB 异常时：不逃逸、不覆盖原始错误、继续执行后续清理
+    // 2b. 回滚自身抛出 DB 异常时：真实进入 menu 删除分支触发异常，不逃逸、不覆盖原始错误、继续执行后续新建表清理（R2-5）
     $rbErrMod = 'tmpliferberr_' . $suffix;
     $createdModDirs[] = $appDir . $rbErrMod;
     @mkdir($appDir . $rbErrMod . '/install', 0755, true);
     file_put_contents($appDir . $rbErrMod . '/Config.inc.php', "<?php return ['modulename' => '回滚异常隔离模块', 'version' => '1.0.0', 'adaptation' => '4.0.0', 'depend' => []];");
     file_put_contents($appDir . $rbErrMod . '/install/' . ucfirst($rbErrMod) . '.sql', "CREATE TABLE tmp_life_rberr_tbl (id INTEGER PRIMARY KEY);");
-    Db::execute('DROP TABLE access');
+    file_put_contents($appDir . $rbErrMod . '/install/Menu.php', "<?php return [['parentid' => null, 'route' => '{$rbErrMod}/Main/index', 'type' => 0, 'status' => 1, 'name' => '回滚测试菜单']];");
+    $savedMenuRows = Db::name('menu')->select()->toArray();
     $rbErrInstaller = new class($rbErrMod) extends ModuleInstaller {
         protected function clearRbacCache(): bool
         {
+            Db::execute('DROP TABLE menu');
             return false;
         }
     };
     $rbErrRes = $rbErrInstaller->run();
-    assertLifeSame(false, $rbErrRes['status'], '回滚期间 access 表异常时 run() 仍应返回 status=false 而非抛出异常');
+    assertLifeSame(false, $rbErrRes['status'], '回滚期间 menu 表异常时 run() 仍应返回 status=false 而非抛出异常');
     assertLife(strpos($rbErrRes['msg'], 'RBAC 缓存清理失败') !== false, '回滚自身异常不得覆盖原始安装失败原因');
-    assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_rberr_tbl'"), '回滚某步抛异常后仍必须继续清理后续新建表');
-    Db::execute('CREATE TABLE access (
-        role_id INTEGER NOT NULL,
-        app VARCHAR(64) NOT NULL,
-        controller VARCHAR(64) NOT NULL,
-        action VARCHAR(64) NOT NULL,
-        status INTEGER NOT NULL DEFAULT 1
+    assertLifeSame([], Db::query("SELECT name FROM sqlite_master WHERE type='table' AND name='tmp_life_rberr_tbl'"), '回滚菜单删除抛异常后仍必须继续清理后续新建表');
+    assertLifeSame(0, (int) Db::name('module')->whereRaw('LOWER(module) = ?', [$rbErrMod])->count(), '回滚后 module 记录应已被删除');
+    Db::execute('CREATE TABLE menu (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name VARCHAR(64) NOT NULL DEFAULT "",
+        parentid INTEGER NOT NULL DEFAULT 0,
+        app VARCHAR(64) NOT NULL DEFAULT "",
+        controller VARCHAR(64) NOT NULL DEFAULT "",
+        action VARCHAR(64) NOT NULL DEFAULT "",
+        parameter VARCHAR(255) NOT NULL DEFAULT "",
+        type INTEGER NOT NULL DEFAULT 1,
+        status INTEGER NOT NULL DEFAULT 1,
+        remark VARCHAR(255) NOT NULL DEFAULT "",
+        listorder INTEGER NOT NULL DEFAULT 0,
+        icon VARCHAR(255) NOT NULL DEFAULT ""
     )');
+    foreach ($savedMenuRows as $row) {
+        Db::name('menu')->insert($row);
+    }
 
     // 2c. 已有静态资源目录备份与回滚恢复（安装失败时原文件完好，无半成品残留）
     $resBackupMod = 'tmpliferesbak_' . $suffix;
