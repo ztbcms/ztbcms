@@ -316,7 +316,7 @@ class ModuleService extends ModuleLifecycleService
             if (preg_match('/(^,)|(,$)|(,\s*,)/', $branch) === 1) {
                 return null;
             }
-            $normalizedBranch = preg_replace('/(>=|<=|==|>|<|=|\^|~)\s+/', '$1', $branch);
+            $normalizedBranch = preg_replace('/(?<=^|[\s,])(>=|<=|==|>|<|=|\^|~)\s+(?=[vV]?\d)/', '$1', $branch);
             if (!is_string($normalizedBranch)) {
                 return null;
             }

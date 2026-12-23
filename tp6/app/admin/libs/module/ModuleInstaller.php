@@ -58,7 +58,7 @@ class ModuleInstaller extends BaseService
             }
         }
         //依赖模块检测
-        if (array_key_exists('depend', $config) && $config['depend'] !== null && !is_array($config['depend'])) {
+        if (array_key_exists('depend', $config) && !is_array($config['depend'])) {
             return self::createReturn(false, null, '依赖模块配置格式无效');
         }
         if (!empty($config['depend']) && is_array($config['depend'])) {

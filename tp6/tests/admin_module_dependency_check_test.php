@@ -161,6 +161,11 @@ try {
         ['1.0.0-1', '<1.0.0', true],
         ['2.0.0-alpha.1', '^1.0.0', false],
         ['1.0.0-alpha.1', '<1.0.0-alpha.beta', true],
+        ['1.2.3', '> = 1.2.3', false],
+        ['1.2.3', '< = 1.2.3', false],
+        ['1.2.3', '= = 1.2.3', false],
+        ['1.2.3', '^1 || > = 9', false],
+        ['1.5.0', '>= 1.0.0, < 2.0.0', true],
     ];
     foreach ($cases as [$installedVer, $constraint, $expected]) {
         assertDepSame(
@@ -220,16 +225,18 @@ try {
     $nullConstraintBadVer = (new ModuleInstaller($tmpConsumerMod))->run();
     assertDepSame(false, $nullConstraintBadVer['status'], '空约束遇到非法已安装版本必须拒绝安装');
 
-    // 3e. 非数组 depend 声明必须 fail-closed 拒绝
-    $badTypeCode = '<?php return ' . var_export([
-        'modulename' => '依赖测试模块',
-        'version'    => '1.0.0',
-        'adaptation' => '4.0.0',
-        'depend'     => 'invalid-depend',
-    ], true) . ';';
-    file_put_contents($tmpConsumerDir . '/Config.inc.php', $badTypeCode);
-    $badTypeRes = (new ModuleInstaller($tmpConsumerMod))->run();
-    assertDepSame(false, $badTypeRes['status'], '非数组 depend 声明必须拒绝安装');
+    // 3e. 非数组 depend 声明（含顶层 null）必须 fail-closed 拒绝
+    foreach (['invalid-depend', null] as $badDependVal) {
+        $badTypeCode = '<?php return ' . var_export([
+            'modulename' => '依赖测试模块',
+            'version'    => '1.0.0',
+            'adaptation' => '4.0.0',
+            'depend'     => $badDependVal,
+        ], true) . ';';
+        file_put_contents($tmpConsumerDir . '/Config.inc.php', $badTypeCode);
+        $badTypeRes = (new ModuleInstaller($tmpConsumerMod))->run();
+        assertDepSame(false, $badTypeRes['status'], '非数组 depend 声明必须拒绝安装: ' . var_export($badDependVal, true));
+    }
 
     // 3f. 满足混合大小写依赖约束后应成功安装
     $writeConsumerConfig(['DemoMod', 'WeChat' => '^2.0.0']);
