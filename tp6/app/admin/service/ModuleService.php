@@ -61,6 +61,210 @@ class ModuleService extends ModuleLifecycleService
     }
 
     /**
+     * 规范化模块依赖声明列表
+     *
+     * - 索引数组项（如 `['Demo']`）：模块名取 `$value`，默认版本约束为 `'1.0.0'`（最低版本 >=1.0.0）。
+     * - 关联数组项（如 `['WeChat' => '^2.0.0']`）：模块名取 `$key`，版本约束取 `$value`。
+     * - 所有模块名统一转小写并去空白，避免大小写失配。
+     *
+     * @param mixed $rawDepend Config.inc.php 中的 depend 字段
+     * @return array<int, array{module: string, version: string, valid: bool}>
+     */
+    public static function normalizeDepends($rawDepend): array
+    {
+        if (!is_array($rawDepend) || empty($rawDepend)) {
+            return [];
+        }
+        $depends = [];
+        foreach ($rawDepend as $key => $value) {
+            if (is_int($key)) {
+                $rawModule = $value;
+                $rawVersion = '1.0.0';
+            } else {
+                $rawModule = $key;
+                $rawVersion = $value;
+            }
+            $valid = true;
+            $moduleName = '';
+            try {
+                $moduleName = self::assertValidModuleName($rawModule);
+            } catch (\InvalidArgumentException $e) {
+                $valid = false;
+                $moduleName = is_scalar($rawModule) ? strtolower(trim((string) $rawModule)) : '';
+            }
+            if ($rawVersion === null) {
+                $version = '';
+            } elseif (is_scalar($rawVersion) && !is_bool($rawVersion)) {
+                $version = trim((string) $rawVersion);
+            } else {
+                $valid = false;
+                $version = '';
+            }
+            $depends[] = [
+                'module'  => $moduleName,
+                'version' => $version,
+                'valid'   => $valid,
+            ];
+        }
+        return $depends;
+    }
+
+    /**
+     * 将版本字符串解析为 3 段数值版本（major.minor.patch）
+     *
+     * @param string $version 原始版本号
+     * @return array{normalized: string, parts: array{0: int, 1: int, 2: int}, segment_count: int}|null
+     */
+    private static function parseSemverCore(string $version): ?array
+    {
+        $trimmed = trim($version);
+        if ($trimmed === '') {
+            return null;
+        }
+        $trimmed = preg_replace('/^[vV]/', '', $trimmed);
+        if (!is_string($trimmed) || preg_match('/^(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/', $trimmed, $matches) !== 1) {
+            return null;
+        }
+        $major = (int) $matches[1];
+        $minor = isset($matches[2]) && $matches[2] !== '' ? (int) $matches[2] : 0;
+        $patch = isset($matches[3]) && $matches[3] !== '' ? (int) $matches[3] : 0;
+        $segmentCount = 1;
+        if (isset($matches[2]) && $matches[2] !== '') {
+            $segmentCount = 2;
+        }
+        if (isset($matches[3]) && $matches[3] !== '') {
+            $segmentCount = 3;
+        }
+        $normalized = "{$major}.{$minor}.{$patch}";
+        if (strpos($trimmed, '-') !== false) {
+            $normalized = $trimmed;
+        }
+        return [
+            'normalized'    => $normalized,
+            'parts'         => [$major, $minor, $patch],
+            'segment_count' => $segmentCount,
+        ];
+    }
+
+    /**
+     * 判断单个原子版本约束条件是否匹配已安装版本
+     *
+     * @param array{normalized: string, parts: array{0: int, 1: int, 2: int}, segment_count: int} $installed 已解析的已安装版本
+     * @param string $atom 单个约束 token
+     * @return bool
+     */
+    private static function matchesSingleConstraint(array $installed, string $atom): bool
+    {
+        $atom = trim($atom);
+        if ($atom === '' || $atom === '*') {
+            return $atom === '*';
+        }
+        $installedVersion = $installed['normalized'];
+
+        if (strpos($atom, '^') === 0) {
+            $base = self::parseSemverCore(substr($atom, 1));
+            if ($base === null) {
+                return false;
+            }
+            [$major, $minor, $patch] = $base['parts'];
+            if ($major > 0) {
+                $upper = ($major + 1) . '.0.0';
+            } elseif ($minor > 0) {
+                $upper = '0.' . ($minor + 1) . '.0';
+            } elseif ($base['segment_count'] >= 3) {
+                $upper = '0.0.' . ($patch + 1);
+            } elseif ($base['segment_count'] === 2) {
+                $upper = '0.1.0';
+            } else {
+                $upper = '1.0.0';
+            }
+            return version_compare($installedVersion, $base['normalized'], '>=')
+                && version_compare($installedVersion, $upper, '<');
+        }
+
+        if (strpos($atom, '~') === 0) {
+            $base = self::parseSemverCore(substr($atom, 1));
+            if ($base === null) {
+                return false;
+            }
+            [$major, $minor] = $base['parts'];
+            if ($base['segment_count'] >= 3) {
+                $upper = $major . '.' . ($minor + 1) . '.0';
+            } else {
+                $upper = ($major + 1) . '.0.0';
+            }
+            return version_compare($installedVersion, $base['normalized'], '>=')
+                && version_compare($installedVersion, $upper, '<');
+        }
+
+        if (preg_match('/^(>=|<=|==|>|<|=)\s*(.+)$/', $atom, $matches) === 1) {
+            $op = $matches[1] === '=' ? '==' : $matches[1];
+            $target = self::parseSemverCore($matches[2]);
+            if ($target === null) {
+                return false;
+            }
+            return version_compare($installedVersion, $target['normalized'], $op);
+        }
+
+        // 纯版本号（如 "1.0.0"）按最低版本 >= 处理
+        $plain = self::parseSemverCore($atom);
+        if ($plain === null) {
+            return false;
+        }
+        return version_compare($installedVersion, $plain['normalized'], '>=');
+    }
+
+    /**
+     * 校验已安装版本号是否满足模块依赖版本约束（支持 ^ / ~ / >= / <= / > / < / = / * / 纯最低版本 / 复合 AND / ||）
+     *
+     * 非法版本号或无法识别的约束一律 fail-closed 返回 false。
+     *
+     * @param string $installedVersion 已安装模块版本号
+     * @param string $constraint       版本约束表达式
+     * @return bool
+     */
+    public static function satisfiesVersionConstraint(string $installedVersion, string $constraint): bool
+    {
+        $installed = self::parseSemverCore($installedVersion);
+        if ($installed === null) {
+            return false;
+        }
+        $constraint = trim($constraint);
+        if ($constraint === '') {
+            return true;
+        }
+
+        $orBranches = explode('||', $constraint);
+        foreach ($orBranches as $branch) {
+            $branch = trim($branch);
+            if ($branch === '') {
+                return false;
+            }
+            // 将 ">= 1.0.0" 等运算符与版本号间的空白去掉，再按逗号或空白切分 AND 条件
+            $normalizedBranch = preg_replace('/(>=|<=|==|>|<|=|\^|~)\s+/', '$1', $branch);
+            if (!is_string($normalizedBranch)) {
+                return false;
+            }
+            $atoms = preg_split('/[\s,]+/', trim($normalizedBranch), -1, PREG_SPLIT_NO_EMPTY);
+            if (empty($atoms)) {
+                return false;
+            }
+            $allMatched = true;
+            foreach ($atoms as $atom) {
+                if (!self::matchesSingleConstraint($installed, $atom)) {
+                    $allMatched = false;
+                    break;
+                }
+            }
+            if ($allMatched) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * 独立查询数据库中已安装的模块记录（不依赖 Config.inc.php 是否存在）
      *
      * @param string $module 模块名称
@@ -282,16 +486,11 @@ class ModuleService extends ModuleLifecycleService
             return self::createReturn(false, null, '模块配置文件格式异常');
         }
         $depend = [];
-        // 适配部分依赖没有写明版本，默认 ^1.0.0
-        if (isset($moduleConfig['depend']) && is_array($moduleConfig['depend'])) {
-            foreach ($moduleConfig['depend'] as $key => $value) {
-                if (is_int($key)) {
-                    // 没有指定版本
-                    $depend [] = ['module' => $key, 'version' => '^1.0.0'];
-                } else {
-                    $depend [] = ['module' => $key, 'version' => $value];
-                }
-            }
+        foreach (self::normalizeDepends($moduleConfig['depend'] ?? []) as $item) {
+            $depend[] = [
+                'module'  => $item['module'],
+                'version' => $item['version'],
+            ];
         }
         $moduleConfig['depend_list'] = $depend;
         $moduleConfig['module'] = $moduleName;

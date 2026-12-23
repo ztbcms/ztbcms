@@ -12,7 +12,7 @@
                     <span>{{moduleInfo['adaptation']}}</span>
                 </el-form-item>
                 <el-form-item label="依赖模块:" >
-                    <template v-if="moduleInfo['depend_list']">
+                    <template v-if="!moduleInfo['depend_list'] || moduleInfo['depend_list'].length === 0">
                         暂无
                     </template>
                     <template v-else>
@@ -57,7 +57,8 @@
             data:function() {
                 return {
                     moduleInfo: {
-                        install_time: ''
+                        install_time: '',
+                        depend_list: []
                     },
                     disabled_install: false,
                     disabled_uninstall: false,
