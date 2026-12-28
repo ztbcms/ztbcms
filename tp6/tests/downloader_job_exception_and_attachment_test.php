@@ -432,9 +432,9 @@ try {
         '普通下载失败写库异常时监控必须记录为 exception 而非 succeeded'
     );
 
-    // 恢复写库后，同一消息第 2 次重试应按链路前缀自愈接管、写入 STATE_FAIL 并删除消息
+    // 恢复写库后，同一消息第 2 次重试应按链路前缀自愈接管、写入 STATE_FAIL、标记队列任务 failed 并删除消息
     $err404b = processNextDownloaderJob($worker, 0, 0, true);
-    assertDownloaderJobException($err404b === null, '写库恢复后同消息重试应正常写回 STATE_FAIL 并完成');
+    assertDownloaderJobException($err404b === null, '写库恢复后同消息重试应正常写回 STATE_FAIL 并终止不可重试任务');
     $row2Done = Db::name('downloader')->where('downloader_id', $id2)->find();
     assertDownloaderJobException(
         intval($row2Done['downloader_state']) === DownloaderModel::STATE_FAIL
@@ -442,6 +442,12 @@ try {
         '同消息自愈重试后应正确更新为 STATE_FAIL 并记录 HTTP Error: 404'
     );
     assertDownloaderJobException(Db::name('queue_jobs')->where('queue', 'downloader')->count() === 0, '自愈完成后应删除队列消息');
+    $mon404b = Db::name('queue_monitor')->order('id', 'desc')->find();
+    assertDownloaderJobException(
+        ($mon404b['status'] ?? '') === QueueMonitorModel::STATUS_FAILED
+        && strpos((string)$mon404b['exception_message'], 'HTTP Error: 404') !== false,
+        '不可重试 404 下载失败在队列监控中必须记为 failed 而非 succeeded'
+    );
 
     // 场景 3（Round 2 P1-2）：重试耗尽的队列消息不得中断另一条正在执行的同步下载
     resetQueueTables();
@@ -569,7 +575,7 @@ try {
     $app->instance('request', $postRequest);
 
     $panelController = new DownloaderPanelController($app);
-    $panelResponse = $panelController->index($postRequest);
+    $panelResponse = $panelController->implement($postRequest);
     assertDownloaderJobException($panelResponse instanceof Json, 'Panel POST implement 应返回 JSON 响应');
     $panelPayload = $panelResponse->getData();
     assertDownloaderJobException(
@@ -580,7 +586,7 @@ try {
 
     Db::name('downloader')->where('downloader_id', $syncErrId)->update(['downloader_state' => DownloaderModel::STATE_WAIT]);
     $logController = new DownloaderLogController($app);
-    $logResponse = $logController->index($postRequest);
+    $logResponse = $logController->implement($postRequest);
     assertDownloaderJobException($logResponse instanceof Json, 'Log POST implement 应返回 JSON 响应');
     $logPayload = $logResponse->getData();
     assertDownloaderJobException(

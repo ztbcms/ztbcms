@@ -49,31 +49,46 @@ class DownloaderService extends BaseService
 
     /**
      * 创建下载任务
-     * @param string $url
+     *
+     * @param string $url              目标下载 URL
+     * @param bool   $allowRetryOnFail 命中已有失败记录时是否允许触发重试（默认 true 兼容存量调用）
      * @return array
      */
-    static function createDownloaderTask(string $url = '')
+    static function createDownloaderTask(string $url = '', bool $allowRetryOnFail = true)
     {
         $url = trim($url);
         $guardRes = SsrfGuard::validateUrl($url);
         if (empty($guardRes['status'])) {
             return self::createReturn(false, '', '参数异常：' . ($guardRes['msg'] ?? 'url格式错误'));
         }
-        $url_hash = md5($url);
+        // 使用 SsrfGuard 规范化后的 URL 计算 hash 并入库，避免大小写主机/默认端口/相对路径等造成等效 URL 重复建单
+        $canonicalUrl = trim((string) ($guardRes['data']['url'] ?? $url));
+        $url_hash = md5($canonicalUrl);
         $DownloaderModel = new DownloaderModel();
         $downloader_record = $DownloaderModel->where('downloader_url_hash', '=', $url_hash)->find();
         if (empty($downloader_record)) {
             // 未下载
             $now = time();
             $enqueueToken = self::generateEnqueueToken();
-            $downloader_id = intval($DownloaderModel->insertGetId([
-                'downloader_url' => $url,
-                'downloader_url_hash' => $url_hash,
-                'downloader_state' => DownloaderModel::STATE_WAIT,
-                'downloader_result' => $enqueueToken,
-                'create_time' => $now,
-                'update_time' => $now,
-            ]));
+            try {
+                $downloader_id = intval($DownloaderModel->insertGetId([
+                    'downloader_url' => $canonicalUrl,
+                    'downloader_url_hash' => $url_hash,
+                    'downloader_state' => DownloaderModel::STATE_WAIT,
+                    'downloader_result' => $enqueueToken,
+                    'create_time' => $now,
+                    'update_time' => $now,
+                ]));
+            } catch (\Throwable $e) {
+                if (self::isDuplicateKeyException($e)) {
+                    $existingRecord = (new DownloaderModel())->where('downloader_url_hash', '=', $url_hash)->find();
+                    if (!empty($existingRecord)) {
+                        return self::handleExistingDownloaderRecord($existingRecord, $allowRetryOnFail);
+                    }
+                    return self::createReturn(false, '', '下载任务已并发变更，请稍后重试');
+                }
+                throw $e;
+            }
             if ($downloader_id <= 0) {
                 return self::createReturn(false, '', '创建下载任务失败');
             }
@@ -93,83 +108,170 @@ class DownloaderService extends BaseService
             return self::createReturn(true, [
                 'downloader_id' => $downloader_id
             ], '下载任务创建成功');
-        } else {
-            // 已有下载记录
-            $downloader_id = intval($downloader_record->downloader_id);
-            $downloader_state = intval($downloader_record->downloader_state);
-            // 下载失败,失败重试
-            if ($downloader_state == DownloaderModel::STATE_FAIL) {
-                $enqueueToken = self::generateEnqueueToken();
-                $prevStartTime = 0;
-                $prevEndTime = 0;
-                $lockedRecord = null;
-                $transitioned = false;
+        }
 
-                Db::transaction(function () use (
-                    $downloader_id,
-                    $enqueueToken,
-                    &$prevStartTime,
-                    &$prevEndTime,
-                    &$lockedRecord,
-                    &$transitioned
-                ) {
-                    $locked = (new DownloaderModel())
-                        ->where('downloader_id', '=', $downloader_id)
-                        ->lock(true)
-                        ->find();
-                    if (!$locked) {
-                        return;
-                    }
-                    $lockedRecord = $locked;
-                    if (intval($locked->downloader_state) !== DownloaderModel::STATE_FAIL) {
-                        return;
-                    }
-                    $prevStartTime = intval($locked->process_start_time);
-                    $prevEndTime = intval($locked->process_end_time);
-                    $affected = (new DownloaderModel())
-                        ->where([
-                            ['downloader_id', '=', $downloader_id],
-                            ['downloader_state', '=', DownloaderModel::STATE_FAIL],
-                        ])
-                        ->update([
-                            'downloader_state' => DownloaderModel::STATE_WAIT,
-                            'downloader_result' => $enqueueToken,
-                            'process_start_time' => 0,
-                            'process_end_time' => 0,
-                            'update_time' => time(),
-                        ]);
-                    $transitioned = $affected > 0;
-                });
+        return self::handleExistingDownloaderRecord($downloader_record, $allowRetryOnFail);
+    }
 
-                if (!$transitioned) {
-                    if ($lockedRecord) {
-                        return self::resolveNonFailExistingState($lockedRecord);
-                    }
-                    return self::createReturn(false, [
-                        'downloader_id' => $downloader_id
-                    ], '状态异常，请开发人员检查');
+    /**
+     * 处理已存在相同 URL Hash 的下载记录（失败重试或复用既有状态）
+     *
+     * @param DownloaderModel $downloader_record 已有下载记录
+     * @param bool            $allowRetryOnFail  是否允许触发失败记录重试
+     * @return array
+     */
+    private static function handleExistingDownloaderRecord(DownloaderModel $downloader_record, bool $allowRetryOnFail): array
+    {
+        $downloader_id = intval($downloader_record->downloader_id);
+        $downloader_state = intval($downloader_record->downloader_state);
+        // 下载失败,失败重试
+        if ($downloader_state == DownloaderModel::STATE_FAIL) {
+            if (!$allowRetryOnFail) {
+                return self::createReturn(false, [
+                    'downloader_id' => $downloader_id
+                ], '该下载任务已存在失败记录，无权触发重试');
+            }
+            $enqueueToken = self::generateEnqueueToken();
+            $prevStartTime = 0;
+            $prevEndTime = 0;
+            $lockedRecord = null;
+            $transitioned = false;
+
+            Db::transaction(function () use (
+                $downloader_id,
+                $enqueueToken,
+                &$prevStartTime,
+                &$prevEndTime,
+                &$lockedRecord,
+                &$transitioned
+            ) {
+                $locked = (new DownloaderModel())
+                    ->where('downloader_id', '=', $downloader_id)
+                    ->lock(true)
+                    ->find();
+                if (!$locked) {
+                    return;
                 }
-                $enqueueRes = self::enqueueDownloaderTask($downloader_id);
-                if (empty($enqueueRes['status'])) {
-                    $errorMsg = self::ENQUEUE_FAIL_MESSAGE;
-                    self::rollbackWaitingState($downloader_id, $enqueueToken, [
-                        'downloader_state' => DownloaderModel::STATE_FAIL,
-                        'process_start_time' => $prevStartTime,
-                        'process_end_time' => $prevEndTime,
-                        'downloader_result' => self::formatResultMessage($errorMsg),
+                $lockedRecord = $locked;
+                if (intval($locked->downloader_state) !== DownloaderModel::STATE_FAIL) {
+                    return;
+                }
+                $prevStartTime = intval($locked->process_start_time);
+                $prevEndTime = intval($locked->process_end_time);
+                $affected = (new DownloaderModel())
+                    ->where([
+                        ['downloader_id', '=', $downloader_id],
+                        ['downloader_state', '=', DownloaderModel::STATE_FAIL],
+                    ])
+                    ->update([
+                        'downloader_state' => DownloaderModel::STATE_WAIT,
+                        'downloader_result' => $enqueueToken,
+                        'process_start_time' => 0,
+                        'process_end_time' => 0,
                         'update_time' => time(),
                     ]);
-                    return self::createReturn(false, [
-                        'downloader_id' => $downloader_id
-                    ], $errorMsg);
+                $transitioned = $affected > 0;
+            });
+
+            if (!$transitioned) {
+                if ($lockedRecord) {
+                    return self::resolveNonFailExistingState($lockedRecord);
                 }
-                self::clearEnqueueToken($downloader_id, $enqueueToken);
-                return self::createReturn(true, [
+                return self::createReturn(false, [
                     'downloader_id' => $downloader_id
-                ], '下载任务创建成功');
+                ], '状态异常，请开发人员检查');
             }
-            return self::resolveNonFailExistingState($downloader_record);
+            $enqueueRes = self::enqueueDownloaderTask($downloader_id);
+            if (empty($enqueueRes['status'])) {
+                $errorMsg = self::ENQUEUE_FAIL_MESSAGE;
+                self::rollbackWaitingState($downloader_id, $enqueueToken, [
+                    'downloader_state' => DownloaderModel::STATE_FAIL,
+                    'process_start_time' => $prevStartTime,
+                    'process_end_time' => $prevEndTime,
+                    'downloader_result' => self::formatResultMessage($errorMsg),
+                    'update_time' => time(),
+                ]);
+                return self::createReturn(false, [
+                    'downloader_id' => $downloader_id
+                ], $errorMsg);
+            }
+            self::clearEnqueueToken($downloader_id, $enqueueToken);
+            return self::createReturn(true, [
+                'downloader_id' => $downloader_id
+            ], '下载任务创建成功');
         }
+
+        return self::resolveNonFailExistingState($downloader_record);
+    }
+
+    /**
+     * 判断数据库异常是否为唯一索引/主键冲突（兼容 MySQL 1062 与 SQLite UNIQUE constraint，避免误匹配非空/外键约束）
+     *
+     * @param \Throwable $e 异常对象
+     * @return bool
+     */
+    public static function isDuplicateKeyException(\Throwable $e): bool
+    {
+        $current = $e;
+        while ($current !== null) {
+            if ($current instanceof \PDOException && is_array($current->errorInfo ?? null)) {
+                $driverCode = (int) ($current->errorInfo[1] ?? 0);
+                // MySQL 1062 (ER_DUP_ENTRY)
+                if ($driverCode === 1062) {
+                    return true;
+                }
+            }
+            $msg = (string) $current->getMessage();
+            if (
+                stripos($msg, 'Duplicate entry') !== false
+                || stripos($msg, 'UNIQUE constraint failed') !== false
+                || preg_match('/Integrity constraint violation:\s*1062\b/i', $msg) === 1
+            ) {
+                return true;
+            }
+            $current = $current->getPrevious();
+        }
+        return false;
+    }
+
+    /**
+     * 判断下载失败消息是否属于可重试的瞬态故障（网络抖动、DNS 临时失败、超时、408/429/5xx、临时落盘 I/O 异常）
+     *
+     * 确定性错误（如 404/403/400、内网/保留 IP SSRF 拦截、MIME/扩展名不匹配、文件大小超限）返回 false，避免无效队列重试。
+     *
+     * @param string $message 下载失败提示信息
+     * @return bool
+     */
+    public static function isRetryableDownloadFailure(string $message): bool
+    {
+        $msg = trim($message);
+        if ($msg === '') {
+            return true;
+        }
+        if (stripos($msg, 'CURL Error:') === 0) {
+            return true;
+        }
+        if (preg_match('/^HTTP Error:\s*(\d{3})\b/i', $msg, $matches) === 1) {
+            $statusCode = (int) $matches[1];
+            return $statusCode === 408 || $statusCode === 429 || ($statusCode >= 500 && $statusCode <= 599);
+        }
+        $retryableKeywords = [
+            '域名解析失败',
+            '文件下载不完整',
+            '文件写入失败',
+            '文件写入不完整',
+            '文件保存失败',
+            '创建临时文件失败',
+            '创建下载目录失败',
+            '文件读取失败',
+            '计算文件校验和失败',
+        ];
+        foreach ($retryableKeywords as $keyword) {
+            if (strpos($msg, $keyword) !== false) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -288,7 +390,12 @@ class DownloaderService extends BaseService
             if (!$marked && $throwOnExecutionFailure) {
                 throw $writeError ?? new \RuntimeException('更新下载任务失败状态异常，归属校验未通过');
             }
-            return self::createReturn(false, [], $failMsg);
+            $rawRetryable = is_array($downloaderRes['data'] ?? null) && array_key_exists('retryable', $downloaderRes['data'])
+                ? (bool) $downloaderRes['data']['retryable']
+                : self::isRetryableDownloadFailure($failMsg);
+            return self::createReturn(false, [
+                'retryable' => $rawRetryable,
+            ], $failMsg);
         }
 
         $downloaderData = is_array($downloaderRes['data'] ?? null) ? $downloaderRes['data'] : [];

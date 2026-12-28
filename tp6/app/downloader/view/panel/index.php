@@ -27,6 +27,7 @@
                 <p>3) 【必须设置】app\downloader\cronscript\DownloaderProcessTimeoutScript 处理超时下载任务</p>
             </el-alert>
 
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'submit')){ ?>
             <el-input placeholder="请填写需要下载的URL" style="width: 300px;" v-model="url" size="mini">
 
             </el-input>
@@ -34,6 +35,7 @@
             <el-button @click="createDownloaderTask" type="primary" size="mini">
                 下载
             </el-button>
+            <?php } ?>
         </div>
 
 
@@ -84,28 +86,41 @@
                     label="操作">
                 <template slot-scope="props">
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'implement')){ ?>
                     <el-button
-                            v-if="props.row.downloader_state != 30"
+                            v-if="props.row.downloader_state == 10"
                             @click="implementDownloaderTask(props.row.downloader_id)"
                             type="text" size="mini">
                         立即执行
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'retry')){ ?>
+                    <el-button
+                            v-if="props.row.downloader_state == 40"
+                            @click="retryDownloaderTask(props.row.downloader_id)"
+                            type="text" size="mini">
+                        重新下载
+                    </el-button>
+                    <?php } ?>
+
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'delete')){ ?>
                     <el-button @click="deleteDownloaderTask(props.row.downloader_id)"
                                type="text" size="mini"
                                style="color: #F56C6C">
                         删除
                     </el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
         <div style="text-align: center;margin-top: 20px">
             <el-pagination
                     background
+                    v-show="totalCount > 0"
                     @current-change="currentPageChange"
                     layout="prev, pager, next"
                     :current-page="currentPage"
-                    :page-count="totalCount"
                     :page-size="pageSize"
                     :total="totalCount">
             </el-pagination>
@@ -123,27 +138,57 @@
                 totalCount: 0,
                 pageSize: 10,
                 pageCount: 0,
-                currentPage: 1
+                currentPage: 1,
+                hasLoadedList: false,
+                pollTimer: null
             },
             mounted: function () {
-                var that = this
-                that.getList();
-
-                setInterval(function () {
-                    that.getList()
-                }, 10 * 1000)
+                this.startPolling();
+            },
+            beforeDestroy: function () {
+                this.stopPolling();
             },
             methods: {
+                hasPendingTasks: function () {
+                    if (this.downloader_ids.length === 0) {
+                        return false;
+                    }
+                    if (!this.hasLoadedList) {
+                        return true;
+                    }
+                    return this.lists.some(function (item) {
+                        return Number(item.downloader_state) === 10 || Number(item.downloader_state) === 20;
+                    });
+                },
+                startPolling: function () {
+                    var that = this;
+                    if (that.pollTimer) {
+                        return;
+                    }
+                    that.pollTimer = setInterval(function () {
+                        if (that.hasPendingTasks()) {
+                            that.getList();
+                        }
+                    }, 10 * 1000);
+                },
+                stopPolling: function () {
+                    if (this.pollTimer) {
+                        clearInterval(this.pollTimer);
+                        this.pollTimer = null;
+                    }
+                },
                 //创建下载任务
                 createDownloaderTask: function () {
                     var _this = this
                     var data = {
-                        url: _this.url,
-                        _action: 'submit'
+                        url: _this.url
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/submit')}", data, function (res) {
                         if (res.status) {
-                            _this.downloader_ids.push(res.data.downloader_id);
+                            if (_this.downloader_ids.indexOf(res.data.downloader_id) === -1) {
+                                _this.downloader_ids.push(res.data.downloader_id);
+                            }
+                            _this.hasLoadedList = false;
                             _this.getList();
                             _this.url = '';
                         } else {
@@ -152,31 +197,57 @@
                     })
                 },
                 getList: function () {
+                    if (this.downloader_ids.length === 0) {
+                        this.lists = [];
+                        this.totalCount = 0;
+                        this.pageCount = 0;
+                        this.currentPage = 1;
+                        this.hasLoadedList = true;
+                        return;
+                    }
                     window.__GLOBAL_ELEMENT_LOADING_INSTANCE_ENABLE = false;
                     var _this = this
                     var data = {
                         downloader_ids: this.downloader_ids,
                         page: this.currentPage,
+                        limit: this.pageSize,
                         _action: 'list'
                     }
                     this.httpGet("{:api_url('/downloader/Panel/index')}", data, function (res) {
-                        var _data = res.data;
-                        _this.lists = _data.data;
-                        _this.totalCount = _data.total;
-                        _this.pageSize = _data.per_page;
-                        _this.pageCount = _data.last_page;
-                        _this.currentPage = _data.current_page;
+                        if (res.status && res.data) {
+                            var _data = res.data;
+                            _this.lists = _data.data || [];
+                            _this.totalCount = Number(_data.total) || 0;
+                            _this.pageSize = Number(_data.per_page) || _this.pageSize;
+                            _this.pageCount = Number(_data.last_page) || 0;
+                            _this.currentPage = Number(_data.current_page) || 1;
+                            _this.hasLoadedList = true;
+                        } else {
+                            layer.msg(res.msg || '获取列表失败', {time: 1000});
+                        }
                     })
                 },
                 implementDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'implement'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/implement')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
+                            _this.getList();
+                        }
+                    })
+                },
+                retryDownloaderTask: function (downloader_id) {
+                    var _this = this
+                    var data = {
+                        downloader_id: downloader_id
+                    }
+                    this.httpPost("{:api_url('/downloader/Panel/retry')}", data, function (res) {
+                        layer.msg(res.msg, {time: 1000});
+                        if (res.status) {
+                            _this.hasLoadedList = false;
                             _this.getList();
                         }
                     })
@@ -190,14 +261,18 @@
                 doDeleteDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'delete'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/delete')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
+                            _this.downloader_ids = _this.downloader_ids.filter(function (id) {
+                                return Number(id) !== Number(downloader_id);
+                            });
+                            if (_this.lists.length <= 1 && _this.currentPage > 1) {
+                                _this.currentPage = _this.currentPage - 1;
+                            }
                             _this.getList();
-
                         }
                     })
                 },
