@@ -234,7 +234,12 @@ PHP;
                     1024
                 );
                 assertSecSame(false, $tlsRes['status'], '自签名 HTTPS 证书必须被 TLS 校验拒绝');
-                assertSecTrue(strpos((string) ($tlsRes['msg'] ?? ''), 'CURL Error:') === 0, 'TLS 校验失败应返回 CURL Error: ' . ($tlsRes['msg'] ?? ''));
+                $tlsMsg = (string) ($tlsRes['msg'] ?? '');
+                assertSecTrue(strpos($tlsMsg, 'CURL Error:') === 0, 'TLS 校验失败应返回 CURL Error: ' . $tlsMsg);
+                assertSecTrue(
+                    stripos($tlsMsg, 'cert') !== false || stripos($tlsMsg, 'ssl') !== false || stripos($tlsMsg, 'self') !== false,
+                    'TLS 校验失败原因必须指向证书/SSL 校验而非无关网络错误: ' . $tlsMsg
+                );
             } finally {
                 foreach ($tlsPipes as $p) {
                     if (is_resource($p)) {
@@ -319,15 +324,41 @@ PHP;
     ];
     if (class_exists(ZipArchive::class)) {
         $validDocxBytes = buildZipBytes($tempDir, [
-            '[Content_Types].xml' => '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+            '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
             'word/document.xml'   => '<w:document/>',
+        ]);
+        $validXlsxBytes = buildZipBytes($tempDir, [
+            '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
+            'xl/workbook.xml'     => '<workbook/>',
+        ]);
+        $validPptxBytes = buildZipBytes($tempDir, [
+            '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>',
+            'ppt/presentation.xml' => '<p:presentation/>',
         ]);
         $plainZipBytes = buildZipBytes($tempDir, [
             'evil.txt' => 'not an ooxml document',
         ]);
+        $missingMainPartZip = buildZipBytes($tempDir, [
+            '[Content_Types].xml' => '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+            'word/fake.txt'       => 'missing document.xml',
+        ]);
+        $invalidContentTypeZip = buildZipBytes($tempDir, [
+            '[Content_Types].xml' => '<Types></Types>',
+            'word/document.xml'   => '<w:document/>',
+        ]);
+        $xxeContentTypeZip = buildZipBytes($tempDir, [
+            '[Content_Types].xml' => '<!DOCTYPE Types [<!ENTITY xxe "boom">]><Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+            'word/document.xml'   => '<w:document/>',
+        ]);
         $directSamples[] = ['ext' => 'docx', 'bytes' => $validDocxBytes, 'expect' => true, 'label' => '合法 OOXML DOCX'];
+        $directSamples[] = ['ext' => 'xlsx', 'bytes' => $validXlsxBytes, 'expect' => true, 'label' => '合法 OOXML XLSX'];
+        $directSamples[] = ['ext' => 'pptx', 'bytes' => $validPptxBytes, 'expect' => true, 'label' => '合法 OOXML PPTX'];
         $directSamples[] = ['ext' => 'docx', 'bytes' => $plainZipBytes, 'expect' => false, 'label' => '普通 ZIP 伪装 DOCX'];
+        $directSamples[] = ['ext' => 'docx', 'bytes' => $missingMainPartZip, 'expect' => false, 'label' => '缺少主文档部件的 ZIP 伪装 DOCX'];
+        $directSamples[] = ['ext' => 'docx', 'bytes' => $invalidContentTypeZip, 'expect' => false, 'label' => '无效 Content_Types 声明伪装 DOCX'];
+        $directSamples[] = ['ext' => 'docx', 'bytes' => $xxeContentTypeZip, 'expect' => false, 'label' => '含 DOCTYPE 声明的恶意 Content_Types'];
         $directSamples[] = ['ext' => 'xlsx', 'bytes' => $validDocxBytes, 'expect' => false, 'label' => 'DOCX 伪装 XLSX'];
+        $directSamples[] = ['ext' => 'pptx', 'bytes' => $validXlsxBytes, 'expect' => false, 'label' => 'XLSX 伪装 PPTX'];
     }
 
     foreach ($directSamples as $idx => $sample) {
@@ -354,6 +385,70 @@ PHP;
         }
     );
     assertSecSame(false, $mismatchRes['status'], '文件名后缀与允许类型不一致必须拒绝');
+
+    // 2.5 downloaderFile 兼容性：自定义无后缀文件名自动补齐、大写扩展名、空文件名自动生成及 .. 拒绝
+    $urlPdf = 'https://mime.example.test/doc_' . $uniqueId . '.pdf';
+    $pdfBucket = substr(md5($urlPdf), 0, 2);
+    $pdfBucketDir = $app->getRootPath() . 'public/downloader/' . $pdfBucket;
+    if (!is_dir($pdfBucketDir)) {
+        $createdBucketDirs[] = $pdfBucketDir;
+    }
+
+    // 无后缀自定义文件名 -> 自动补齐 .pdf 并成功下载
+    $noExtBase = 'report_' . $uniqueId;
+    $noExtTarget = $pdfBucketDir . '/' . $noExtBase . '.pdf';
+    $createdTargets[] = $noExtTarget;
+    $noExtRes = DownloaderTool::downloaderFile(
+        $urlPdf,
+        $noExtBase,
+        $publicDns,
+        function () use ($pdfBytes): array {
+            return createReturn(true, ['http_code' => 200, 'location' => '', 'body' => $pdfBytes]);
+        }
+    );
+    assertSecSame(true, $noExtRes['status'], '自定义无后缀文件名应从 URL 补齐扩展名并成功下载: ' . ($noExtRes['msg'] ?? ''));
+    assertSecSame($noExtBase . '.pdf', (string) ($noExtRes['data']['file_name'] ?? ''), '无后缀自定义文件名应补齐为 .pdf');
+    assertSecSame($pdfBytes, file_get_contents($noExtTarget), '补齐后缀后的 PDF 内容应一致');
+
+    // 大写扩展名自定义文件名 -> 正常通过
+    $upperName = 'REPORT_' . $uniqueId . '.PDF';
+    $upperTarget = $pdfBucketDir . '/' . $upperName;
+    $createdTargets[] = $upperTarget;
+    $upperRes = DownloaderTool::downloaderFile(
+        $urlPdf,
+        $upperName,
+        $publicDns,
+        function () use ($pdfBytes): array {
+            return createReturn(true, ['http_code' => 200, 'location' => '', 'body' => $pdfBytes]);
+        }
+    );
+    assertSecSame(true, $upperRes['status'], '大写扩展名自定义文件名应正常通过: ' . ($upperRes['msg'] ?? ''));
+
+    // 空文件名 -> 自动生成 md5(url).pdf
+    $autoName = md5($urlPdf) . '.pdf';
+    $autoTarget = $pdfBucketDir . '/' . $autoName;
+    $createdTargets[] = $autoTarget;
+    $autoRes = DownloaderTool::downloaderFile(
+        $urlPdf,
+        '',
+        $publicDns,
+        function () use ($pdfBytes): array {
+            return createReturn(true, ['http_code' => 200, 'location' => '', 'body' => $pdfBytes]);
+        }
+    );
+    assertSecSame(true, $autoRes['status'], '空文件名应自动生成并成功下载: ' . ($autoRes['msg'] ?? ''));
+    assertSecSame($autoName, (string) ($autoRes['data']['file_name'] ?? ''), '空文件名生成结果不符');
+
+    // 路径穿越文件名 ".." 不得被自动补齐绕过
+    $dotDotRes = DownloaderTool::downloaderFile(
+        $urlPdf,
+        '..',
+        $publicDns,
+        function () use ($pdfBytes): array {
+            return createReturn(true, ['http_code' => 200, 'location' => '', 'body' => $pdfBytes]);
+        }
+    );
+    assertSecSame(false, $dotDotRes['status'], '路径穿越文件名 .. 必须被拒绝');
 
     // -------------------------------------------------------------------------
     // 3. SsrfGuard IPv6 过渡/保留前缀拦截与公网 IPv6 放行
