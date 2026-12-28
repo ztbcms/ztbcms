@@ -325,16 +325,18 @@ try {
         delete_time INTEGER NOT NULL DEFAULT 0
     )');
 
-    // 预置角色与管理员：角色 1 超级管理员；角色 2 只读查看角色；角色 3 拥有完整写权限角色
+    // 预置角色与管理员：角色 1 超级管理员；角色 2 只读查看角色；角色 3 拥有完整写权限角色；角色 4 仅拥有 Panel/submit 与 Log/implement
     Db::name('role')->insertAll([
         ['id' => 1, 'name' => '超级管理员', 'status' => 1],
         ['id' => 2, 'name' => '下载中心只读角色', 'status' => 1],
         ['id' => 3, 'name' => '下载中心读写角色', 'status' => 1],
+        ['id' => 4, 'name' => '下载中心部分写权限角色', 'status' => 1],
     ]);
     Db::name('user')->insertAll([
         ['id' => 1, 'username' => 'admin', 'role_id' => 1, 'status' => 1],
         ['id' => 2, 'username' => 'viewer', 'role_id' => 2, 'status' => 1],
         ['id' => 3, 'username' => 'operator', 'role_id' => 3, 'status' => 1],
+        ['id' => 4, 'username' => 'partial', 'role_id' => 4, 'status' => 1],
     ]);
     Db::name('access')->insertAll([
         // 只读角色仅拥有 index 权限
@@ -353,6 +355,11 @@ try {
         ['role_id' => 3, 'app' => 'downloader', 'controller' => 'Panel', 'action' => 'implement', 'status' => 1],
         ['role_id' => 3, 'app' => 'downloader', 'controller' => 'Panel', 'action' => 'retry', 'status' => 1],
         ['role_id' => 3, 'app' => 'downloader', 'controller' => 'Panel', 'action' => 'delete', 'status' => 1],
+        // 部分写权限角色：仅拥有 Panel/index + Panel/submit（无 Panel/retry）及 Log/index + Log/implement（无 Log/delete）
+        ['role_id' => 4, 'app' => 'downloader', 'controller' => 'Panel', 'action' => 'index', 'status' => 1],
+        ['role_id' => 4, 'app' => 'downloader', 'controller' => 'Panel', 'action' => 'submit', 'status' => 1],
+        ['role_id' => 4, 'app' => 'downloader', 'controller' => 'Log', 'action' => 'index', 'status' => 1],
+        ['role_id' => 4, 'app' => 'downloader', 'controller' => 'Log', 'action' => 'implement', 'status' => 1],
     ]);
 
     Db::name('config')->insertAll([
@@ -527,9 +534,47 @@ try {
     $respFakeGet = dispatchDlAction($app, DownloaderConfigController::class, 'Config', 'POST', 'index', ['_action' => 'getDetail'], [], 3, 'GET');
     assertDlRbacSame(405, $respFakeGet->getCode(), 'POST 伪装 GET 访问 Config/index 必须返回 405');
 
+    // 2.5 细粒度授权隔离：仅授 Panel/submit（无 Panel/retry）提交已有失败记录 URL 时不得触发重试，状态保持不变
+    $failedUrl = 'https://93.184.216.34/already_failed.png';
+    $failedId = (int) Db::name('downloader')->insertGetId([
+        'downloader_url'      => $failedUrl,
+        'downloader_url_hash' => md5($failedUrl),
+        'downloader_state'    => DownloaderModel::STATE_FAIL,
+        'downloader_result'   => '历史下载失败',
+        'process_start_time'  => 1700001000,
+        'process_end_time'    => 1700001010,
+        'create_time'         => 1700001000,
+        'update_time'         => 1700001010,
+    ]);
+    $partialSubmitResp = dispatchDlAction($app, DownloaderPanelController::class, 'Panel', 'POST', 'submit', [], [
+        'url' => $failedUrl,
+    ], 4);
+    $partialSubmitBody = decodeDlJson($partialSubmitResp);
+    assertDlRbacSame(false, $partialSubmitBody['status'], '仅有 Panel/submit 无 Panel/retry 权限的角色提交失败 URL 不得触发重试');
+    $failedAfter = Db::name('downloader')->where('downloader_id', $failedId)->find();
+    assertDlRbacSame(DownloaderModel::STATE_FAIL, (int) $failedAfter['downloader_state'], '拒绝重试后失败任务状态必须保持 STATE_FAIL');
+    assertDlRbacSame('历史下载失败', (string) $failedAfter['downloader_result'], '拒绝重试后失败任务原因不得被篡改');
+    assertDlRbacSame(1700001000, (int) $failedAfter['process_start_time'], '拒绝重试后 process_start_time 不得被清零');
+
+    // 仅授 Log/implement 无 Log/delete 权限的角色调用 Log/delete 必须被 RBAC 拒绝
+    $partialDeleteResp = dispatchDlAction($app, DownloaderLogController::class, 'Log', 'POST', 'delete', [], [
+        'downloader_id' => $failedId,
+    ], 4);
+    assertDlRbacSame(false, decodeDlJson($partialDeleteResp)['status'], '仅有 Log/implement 无 Log/delete 权限的角色不得删除记录');
+    assertDlRbacSame(1, (int) Db::name('downloader')->where('downloader_id', $failedId)->count(), '被拒绝删除的记录应仍存在');
+
     // -------------------------------------------------------------------------
-    // 3. Config::save 域名协议校验（防 XSS）与数值参数范围校验
+    // 3. Config::save 域名协议校验（防 XSS）、畸形端口/非法 IPv4 与数值参数范围校验
     // -------------------------------------------------------------------------
+    // 先保存一个已知合法配置用于断言非法输入不会覆写配置
+    $baselineSaveResp = dispatchDlAction($app, DownloaderConfigController::class, 'Config', 'POST', 'save', [], [
+        'downloader_retry_switch' => '1',
+        'downloader_retry_num'    => '3',
+        'downloader_timeout'      => '300',
+        'downloader_domain'       => 'https://baseline.example.com',
+    ], 3);
+    assertDlRbacSame(true, decodeDlJson($baselineSaveResp)['status'], '预置合法配置应成功');
+
     $invalidDomains = [
         'javascript:alert(1)',
         'JAVASCRIPT:alert(1)',
@@ -542,7 +587,14 @@ try {
         'http://example.com#frag',
         'http://example.com" onclick="alert(1)',
         "http://example.com\nX-Injected: 1",
+        'https://example.com:12ab',
+        'http://example.com:+80',
+        'http://example.com:080',
+        'http://example.com:0',
         'http://example.com:99999',
+        'http://999.999.999.999',
+        'http://1.2.3.4.5',
+        'http://foo.123',
         'http://bad_host',
         ['http://example.com'],
     ];
@@ -555,6 +607,11 @@ try {
         ], 3);
         $body = decodeDlJson($resp);
         assertDlRbacSame(false, $body['status'], '非法域名必须被拒绝: ' . var_export($badDomain, true));
+        assertDlRbacSame(
+            'https://baseline.example.com',
+            AdminConfigService::getInstance()->getConfig('downloader_domain', false)['data'],
+            '非法域名保存失败后原配置不得被篡改: ' . var_export($badDomain, true)
+        );
     }
 
     // 非法数值参数
@@ -631,17 +688,27 @@ try {
     assertDlRbacSame(true, $panelEmptyBody['status'], 'Panel 未传 downloader_ids 应正常返回空列表');
     assertDlRbacSame(0, (int) $panelEmptyBody['data']['total'], 'Panel 未传 downloader_ids 应返回 0 条');
 
-    // Panel 合法正整数数组（含重复与数字字符串）+ 超大 limit 限流
-    $panelValidIds = array_merge(['1', 2, '2'], range(3, 99));
+    // Panel 合法正整数数组（超过 100 个不同 ID 及 101 个重复 ID 均应正常去重并受分页上限 100 约束）
+    $panelManyIds = range(1, 105);
     $panelListResp = dispatchDlAction($app, DownloaderPanelController::class, 'Panel', 'GET', 'index', [
         '_action'        => 'list',
-        'downloader_ids' => $panelValidIds,
+        'downloader_ids' => $panelManyIds,
         'limit'          => '5000',
     ], [], 2);
     $panelListBody = decodeDlJson($panelListResp);
-    assertDlRbacSame(true, $panelListBody['status'], 'Panel 合法 downloader_ids 查询应成功');
-    assertDlRbacSame(99, (int) $panelListBody['data']['total'], 'Panel 合法 downloader_ids 去重后应命中 99 条');
+    assertDlRbacSame(true, $panelListBody['status'], 'Panel 传入超过 100 个合法 downloader_ids 应正常查询不回归');
+    assertDlRbacSame(105, (int) $panelListBody['data']['total'], 'Panel 传入 105 个不同 ID 应命中 105 条');
     assertDlRbacSame(PaginationHelper::MAX_LIMIT, (int) $panelListBody['data']['per_page'], 'Panel limit 应限制在 MAX_LIMIT');
+    assertDlRbacSame(PaginationHelper::MAX_LIMIT, count($panelListBody['data']['data']), 'Panel 单页返回数据条数不得超过 MAX_LIMIT');
+
+    $panelDupIds = array_fill(0, 101, '2');
+    $panelDupResp = dispatchDlAction($app, DownloaderPanelController::class, 'Panel', 'GET', 'index', [
+        '_action'        => 'list',
+        'downloader_ids' => $panelDupIds,
+    ], [], 2);
+    $panelDupBody = decodeDlJson($panelDupResp);
+    assertDlRbacSame(true, $panelDupBody['status'], 'Panel 传入 101 个重复 ID 应去重成功');
+    assertDlRbacSame(1, (int) $panelDupBody['data']['total'], 'Panel 101 个重复 ID 去重后应命中 1 条');
 
     // Panel 非法 downloader_ids 必须被拒绝
     $badIdsCases = [
@@ -652,7 +719,6 @@ try {
         ['1', 'abc'],
         ['1', '1.5'],
         ['1', ['2']],
-        range(1, 101),
     ];
     foreach ($badIdsCases as $idx => $badIds) {
         $resp = dispatchDlAction($app, DownloaderPanelController::class, 'Panel', 'GET', 'index', [
@@ -685,21 +751,28 @@ try {
     assertDlRbacSame(false, decodeDlJson($respDelMissing)['status'], 'Panel/delete 删除不存在任务应返回失败');
 
     // -------------------------------------------------------------------------
-    // 6. 前端视图写操作路由已同步指向独立 Action
+    // 6. 前端视图写操作路由与按钮权限显隐控制核查
     // -------------------------------------------------------------------------
     $configView = (string) file_get_contents(dirname(__DIR__) . '/app/downloader/view/config/index.php');
     assertDlRbacTrue(strpos($configView, '/downloader/Config/save') !== false, 'config/index.php 必须提交到 /downloader/Config/save');
+    assertDlRbacTrue(strpos($configView, "hasPermission('downloader', 'Config', 'save')") !== false, 'config/index.php 必须校验 Config/save 权限');
 
     $logView = (string) file_get_contents(dirname(__DIR__) . '/app/downloader/view/log/index.php');
     assertDlRbacTrue(strpos($logView, '/downloader/Log/implement') !== false, 'log/index.php 必须调用 /downloader/Log/implement');
     assertDlRbacTrue(strpos($logView, '/downloader/Log/retry') !== false, 'log/index.php 必须调用 /downloader/Log/retry');
     assertDlRbacTrue(strpos($logView, '/downloader/Log/delete') !== false, 'log/index.php 必须调用 /downloader/Log/delete');
+    assertDlRbacTrue(strpos($logView, "hasPermission('downloader', 'Log', 'implement')") !== false, 'log/index.php 必须校验 Log/implement 权限');
+    assertDlRbacTrue(strpos($logView, "hasPermission('downloader', 'Log', 'retry')") !== false, 'log/index.php 必须校验 Log/retry 权限');
+    assertDlRbacTrue(strpos($logView, "hasPermission('downloader', 'Log', 'delete')") !== false, 'log/index.php 必须校验 Log/delete 权限');
     assertDlRbacTrue(strpos($logView, 'httpPost("{:api_url(\'/downloader/Log/index\')}"') === false, 'log/index.php 不应再向 Log/index 发送写请求');
 
     $panelView = (string) file_get_contents(dirname(__DIR__) . '/app/downloader/view/panel/index.php');
     assertDlRbacTrue(strpos($panelView, '/downloader/Panel/submit') !== false, 'panel/index.php 必须调用 /downloader/Panel/submit');
     assertDlRbacTrue(strpos($panelView, '/downloader/Panel/implement') !== false, 'panel/index.php 必须调用 /downloader/Panel/implement');
     assertDlRbacTrue(strpos($panelView, '/downloader/Panel/delete') !== false, 'panel/index.php 必须调用 /downloader/Panel/delete');
+    assertDlRbacTrue(strpos($panelView, "hasPermission('downloader', 'Panel', 'submit')") !== false, 'panel/index.php 必须校验 Panel/submit 权限');
+    assertDlRbacTrue(strpos($panelView, "hasPermission('downloader', 'Panel', 'implement')") !== false, 'panel/index.php 必须校验 Panel/implement 权限');
+    assertDlRbacTrue(strpos($panelView, "hasPermission('downloader', 'Panel', 'delete')") !== false, 'panel/index.php 必须校验 Panel/delete 权限');
     assertDlRbacTrue(strpos($panelView, 'httpPost("{:api_url(\'/downloader/Panel/index\')}"') === false, 'panel/index.php 不应再向 Panel/index 发送写请求');
 
     echo "ALL TESTS PASSED: downloader_rbac_and_validation_test\n";

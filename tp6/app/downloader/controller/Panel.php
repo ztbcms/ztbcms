@@ -8,6 +8,7 @@ namespace app\downloader\controller;
 use think\Request;
 
 use app\admin\controller\AdminController;
+use app\admin\service\AdminUserService;
 use app\common\libs\helper\PaginationHelper;
 use app\downloader\model\DownloaderModel;
 use app\downloader\service\DownloaderService;
@@ -17,8 +18,6 @@ use app\downloader\service\DownloaderService;
  */
 class Panel extends AdminController
 {
-    /** 单次查询允许传入的最大 downloader_ids 数量 */
-    private const MAX_FILTER_IDS = 100;
 
     /**
      * 下载中心页面与列表查询（仅限 GET；写操作已拆分为独立 POST 接口）
@@ -85,7 +84,8 @@ class Panel extends AdminController
             return self::makeJsonReturn(false, null, '参数异常：url 格式错误');
         }
 
-        $res = DownloaderService::createDownloaderTask(trim((string) $rawUrl));
+        $allowRetryOnFail = AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'retry');
+        $res = DownloaderService::createDownloaderTask(trim((string) $rawUrl), $allowRetryOnFail);
         return json($res);
     }
 
@@ -161,7 +161,7 @@ class Panel extends AdminController
     }
 
     /**
-     * 校验并规范化 downloader_ids 参数（空值返回空数组，非空时必须为正整数数组且不超过上限）
+     * 校验并规范化 downloader_ids 参数（空值返回空数组，非空时必须为正整数数组并自动去重）
      *
      * @param mixed $rawIds 原始输入
      *
@@ -174,9 +174,6 @@ class Panel extends AdminController
         }
         if (!is_array($rawIds)) {
             return self::createReturn(false, null, '参数异常：downloader_ids 必须为正整数数组');
-        }
-        if (count($rawIds) > self::MAX_FILTER_IDS) {
-            return self::createReturn(false, null, '参数异常：downloader_ids 数量不能超过 ' . self::MAX_FILTER_IDS);
         }
 
         $normalized = [];

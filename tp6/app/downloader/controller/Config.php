@@ -172,43 +172,29 @@ class Config extends AdminController
             return null;
         }
 
-        $parts = parse_url($domain);
-        if (!is_array($parts)) {
+        // 严格匹配原始 origin 结构，避免 parse_url 宽松截断畸形端口（如 :12ab / :+80）
+        if (preg_match('/^(https?):\/\/(\[[0-9a-fA-F:.]+\]|[^\/:?#@]+)(?::([0-9]+))?\/?$/i', $domain, $matches) !== 1) {
             return null;
         }
 
-        $scheme = isset($parts['scheme']) ? strtolower((string) $parts['scheme']) : '';
-        if ($scheme !== 'http' && $scheme !== 'https') {
-            return null;
-        }
-
-        // 禁止凭据、查询参数、片段与非空子路径
-        if (
-            isset($parts['user'])
-            || isset($parts['pass'])
-            || isset($parts['query'])
-            || isset($parts['fragment'])
-        ) {
-            return null;
-        }
-
-        $path = (string) ($parts['path'] ?? '');
-        if ($path !== '' && $path !== '/') {
-            return null;
-        }
-
-        $host = (string) ($parts['host'] ?? '');
+        $scheme = strtolower($matches[1]);
+        $host = $matches[2];
         if ($host === '' || !self::isValidHost($host)) {
             return null;
         }
 
         $portPart = '';
-        if (array_key_exists('port', $parts)) {
-            $port = (int) $parts['port'];
-            if ($port < 1 || $port > 65535) {
+        if (isset($matches[3]) && $matches[3] !== '') {
+            $rawPort = $matches[3];
+            // 拒绝前导 0（如 :0、:080）及越界端口
+            if ($rawPort[0] === '0') {
                 return null;
             }
-            $portPart = ':' . $port;
+            $port = filter_var($rawPort, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 65535]]);
+            if ($port === false) {
+                return null;
+            }
+            $portPart = ':' . (int) $port;
         }
 
         return $scheme . '://' . $host . $portPart;
@@ -227,9 +213,24 @@ class Config extends AdminController
             $ipv6 = substr($host, 1, -1);
             return filter_var($ipv6, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
         }
-        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-            return true;
+
+        // 仅由数字与点组成的主机名（如 999.999.999.999 / 1.2.3.4.5）必须按 IPv4 严格校验，不得落回域名校验
+        if (preg_match('/^[0-9.]+$/D', $host) === 1) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
         }
+
+        // 多段域名拒绝以全数字作为顶级域或以点开头/结尾
+        if (strpos($host, '.') !== false) {
+            if ($host[0] === '.' || substr($host, -1) === '.') {
+                return false;
+            }
+            $labels = explode('.', $host);
+            $tld = end($labels);
+            if ($tld === false || preg_match('/^[0-9]+$/D', $tld) === 1) {
+                return false;
+            }
+        }
+
         return filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
     }
 

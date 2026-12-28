@@ -148,7 +148,9 @@
                     }
                     this.httpPost("{:api_url('/downloader/Panel/submit')}", data, function (res) {
                         if (res.status) {
-                            _this.downloader_ids.push(res.data.downloader_id);
+                            if (_this.downloader_ids.indexOf(res.data.downloader_id) === -1) {
+                                _this.downloader_ids.push(res.data.downloader_id);
+                            }
                             _this.getList();
                             _this.url = '';
                         } else {
