@@ -188,6 +188,7 @@
                             if (_this.downloader_ids.indexOf(res.data.downloader_id) === -1) {
                                 _this.downloader_ids.push(res.data.downloader_id);
                             }
+                            _this.hasLoadedList = false;
                             _this.getList();
                             _this.url = '';
                         } else {
@@ -246,6 +247,7 @@
                     this.httpPost("{:api_url('/downloader/Panel/retry')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
+                            _this.hasLoadedList = false;
                             _this.getList();
                         }
                     })

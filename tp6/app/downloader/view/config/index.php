@@ -59,7 +59,7 @@
                 var that = this;
                 var validateTimeout = function(rule, value, callback) {
                     var trimmed = String(value === null || value === undefined ? '' : value).trim();
-                    if (!/^\d+$/.test(trimmed)) {
+                    if (!/^(0|[1-9]\d*)$/.test(trimmed)) {
                         callback(new Error('请输入 1-86400 的整数超时时间'));
                         return;
                     }
@@ -77,7 +77,7 @@
                         callback();
                         return;
                     }
-                    if (!/^\d+$/.test(trimmed)) {
+                    if (!/^(0|[1-9]\d*)$/.test(trimmed)) {
                         callback(new Error(isRetryEnabled ? '请输入 1-100 的整数重试次数' : '请输入 0-100 的整数重试次数'));
                         return;
                     }

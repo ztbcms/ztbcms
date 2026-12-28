@@ -268,16 +268,22 @@ const payload = JSON.parse(process.argv[1]);
     timerEntry.fn();
     assert.strictEqual(ctx.httpGetCalls.length, 2, '所有任务进入终态后不得继续空轮询');
 
-    // 状态 40 点击重新下载 -> 调用 /downloader/Panel/retry
+    // 状态 40 点击重新下载 -> 调用 /downloader/Panel/retry；若首次列表刷新失败，后续轮询仍可自动恢复
     ctx.setNextPost({ status: true, msg: '下载任务已重启' });
-    ctx.setNextGet({
-        status: true,
-        data: { data: [{ downloader_id: 101, downloader_state: 10 }], total: 1, current_page: 1, per_page: 10, last_page: 1 },
-    });
+    ctx.setNextGet({ status: false, msg: '临时网络错误' });
     ctx.vm.retryDownloaderTask(101);
     const retryCall = ctx.httpPostCalls[ctx.httpPostCalls.length - 1];
     assert.strictEqual(retryCall.url, '/downloader/Panel/retry');
     assert.deepStrictEqual(retryCall.data, { downloader_id: 101 });
+    assert.strictEqual(ctx.httpGetCalls.length, 3);
+    assert.strictEqual(ctx.vm.hasPendingTasks(), true, '重试后首次列表刷新失败时应保持待刷新状态以便轮询恢复');
+
+    ctx.setNextGet({
+        status: true,
+        data: { data: [{ downloader_id: 101, downloader_state: 10 }], total: 1, current_page: 1, per_page: 10, last_page: 1 },
+    });
+    timerEntry.fn();
+    assert.strictEqual(ctx.httpGetCalls.length, 4, '下一轮定时回调应自动恢复拉取最新状态');
 
     // 删除任务 -> 从 downloader_ids 中清理，不发多余请求
     ctx.setNextPost({ status: true, msg: '操作成功' });
@@ -303,15 +309,18 @@ const payload = JSON.parse(process.argv[1]);
 
     assert.ok(runRule(ctx.vm.rules.downloader_timeout, '') instanceof Error, '超时时间为空应校验失败');
     assert.ok(runRule(ctx.vm.rules.downloader_timeout, '0') instanceof Error, '超时时间为 0 应校验失败');
+    assert.ok(runRule(ctx.vm.rules.downloader_timeout, '030') instanceof Error, '含前导零的超时时间 030 应校验失败以与后端一致');
     assert.ok(runRule(ctx.vm.rules.downloader_timeout, '86401') instanceof Error, '超时时间超 86400 应校验失败');
     assert.strictEqual(runRule(ctx.vm.rules.downloader_timeout, '300'), null, '合法超时时间 300 应校验通过');
 
     ctx.vm.formData.downloader_retry_switch = '0';
     assert.strictEqual(runRule(ctx.vm.rules.downloader_retry_num, ''), null, '关闭重试时重试次数允许为空');
     assert.strictEqual(runRule(ctx.vm.rules.downloader_retry_num, '0'), null, '关闭重试时重试次数允许为 0');
+    assert.ok(runRule(ctx.vm.rules.downloader_retry_num, '00') instanceof Error, '关闭重试时含前导零 00 应校验失败以与后端一致');
 
     ctx.vm.formData.downloader_retry_switch = '1';
     assert.ok(runRule(ctx.vm.rules.downloader_retry_num, '0') instanceof Error, '开启重试时重试次数为 0 应校验失败');
+    assert.ok(runRule(ctx.vm.rules.downloader_retry_num, '03') instanceof Error, '开启重试时含前导零 03 应校验失败以与后端一致');
     assert.ok(runRule(ctx.vm.rules.downloader_retry_num, '101') instanceof Error, '开启重试时重试次数超 100 应校验失败');
     assert.strictEqual(runRule(ctx.vm.rules.downloader_retry_num, '3'), null, '开启重试时重试次数 3 应校验通过');
 }
@@ -334,6 +343,8 @@ JS;
             $nodeExit === 0 && strpos($joined, 'NODE_VIEW_BEHAVIOR_PASSED') !== false,
             'Node.js 视图运行时行为测试失败: ' . $joined
         );
+    } else {
+        echo "SKIPPED: 未检测到可用 node，跳过 JS 运行时沙箱交互验证\n";
     }
 
     echo "ALL TESTS PASSED: downloader_frontend_views_test\n";
