@@ -24,6 +24,61 @@ class DownloaderTool
     const DEFAULT_MAX_FILE_SIZE = 104857600;
 
     /**
+     * 允许下载的扩展名与对应合法 MIME 类型映射白名单
+     */
+    private const ALLOWED_EXTENSION_MIMES = [
+        'jpg'  => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png'  => ['image/png'],
+        'gif'  => ['image/gif'],
+        'bmp'  => ['image/bmp', 'image/x-ms-bmp', 'image/x-bmp'],
+        'mp4'  => ['video/mp4', 'application/mp4', 'video/quicktime', 'video/x-m4v'],
+        'pdf'  => ['application/pdf'],
+        'doc'  => ['application/msword', 'application/vnd.ms-office', 'application/cdfv2'],
+        'xls'  => ['application/vnd.ms-excel', 'application/vnd.ms-office', 'application/cdfv2'],
+        'ppt'  => ['application/vnd.ms-powerpoint', 'application/vnd.ms-office', 'application/cdfv2'],
+        'docx' => [
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'xlsx' => [
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'pptx' => [
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'txt'  => ['text/plain', 'inode/x-empty', 'application/x-empty'],
+    ];
+
+    /**
+     * OOXML 文档必须包含的主部件路径与 [Content_Types].xml 必需 ContentType 声明
+     */
+    private const OOXML_STRUCTURE_RULES = [
+        'docx' => [
+            'main_part'    => 'word/document.xml',
+            'content_type' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
+        ],
+        'xlsx' => [
+            'main_part'    => 'xl/workbook.xml',
+            'content_type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+        ],
+        'pptx' => [
+            'main_part'    => 'ppt/presentation.xml',
+            'content_type' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml',
+        ],
+    ];
+
+    /**
+     * 读取 [Content_Types].xml 时的最大字节上限（256KB，防范 ZIP 炸弹）
+     */
+    private const MAX_CONTENT_TYPES_XML_BYTES = 262144;
+
+    /**
      * 读取下载文件大小上限（字节），优先读取配置 downloader_max_file_size，缺省回退 100MB
      *
      * @return int
@@ -93,14 +148,27 @@ class DownloaderTool
         ?callable $httpFetcher = null,
         ?int $maxFileSize = null
     ): array {
+        $file_name = trim($file_name);
         // 文件类型获取 文件名称 > URL 中获取
-        $file_extension = self::getFileExtensionByFileName($file_name);
+        $name_extension = self::getFileExtensionByFileName($file_name);
+        $file_extension = $name_extension;
         if (empty($file_extension)) {
             $file_extension = self::getFileExtensionByUrl($url);
         }
         $file_extension = strtolower(ltrim((string) $file_extension, '.'));
-        if (empty($file_name)) {
+        if ($file_extension === '') {
+            return createReturn(false, null, '文件类型暂不支持');
+        }
+        if ($file_name === '') {
             $file_name = md5($url) . '.' . $file_extension;
+        } elseif (
+            $name_extension === ''
+            && basename($file_name) === $file_name
+            && strpos($file_name, '..') === false
+            && trim($file_name, '.') !== ''
+        ) {
+            // 兼容调用方传入无后缀的自定义文件名：从 URL 推断扩展名后自动补齐，保证与 doDownloadFile 一致性校验兼容
+            $file_name = rtrim($file_name, '.') . '.' . $file_extension;
         }
         if (in_array($file_extension, ['jpg', 'gif', 'png', 'jpeg', 'bmp'], true)) {
             //图片
@@ -140,8 +208,16 @@ class DownloaderTool
     ) {
         $url = trim($url);
         $filename = trim($filename);
+        $file_extension = strtolower(ltrim(trim((string) $file_extension), '.'));
         if ($filename === '' || basename($filename) !== $filename || strpos($filename, '..') !== false) {
             return createReturn(false, [], '文件名非法');
+        }
+        if ($file_extension === '' || !isset(self::ALLOWED_EXTENSION_MIMES[$file_extension])) {
+            return createReturn(false, [], '文件类型暂不支持');
+        }
+        $filenameExt = self::getFileExtensionByFileName($filename);
+        if ($filenameExt !== $file_extension) {
+            return createReturn(false, [], '文件名后缀与文件类型不一致');
         }
 
         $effectiveMaxSize = ($maxFileSize !== null && $maxFileSize > 0)
@@ -242,6 +318,12 @@ class DownloaderTool
                 return createReturn(false, [], '文件大小超过限制（最大 ' . $effectiveMaxSize . ' 字节）');
             }
 
+            // 原子落盘前通过 finfo 校验文件实际 MIME 类型与白名单扩展名一致，防止伪装文件或错误页落盘
+            $mimeCheckRes = self::validateFileMime($tempFilePath, $file_extension);
+            if (empty($mimeCheckRes['status'])) {
+                return createReturn(false, [], (string) ($mimeCheckRes['msg'] ?? '文件内容类型与扩展名不匹配'));
+            }
+
             $fileHash = @hash_file('md5', $tempFilePath);
             if ($fileHash === false) {
                 return createReturn(false, [], '计算文件校验和失败');
@@ -286,6 +368,148 @@ class DownloaderTool
             'file_ext'   => $file_extension,
             'file_hash'  => $fileHash,
         ]);
+    }
+
+    /**
+     * 使用 finfo 校验临时文件实际 MIME 类型是否与白名单后缀匹配
+     *
+     * @param string $filePath      待校验本地文件路径
+     * @param string $fileExtension 期望扩展名（不含前导点）
+     * @return array
+     */
+    public static function validateFileMime(string $filePath, string $fileExtension): array
+    {
+        $ext = strtolower(ltrim(trim($fileExtension), '.'));
+        if ($ext === '' || !isset(self::ALLOWED_EXTENSION_MIMES[$ext])) {
+            return createReturn(false, null, '文件类型暂不支持');
+        }
+
+        if (!is_file($filePath) || !is_readable($filePath)) {
+            return createReturn(false, null, '待校验文件不可读');
+        }
+
+        if (!class_exists(\finfo::class)) {
+            return createReturn(false, null, '缺少 fileinfo 扩展，无法校验文件类型');
+        }
+
+        $finfo = @new \finfo(FILEINFO_MIME_TYPE);
+        if (!$finfo) {
+            return createReturn(false, null, '初始化文件类型检测器失败');
+        }
+
+        $detectedRaw = @$finfo->file($filePath);
+        if (!is_string($detectedRaw) || trim($detectedRaw) === '') {
+            return createReturn(false, null, '无法识别文件实际类型');
+        }
+
+        // 仅取主 MIME 部分（剔除可能附带的 ; charset=... 参数）并统一小写
+        $detectedMime = strtolower(trim(explode(';', $detectedRaw, 2)[0]));
+        $allowedMimes = self::ALLOWED_EXTENSION_MIMES[$ext];
+        if (!in_array($detectedMime, $allowedMimes, true)) {
+            return createReturn(false, [
+                'detected_mime' => $detectedMime,
+                'expected_ext'  => $ext,
+            ], '文件内容类型不匹配（检测到 ' . $detectedMime . '，不允许保存为 .' . $ext . '）');
+        }
+
+        // 对所有 OOXML 文档统一执行 ZIP 容器与 [Content_Types].xml 结构校验，防范普通压缩包或异类 OOXML 伪装
+        if (isset(self::OOXML_STRUCTURE_RULES[$ext])) {
+            $ooxmlCheck = self::validateOoxmlPackage($filePath, $ext);
+            if (empty($ooxmlCheck['status'])) {
+                return createReturn(false, [
+                    'detected_mime' => $detectedMime,
+                    'expected_ext'  => $ext,
+                ], (string) ($ooxmlCheck['msg'] ?? ('文件内容不符合 .' . $ext . ' 文档结构')));
+            }
+        }
+
+        return createReturn(true, ['mime' => $detectedMime], 'ok');
+    }
+
+    /**
+     * 校验 OOXML ZIP 包是否包含对应文档主部件及合法的 [Content_Types].xml 内容类型声明
+     *
+     * @param string $filePath 文件路径
+     * @param string $ext      目标扩展名（docx/xlsx/pptx）
+     * @return array
+     */
+    private static function validateOoxmlPackage(string $filePath, string $ext): array
+    {
+        if (!isset(self::OOXML_STRUCTURE_RULES[$ext])) {
+            return createReturn(false, null, '不支持的 OOXML 文档类型');
+        }
+        if (!class_exists(\ZipArchive::class)) {
+            return createReturn(false, null, '缺少 zip 扩展，无法校验 .' . $ext . ' 文档结构');
+        }
+
+        $rule = self::OOXML_STRUCTURE_RULES[$ext];
+        $mainPart = $rule['main_part'];
+        $expectedContentType = strtolower($rule['content_type']);
+
+        $zip = new \ZipArchive();
+        if ($zip->open($filePath) !== true) {
+            return createReturn(false, null, '文件内容不符合 .' . $ext . ' 文档结构');
+        }
+
+        try {
+            if ($zip->locateName($mainPart) === false) {
+                return createReturn(false, null, '文件内容缺少 .' . $ext . ' 主文档部件');
+            }
+
+            $ctIndex = $zip->locateName('[Content_Types].xml');
+            if ($ctIndex === false) {
+                return createReturn(false, null, '文件内容缺少 [Content_Types].xml 声明');
+            }
+
+            $ctStat = $zip->statIndex($ctIndex);
+            if (!is_array($ctStat) || (int) ($ctStat['size'] ?? 0) <= 0 || (int) $ctStat['size'] > self::MAX_CONTENT_TYPES_XML_BYTES) {
+                return createReturn(false, null, '[Content_Types].xml 大小非法');
+            }
+
+            $ctXml = $zip->getFromIndex($ctIndex, self::MAX_CONTENT_TYPES_XML_BYTES + 1);
+            if (!is_string($ctXml) || $ctXml === '' || strlen($ctXml) > self::MAX_CONTENT_TYPES_XML_BYTES) {
+                return createReturn(false, null, '读取 [Content_Types].xml 失败');
+            }
+
+            // 防范 XXE / DOCTYPE 实体注入
+            if (stripos($ctXml, '<!DOCTYPE') !== false || stripos($ctXml, '<!ENTITY') !== false) {
+                return createReturn(false, null, '[Content_Types].xml 包含禁止的 XML 声明');
+            }
+
+            $prevErrors = libxml_use_internal_errors(true);
+            try {
+                $dom = new \DOMDocument();
+                $loaded = $dom->loadXML($ctXml, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+                if (!$loaded || $dom->documentElement === null || $dom->documentElement->localName !== 'Types') {
+                    return createReturn(false, null, '[Content_Types].xml 结构无效');
+                }
+
+                $expectedPartName = strtolower(ltrim($mainPart, '/'));
+                $overrides = $dom->getElementsByTagName('Override');
+                $matched = false;
+                foreach ($overrides as $node) {
+                    if (!$node instanceof \DOMElement) {
+                        continue;
+                    }
+                    $partName = strtolower(ltrim(trim($node->getAttribute('PartName')), '/'));
+                    $contentType = strtolower(trim($node->getAttribute('ContentType')));
+                    if ($partName === $expectedPartName && $contentType === $expectedContentType) {
+                        $matched = true;
+                        break;
+                    }
+                }
+                if (!$matched) {
+                    return createReturn(false, null, '[Content_Types].xml 未声明有效的 .' . $ext . ' 主文档类型');
+                }
+            } finally {
+                libxml_clear_errors();
+                libxml_use_internal_errors($prevErrors);
+            }
+        } finally {
+            $zip->close();
+        }
+
+        return createReturn(true, null, 'ok');
     }
 
     /**
@@ -439,8 +663,8 @@ class DownloaderTool
             }
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
             curl_setopt($ch, CURLOPT_TIMEOUT, 60);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
             if (defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
                 curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
