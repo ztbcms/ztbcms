@@ -198,7 +198,42 @@ SQL;
         'CREATE TABLE ... LIKE 源表漏替换: ' . $joinQualifiedRes[9]
     );
 
-    // 6. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
+    // 6. 回归验证 Codex R2 复现的 5 类 SqlHelper 场景
+    $r2Res = SqlHelper::splitSQL(
+        "REPLACE `cms_a` VALUES (1);\n"
+        . "INSERT INTO cms_a.cms_a VALUES (1);\n"
+        . "SELECT cms_a.id FROM cms_a JOIN cms_a AS p ON cms_a.parent_id=p.id;\n"
+        . "SELECT cms_a.id FROM cms_a AS cms_a;\n"
+        . "CREATE TABLE cms_copy AS SELECT * FROM cms_a WHERE name LIKE cms_pattern;\n"
+        . "ALTER TABLE `cms_a` RENAME `cms_b`;",
+        'ztb_'
+    );
+    assertSqlHelper(
+        $r2Res[0] === 'REPLACE `ztb_a` VALUES (1)',
+        'REPLACE 省略 INTO 反引号表名漏替换: ' . $r2Res[0]
+    );
+    assertSqlHelper(
+        $r2Res[1] === 'INSERT INTO cms_a.ztb_a VALUES (1)',
+        '两段式 schema.table 不应误替换与表同名的 schema 名: ' . $r2Res[1]
+    );
+    assertSqlHelper(
+        $r2Res[2] === 'SELECT ztb_a.id FROM ztb_a JOIN ztb_a AS p ON ztb_a.parent_id=p.id',
+        '自连接未别名主表限定引用漏替换: ' . $r2Res[2]
+    );
+    assertSqlHelper(
+        $r2Res[3] === 'SELECT cms_a.id FROM ztb_a AS cms_a',
+        '同名显式别名引用不应被误替换: ' . $r2Res[3]
+    );
+    assertSqlHelper(
+        $r2Res[4] === 'CREATE TABLE ztb_copy AS SELECT * FROM ztb_a WHERE name LIKE cms_pattern',
+        'CREATE TABLE AS SELECT 中 WHERE LIKE 字段名被误替换: ' . $r2Res[4]
+    );
+    assertSqlHelper(
+        $r2Res[5] === 'ALTER TABLE `ztb_a` RENAME `ztb_b`',
+        'ALTER TABLE 直接 RENAME 反引号表名漏替换: ' . $r2Res[5]
+    );
+
+    // 7. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
     $sqlFiles = [
         dirname(__DIR__) . '/app/install/data/cms.sql',
         dirname(__DIR__) . '/app/common/install/Common.sql',

@@ -455,7 +455,7 @@ class InstallService
 
                 try {
                     Db::execute($sql);
-                    if (!$isTemporaryTable) {
+                    if (!$isTemporaryTable && $tableName !== '' && $tableName !== '未知表') {
                         $this->appendCreatedTable($tableName);
                     }
                     $logs = $prefixLogs;
@@ -1038,19 +1038,27 @@ class InstallService
      */
     protected function extractTableName($sql)
     {
-        if (preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(`?[a-zA-Z0-9_]+`?)\.)?(`?[a-zA-Z0-9_]+`?)/i', $sql, $matches)) {
-            $table = str_replace('`', '', $matches[2] ?? '');
-            if ($table === '') {
-                return '未知表';
-            }
-            $schema = str_replace('`', '', $matches[1] ?? '');
-            return $schema !== '' ? ($schema . '.' . $table) : $table;
+        $identPattern = '(?:`((?:[^`]|``)+)`|([a-zA-Z0-9_$]+))';
+        $pattern = '/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
+            . '(?:' . $identPattern . '\s*\.\s*)?' . $identPattern
+            . '(?=$|[\s(;])/i';
+
+        if (!preg_match($pattern, $sql, $matches)) {
+            return '未知表';
         }
-        return '未知表';
+
+        $schemaRaw = ($matches[1] ?? '') !== '' ? $matches[1] : ($matches[2] ?? '');
+        $tableRaw = ($matches[3] ?? '') !== '' ? $matches[3] : ($matches[4] ?? '');
+        $table = str_replace('``', '`', $tableRaw);
+        if ($table === '') {
+            return '未知表';
+        }
+        $schema = str_replace('``', '`', $schemaRaw);
+        return $schema !== '' ? ($schema . '.' . $table) : $table;
     }
 
     /**
-     * 安全引用单表或 db.table 标识符，防止跨库建表清理时丢弃库名
+     * 安全引用单表或 db.table 标识符，防止跨库建表清理时丢弃库名或误转义含连字符/反引号的库名
      *
      * @param string $tableName
      * @return string
@@ -1060,10 +1068,14 @@ class InstallService
         $parts = explode('.', $tableName);
         $quoted = [];
         foreach ($parts as $part) {
-            $clean = str_replace('`', '', trim($part));
-            if ($clean !== '') {
-                $quoted[] = '`' . $clean . '`';
+            $clean = trim($part);
+            if ($clean === '') {
+                continue;
             }
+            if (strlen($clean) >= 2 && $clean[0] === '`' && $clean[strlen($clean) - 1] === '`') {
+                $clean = str_replace('``', '`', substr($clean, 1, -1));
+            }
+            $quoted[] = '`' . str_replace('`', '``', $clean) . '`';
         }
         return implode('.', $quoted);
     }

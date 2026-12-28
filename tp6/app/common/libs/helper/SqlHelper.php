@@ -206,8 +206,10 @@ class SqlHelper
         $tokens = self::tokenize($sql);
         $count = count($tokens);
         $replacements = [];
-        $replacedTableNames = []; // 收集当前语句中被替换掉的原始裸表名（小写），如 'cms_a' => true
-        $aliasedTableNames = [];  // 若表声明了显式别名，保留记录供参考
+        $replacedTableNames = [];     // 收集当前语句中被替换掉的原始裸表名（小写），如 'cms_a' => true
+        $unaliasedTables = [];        // 至少有一次未显式声明异名别名的原始表名（小写）
+        $sameNameAliasedTables = [];  // 声明了同名显式别名（如 FROM cms_a AS cms_a）的原始表名（小写）
+        $schemaTokenIndices = [];     // 第一遍识别出的 schema token 索引（避免第二遍误替换库名）
 
         $skipKeywords = [
             'TEMPORARY', 'IF', 'NOT', 'EXISTS', 'IGNORE',
@@ -288,6 +290,13 @@ class SqlHelper
         $waitingCreateTableOpenParen = false;
         $expectCreateTableLike = false;
 
+        $markLastTableUnaliased = function () use (&$lastReplacedTableRaw, &$unaliasedTables, &$expectTableAliasCheck): void {
+            if ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
+                $unaliasedTables[$lastReplacedTableRaw] = true;
+            }
+            $expectTableAliasCheck = false;
+        };
+
         for ($i = 0; $i < $count; $i++) {
             $tok = $tokens[$i];
             if ($tok['type'] === 'ws' || $tok['type'] === 'comment') {
@@ -347,8 +356,9 @@ class SqlHelper
                         $scopeStack[$top]['inTableList'] = false;
                         continue;
                     }
-                    // db.table：当前 token 是库名，不替换，保持 expectTable
+                    // db.table：当前 token 是库名，不替换，记录索引并保持 expectTable
                     if ($isQualifiedPrefix($i)) {
+                        $schemaTokenIndices[$i] = true;
                         continue;
                     }
 
@@ -385,15 +395,29 @@ class SqlHelper
                     if ($upper === 'AS') {
                         $aliasIdx = $getNextSignificantIndex($i);
                         if ($aliasIdx !== null && ($tokens[$aliasIdx]['type'] === 'word' || $tokens[$aliasIdx]['type'] === 'backtick')) {
-                            $aliasedTableNames[$lastReplacedTableRaw] = strtolower($stripBackticks($tokens[$aliasIdx]['value']));
+                            $aliasRaw = strtolower($stripBackticks($tokens[$aliasIdx]['value']));
+                            if ($aliasRaw === $lastReplacedTableRaw) {
+                                $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                            }
+                        } else {
+                            $unaliasedTables[$lastReplacedTableRaw] = true;
                         }
                         $expectTableAliasCheck = false;
                     } elseif (!in_array($upper, $aliasStopKeywords, true)) {
-                        $aliasedTableNames[$lastReplacedTableRaw] = strtolower($tok['value']);
+                        $aliasRaw = strtolower($tok['value']);
+                        if ($aliasRaw === $lastReplacedTableRaw) {
+                            $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                        }
                         $expectTableAliasCheck = false;
                     } else {
+                        $unaliasedTables[$lastReplacedTableRaw] = true;
                         $expectTableAliasCheck = false;
                     }
+                }
+
+                // 进入 CREATE TABLE ... AS / SELECT 时立即结束 LIKE 建表候选状态
+                if ($waitingCreateTableOpenParen && ($upper === 'AS' || $upper === 'SELECT' || $upper === 'IGNORE' || $upper === 'REPLACE')) {
+                    $waitingCreateTableOpenParen = false;
                 }
 
                 // CREATE TABLE ... ( ... LIKE cms_other ) 或 CREATE TABLE cms_a LIKE cms_b
@@ -475,13 +499,13 @@ class SqlHelper
                         continue;
                     }
                 } elseif ($upper === 'REPLACE') {
-                    // 区分 REPLACE INTO / REPLACE [LOW_PRIORITY|DELAYED] table 与字符串函数 REPLACE(a, b, c)
+                    // 区分 REPLACE INTO / REPLACE [LOW_PRIORITY|DELAYED] table（含反引号表名）与字符串函数 REPLACE(a, b, c)
                     $nextIdx = $getNextSignificantIndex($i);
                     if (
                         !$isFollowedByParen($i)
                         && !$isQualifiedPrefix($i)
                         && $nextIdx !== null
-                        && $tokens[$nextIdx]['type'] === 'word'
+                        && ($tokens[$nextIdx]['type'] === 'word' || $tokens[$nextIdx]['type'] === 'backtick')
                     ) {
                         $expectTable = true;
                         $scopeStack[$top]['inTableList'] = false;
@@ -574,8 +598,15 @@ class SqlHelper
             }
 
             if ($tok['type'] === 'backtick') {
+                // 处理 ALTER TABLE `cms_a` RENAME `cms_b`（省略 TO/AS 直接跟反引号表名）
+                if ($scopeStack[$top]['alterExpectRenameTarget']) {
+                    $scopeStack[$top]['alterExpectRenameTarget'] = false;
+                    $expectTable = true;
+                }
+
                 if ($expectTable) {
                     if ($isQualifiedPrefix($i)) {
+                        $schemaTokenIndices[$i] = true;
                         continue;
                     }
                     $rawIdent = $stripBackticks($tok['value']);
@@ -604,7 +635,10 @@ class SqlHelper
                         $expectCreateTableLike = false;
                     }
                 } elseif ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
-                    $aliasedTableNames[$lastReplacedTableRaw] = strtolower($stripBackticks($tok['value']));
+                    $aliasRaw = strtolower($stripBackticks($tok['value']));
+                    if ($aliasRaw === $lastReplacedTableRaw) {
+                        $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                    }
                     $expectTableAliasCheck = false;
                 }
                 continue;
@@ -626,7 +660,7 @@ class SqlHelper
                         continue;
                     }
                 } elseif ($val === ',') {
-                    $expectTableAliasCheck = false;
+                    $markLastTableUnaliased();
                     if ($scopeStack[$top]['inRenameTable'] && $scopeStack[$top]['renameExpectTo']) {
                         $scopeStack[$top]['renameExpectTo'] = false;
                         $expectTable = true;
@@ -637,7 +671,7 @@ class SqlHelper
                         $expectTable = true;
                     }
                 } elseif ($val === '(') {
-                    $expectTableAliasCheck = false;
+                    $markLastTableUnaliased();
                     $prevIdx = $getPrevSignificantIndex($i);
                     $nextIdx = $getNextSignificantIndex($i);
                     $isSubquery = ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word' && strtoupper($tokens[$nextIdx]['value']) === 'SELECT');
@@ -664,18 +698,19 @@ class SqlHelper
                         $expectTable = false;
                     }
                 } elseif ($val === ')') {
-                    $expectTableAliasCheck = false;
+                    $markLastTableUnaliased();
                     if (count($scopeStack) > 1) {
                         array_pop($scopeStack);
                     }
                 }
             }
         }
+        $markLastTableUnaliased();
 
-        // 第二遍：同步替换语句中对已替换表名的直接表限定引用（如 cms_a.id -> ztb_a.id），不误替换字段名、别名或字符串
-        if (!empty($replacedTableNames)) {
+        // 第二遍：同步替换语句中对已替换且未声明别名的表限定引用（如 cms_a.id -> ztb_a.id），排除 schema token 与显式别名
+        if (!empty($unaliasedTables)) {
             for ($i = 0; $i < $count; $i++) {
-                if (isset($replacements[$i])) {
+                if (isset($replacements[$i]) || isset($schemaTokenIndices[$i])) {
                     continue;
                 }
                 $tok = $tokens[$i];
@@ -694,11 +729,7 @@ class SqlHelper
                 }
 
                 $raw = strtolower($stripBackticks($tok['value']));
-                if (!isset($replacedTableNames[$raw])) {
-                    continue;
-                }
-                // 若表已声明显式别名（且别名与原表名不同），则语句中的限定引用属于别名或子字段而非原表名，跳过避免误改
-                if (isset($aliasedTableNames[$raw]) && $aliasedTableNames[$raw] !== $raw) {
+                if (!isset($unaliasedTables[$raw]) || isset($sameNameAliasedTables[$raw])) {
                     continue;
                 }
 

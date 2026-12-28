@@ -74,6 +74,18 @@ try {
         $extractMethod->invoke($service, "  CREATE TEMPORARY TABLE IF NOT EXISTS `demo_db`.`ztb_tmp` (id int)") === 'demo_db.ztb_tmp',
         'CREATE TEMPORARY TABLE 带库名前缀表名提取应保留库名'
     );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE `demo_db` . `ztb_demo` (id int)') === 'demo_db.ztb_demo',
+        '跨库表名点号两侧带空白时应完整提取库名与表名'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE `demo-db`.`ztb_demo` (id int)') === 'demo-db.ztb_demo',
+        '跨库表名库名含连字符时应完整提取库名与表名'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE `bad`garbage (id int)') === '未知表',
+        '无法完整解析的建表名不应截断返回错误表名'
+    );
 
     // 4. 验证 executeInstallStep() 对含 'CREATE TABLE' 字面量的 INSERT 不误判为建表，对 CREATE TEMPORARY TABLE 正确识别且不记录至永久表清理列表
     $sqliteConfig = [
@@ -163,6 +175,10 @@ try {
     assertInstallCharset(
         $quoteMethod->invoke($mockService, 'demo_db.ztb_demo') === '`demo_db`.`ztb_demo`',
         'quoteTableIdentifier 应分别反引号包裹库名与表名'
+    );
+    assertInstallCharset(
+        $quoteMethod->invoke($mockService, 'demo-db.ztb_demo') === '`demo-db`.`ztb_demo`',
+        'quoteTableIdentifier 应保留库名中的连字符'
     );
     assertInstallCharset(
         $quoteMethod->invoke($mockService, 'ztb_demo') === '`ztb_demo`',
