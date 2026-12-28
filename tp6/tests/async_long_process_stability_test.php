@@ -292,25 +292,57 @@ try {
     assertAsyncStability((int) ($savedLog['result'] ?? 0) === CronLogModel::RESULT_SUCCESS, '断线重连后日志终态应为 RESULT_SUCCESS');
     assertAsyncStability($saveFailOnce === false, '必须真实触发过一次模拟断线保存异常');
 
-    // 5.1 验证外部已有事务时，CronModel::runAction() 遇模拟断线异常不得清零 transTimes 或关闭外部事务
+    // 5.1 验证外部已有事务时，即使异常导致事务失效，CronModel::runAction() 也直接传播断线异常而不重连或兜底重试
     Db::startTrans();
-    $extFailOnce = true;
-    Db::listen(function (string $sql) use (&$extFailOnce): void {
-        if ($extFailOnce && stripos($sql, 'UPDATE') === 0 && stripos($sql, 'cron_log') !== false) {
-            $extFailOnce = false;
+    $extFailCount = 0;
+    Db::listen(function (string $sql) use (&$extFailCount): void {
+        if ($extFailCount === 0 && stripos($sql, 'UPDATE') === 0 && stripos($sql, 'cron_log') !== false) {
+            $extFailCount++;
             throw new RuntimeException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
+        }
+        if ($extFailCount > 0 && stripos($sql, 'UPDATE') === 0 && stripos($sql, 'cron_log') !== false) {
+            $extFailCount++;
         }
     });
     $extTxThrew = false;
     try {
         $cronItem->runAction(1700000010);
     } catch (Throwable $extEx) {
-        $extTxThrew = true;
+        $extTxThrew = DbConnectionHelper::isBreakException($extEx);
     }
     $extPdo = Db::connect('async_stability_test')->getPdo();
     $extStillInTx = ($extPdo instanceof \PDO) && $extPdo->inTransaction();
+    assertAsyncStability($extTxThrew === true, '外部已有事务遇断线异常时必须直接向上传播断线异常');
+    assertAsyncStability($extFailCount === 1, '外部已有事务遇断线异常时不得重连或兜底二次写入，实际 UPDATE 次数: ' . $extFailCount);
     assertAsyncStability($extStillInTx === true, '外部已有事务下 CronModel::runAction() 不得重连或销毁外部事务');
+    assertAsyncStability(empty(CronModel::getActiveProcessingLogIds()), '外部事务断线向上传播前必须清理 activeProcessingLogs');
     Db::rollback();
+
+    // 5.2 验证外部事务在异常瞬间已失效时，依然直接传播断线异常而不重连或二次写入
+    Db::startTrans();
+    $lostTxUpdateCount = 0;
+    Db::listen(function (string $sql) use (&$lostTxUpdateCount): void {
+        if (stripos($sql, 'UPDATE') === 0 && stripos($sql, 'cron_log') !== false) {
+            $lostTxUpdateCount++;
+            if ($lostTxUpdateCount === 1) {
+                $pdo = Db::connect('async_stability_test')->getPdo();
+                if ($pdo instanceof \PDO && $pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw new RuntimeException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
+            }
+        }
+    });
+    $lostTxPropagated = false;
+    try {
+        $cronItem->runAction(1700000020);
+    } catch (Throwable $lostEx) {
+        $lostTxPropagated = DbConnectionHelper::isBreakException($lostEx);
+    }
+    assertAsyncStability($lostTxPropagated === true, '外部事务失效遇断线异常时必须直接向上传播');
+    assertAsyncStability($lostTxUpdateCount === 1, '外部事务失效遇断线异常时不得重连或二次 UPDATE，实际: ' . $lostTxUpdateCount);
+    assertAsyncStability(empty(CronModel::getActiveProcessingLogIds()), '外部事务失效断线传播后 activeProcessingLogs 应为空');
+    DbConnectionHelper::rollbackDanglingTransactions(Db::connect('async_stability_test'));
 
     // 6. 验证 CronService::recoverStaleProcessingLogs() 回收滞留 RESULT_PROCESSING 且毫秒 use_time 准确（不被 timestamp 转换破坏）
     $nowTs = 1700010000;
