@@ -37,13 +37,14 @@ class InstallState
     }
 
     /**
-     * 检查是否通过环境变量注入了非空数据库名称（兼容容器/K8s 部署）
+     * 检查是否通过进程环境变量注入了非空 DATABASE_DATABASE（兼容容器/K8s 部署）
+     * 不回退读取 .env 文件中的 database.database，避免复制 .env.example 后误关闭全新安装向导
      *
      * @return bool
      */
     public static function hasEnvDatabaseConfig(): bool
     {
-        $dbName = self::readEnvValue('DATABASE_DATABASE', 'database.database');
+        $dbName = self::readProcessEnv('DATABASE_DATABASE');
         return $dbName !== null && trim($dbName) !== '';
     }
 
@@ -53,7 +54,7 @@ class InstallState
      * 1. 物理 install.lock 或 .env 安装区块标记 -> 已安装（不可被开关覆盖）
      * 2. ZTBCMS_INSTALLED 显式为 true -> 已安装
      * 3. ZTBCMS_ALLOW_INSTALL 显式为 true 或 ZTBCMS_INSTALLED 显式为 false -> 未安装
-     * 4. 环境变量注入了非空 DATABASE_DATABASE -> 默认视为已安装
+     * 4. 进程环境变量注入了非空 DATABASE_DATABASE -> 默认视为已安装
      * 5. 其他 -> 未安装
      *
      * @return bool
@@ -64,12 +65,12 @@ class InstallState
             return true;
         }
 
-        $explicitInstalled = self::parseEnvBool(self::readEnvValue('ZTBCMS_INSTALLED', 'ztbcms_installed'));
+        $explicitInstalled = self::parseEnvBool(self::readProcessEnv('ZTBCMS_INSTALLED'));
         if ($explicitInstalled === true) {
             return true;
         }
 
-        $allowInstall = self::parseEnvBool(self::readEnvValue('ZTBCMS_ALLOW_INSTALL', 'ztbcms_allow_install'));
+        $allowInstall = self::parseEnvBool(self::readProcessEnv('ZTBCMS_ALLOW_INSTALL'));
         if ($allowInstall === true || $explicitInstalled === false) {
             return false;
         }
@@ -78,44 +79,20 @@ class InstallState
     }
 
     /**
-     * 安全读取环境变量（优先使用 getenv，避免 putenv 置空/清除后误读旧的 $_ENV/$_SERVER 残留）
+     * 仅以进程级环境变量 getenv() 为权威来源
+     * 避免 putenv() 清除或置空变量后误读过期的 $_ENV/$_SERVER 或 ThinkPHP Env 缓存残留
      *
-     * @param string $envKey       系统环境变量名（如 DATABASE_DATABASE）
-     * @param string $frameworkKey ThinkPHP Env 点分键名（如 database.database）
+     * @param string $envKey 系统环境变量名
      * @return string|null
      */
-    protected static function readEnvValue(string $envKey, string $frameworkKey): ?string
+    protected static function readProcessEnv(string $envKey): ?string
     {
         $sysVal = getenv($envKey);
-        if ($sysVal !== false) {
-            return (string) $sysVal;
+        if ($sysVal === false) {
+            return null;
         }
 
-        if (array_key_exists($envKey, $_ENV)) {
-            return (string) $_ENV[$envKey];
-        }
-
-        if (array_key_exists($envKey, $_SERVER)) {
-            return (string) $_SERVER[$envKey];
-        }
-
-        if (function_exists('app')) {
-            try {
-                $app = app();
-                if ($app !== null && isset($app->env)) {
-                    $val = $app->env->get($frameworkKey, null);
-                    if ($val !== null) {
-                        if (is_bool($val)) {
-                            return $val ? 'true' : 'false';
-                        }
-                        return (string) $val;
-                    }
-                }
-            } catch (\Throwable $e) {
-            }
-        }
-
-        return null;
+        return (string) $sysVal;
     }
 
     /**

@@ -158,18 +158,45 @@ try {
     putenv('ZTBCMS_INSTALLED');
     putenv('DATABASE_DATABASE');
 
-    // 6. putenv 置空应覆盖旧的 $_ENV 残留，不误判已安装
+    // 6. putenv 置空或清除后不应误读 $_ENV/$_SERVER 中的旧残留（含 ZTBCMS_ALLOW_INSTALL 清除场景）
     $_ENV['DATABASE_DATABASE'] = 'stale_db';
+    $_SERVER['DATABASE_DATABASE'] = 'stale_db';
     putenv('DATABASE_DATABASE=');
-    assertInstallStateLock(InstallState::isInstalled() === false, 'putenv 置空后不应误读 $_ENV 中的旧 DATABASE_DATABASE');
+    assertInstallStateLock(InstallState::isInstalled() === false, 'putenv 置空后不应误读 $_ENV/$_SERVER 中的旧 DATABASE_DATABASE');
     putenv('DATABASE_DATABASE');
-    unset($_ENV['DATABASE_DATABASE']);
+    assertInstallStateLock(InstallState::isInstalled() === false, 'putenv 清除后不应误读 $_ENV/$_SERVER 中的旧 DATABASE_DATABASE');
+    unset($_ENV['DATABASE_DATABASE'], $_SERVER['DATABASE_DATABASE']);
 
-    // 7. 跨进程互斥锁测试：子进程持有 install.lock.flock 时，主进程 executeInstallStep 必须立即被非阻塞拒绝
+    putenv('DATABASE_DATABASE=prod');
+    $_SERVER['ZTBCMS_ALLOW_INSTALL'] = 'true';
+    $_ENV['ZTBCMS_ALLOW_INSTALL'] = 'true';
+    putenv('ZTBCMS_ALLOW_INSTALL=true');
+    putenv('ZTBCMS_ALLOW_INSTALL');
+    assertInstallStateLock(InstallState::isInstalled() === true, 'putenv 清除 ZTBCMS_ALLOW_INSTALL 后不应受 $_SERVER/$_ENV 残留影响而重开向导');
+    unset($_SERVER['ZTBCMS_ALLOW_INSTALL'], $_ENV['ZTBCMS_ALLOW_INSTALL']);
+    putenv('DATABASE_DATABASE');
+
+    // 6.1 加载 .env.example（含 DATABASE = test）时，若无进程环境变量与锁文件，仍应视为未安装
+    $app->env->load(dirname(__DIR__) . '/.env.example');
+    assertInstallStateLock(InstallState::isInstalled() === false, '仅加载 .env.example 不应关闭全新安装向导');
+
+    // 7. 验证互斥锁路径固定锚定 root_path()/runtime/install/install.lock.flock，不受多应用 runtime_path 偏移影响
     $service = new InstallService();
-    $mutexPath = (new ReflectionMethod(InstallService::class, 'getInstallMutexLockPath'));
+    $mutexPath = new ReflectionMethod(InstallService::class, 'getInstallMutexLockPath');
     $mutexPath->setAccessible(true);
-    $flockFile = $mutexPath->invoke($service);
+    $expectedFlockPath = $tmpRoot . '/runtime/install/install.lock.flock';
+    $originalRuntimePath = $app->getRuntimePath();
+    $app->setRuntimePath($tmpRoot . '/runtime/install/');
+    $webFlockFile = $mutexPath->invoke($service);
+    $app->setRuntimePath($originalRuntimePath);
+    $cliFlockFile = $mutexPath->invoke($service);
+    assertInstallStateLock(
+        $webFlockFile === $expectedFlockPath && $cliFlockFile === $expectedFlockPath,
+        sprintf('Web 与 CLI 必须共享同一绝对锁路径 %s，实际 web=%s cli=%s', $expectedFlockPath, $webFlockFile, $cliFlockFile)
+    );
+
+    // 7.1 跨进程互斥锁测试：子进程持有 install.lock.flock 时，主进程 executeInstallStep 必须立即被非阻塞拒绝
+    $flockFile = $cliFlockFile;
     $holderScript = sprintf(
         '$fp = fopen(%s, "c+"); if (!flock($fp, LOCK_EX | LOCK_NB)) { exit(2); } echo "LOCKED\n"; flush(); fgets(STDIN); flock($fp, LOCK_UN); fclose($fp);',
         var_export($flockFile, true)

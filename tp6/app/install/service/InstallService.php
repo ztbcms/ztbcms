@@ -726,7 +726,10 @@ class InstallService
                     $logs[] = $this->buildLogItem(false, '配置文件 .env 包含已有安装区块且被上次中断的安装覆盖，无法自动还原，请先手动恢复 .env 后重试');
                 } elseif (file_exists($envTarget)) {
                     try {
-                        $existingEnv = (string) file_get_contents($envTarget);
+                        $existingEnv = @file_get_contents($envTarget);
+                        if ($existingEnv === false) {
+                            throw new \RuntimeException('读取现有配置文件失败');
+                        }
                         $cleanedEnv = $this->stripInstallEnvBlock($existingEnv);
                         $this->writeEnvFileAtomically($envTarget, $cleanedEnv);
                         $logs[] = $this->buildLogItem(true, '恢复配置文件，完成');
@@ -1040,12 +1043,13 @@ class InstallService
 
     /**
      * 获取安装进程级互斥锁文件路径
+     * 固定锚定项目根 runtime 目录，避免 ThinkPHP 多应用模式下 Web（runtime/install/...）与 CLI 锁文件分离
      *
      * @return string
      */
     protected function getInstallMutexLockPath(): string
     {
-        return runtime_path() . 'install' . DIRECTORY_SEPARATOR . 'install.lock.flock';
+        return root_path() . 'runtime' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'install.lock.flock';
     }
 
     /**
