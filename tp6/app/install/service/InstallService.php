@@ -385,8 +385,33 @@ class InstallService
             return $this->createResponse(false, null, [$this->buildLogItem(false, $errMsg)], $errMsg);
         }
 
+        $lockRes = $this->acquireInstallLock();
+        if (!$lockRes['status']) {
+            $errMsg = $lockRes['msg'];
+            return $this->createResponse(false, null, [$this->buildLogItem(false, $errMsg)], $errMsg);
+        }
+
+        $lockHandle = $lockRes['handle'];
+        try {
+            return $this->executeInstallStepLocked($config, $n, $allowOverwrite, $prefixLogs);
+        } finally {
+            $this->releaseInstallLock($lockHandle);
+        }
+    }
+
+    /**
+     * 在已持有安装排他锁的前提下执行安装步骤（避免 TOCTOU 竞态）
+     *
+     * @param array $config
+     * @param int   $n
+     * @param bool  $allowOverwrite
+     * @param array $prefixLogs
+     * @return array
+     */
+    protected function executeInstallStepLocked($config, int $n, bool $allowOverwrite, array $prefixLogs = [])
+    {
         if (!$allowOverwrite && $this->isInstalled()) {
-            $errMsg = '系统已安装（检测到 install.lock 或 .env 安装配置），禁止在非覆盖模式下重新安装';
+            $errMsg = '系统已安装（检测到 install.lock、.env 安装配置或环境变量数据库配置），禁止在非覆盖模式下重新安装';
             return $this->createResponse(false, null, [$this->buildLogItem(false, $errMsg)], $errMsg);
         }
 
@@ -559,23 +584,11 @@ class InstallService
             $this->snapshotEnvIfNeeded($envExistedBeforeWrite, is_string($previousEnvContent) ? $previousEnvContent : '');
 
             if ($envExistedBeforeWrite) {
-                $existingEnv = (string) $previousEnvContent;
-                $pattern = '/### ZTBCMS_INSTALL_START ###.*?### ZTBCMS_INSTALL_END ###/s';
-                if (preg_match($pattern, $existingEnv)) {
-                    $newEnv = preg_replace_callback($pattern, function () use ($strEnv) {
-                        return $strEnv;
-                    }, $existingEnv);
-                } else {
-                    $newEnv = rtrim($existingEnv) . PHP_EOL . PHP_EOL . $strEnv;
-                }
-                $envWriteResult = file_put_contents($envTarget, $newEnv);
+                $newEnv = $this->mergeInstallEnvContent((string) $previousEnvContent, $strEnv);
             } else {
-                $envWriteResult = file_put_contents($envTarget, $strEnv);
+                $newEnv = $strEnv;
             }
-
-            if ($envWriteResult === false) {
-                throw new \RuntimeException('写入配置文件失败');
-            }
+            $this->writeEnvFileAtomically($envTarget, $newEnv);
 
             if (!touch(install_lock_path())) {
                 $this->rollbackEnvOnImmediateFailure($envTarget, $envExistedBeforeWrite, $previousEnvContent);
@@ -712,14 +725,18 @@ class InstallService
                     $hasError = true;
                     $logs[] = $this->buildLogItem(false, '配置文件 .env 包含已有安装区块且被上次中断的安装覆盖，无法自动还原，请先手动恢复 .env 后重试');
                 } elseif (file_exists($envTarget)) {
-                    $existingEnv = (string) file_get_contents($envTarget);
-                    $cleanedEnv = preg_replace('/(?:\r?\n)*### ZTBCMS_INSTALL_START ###.*?### ZTBCMS_INSTALL_END ###\r?\n?/s', '', $existingEnv);
-                    $res = file_put_contents($envTarget, (string) $cleanedEnv);
-                    if ($res === false) {
-                        $hasError = true;
-                        $logs[] = $this->buildLogItem(false, '恢复配置文件失败');
-                    } else {
+                    try {
+                        $existingEnv = @file_get_contents($envTarget);
+                        if ($existingEnv === false) {
+                            throw new \RuntimeException('读取现有配置文件失败');
+                        }
+                        $cleanedEnv = $this->stripInstallEnvBlock($existingEnv);
+                        $this->writeEnvFileAtomically($envTarget, $cleanedEnv);
                         $logs[] = $this->buildLogItem(true, '恢复配置文件，完成');
+                    } catch (\Throwable $e) {
+                        $hasError = true;
+                        $logs[] = $this->buildLogItem(false, '恢复配置文件失败: ' . $e->getMessage());
+                        $this->writeInstallLog('恢复配置文件失败', $e);
                     }
                 }
             } elseif (file_exists($envTarget)) {
@@ -867,7 +884,10 @@ class InstallService
             $exists = file_exists($envTarget);
             $existingContent = $exists ? (string) file_get_contents($envTarget) : '';
         }
-        $hadInstallBlock = $exists && (bool) preg_match('/### ZTBCMS_INSTALL_START ###.*?### ZTBCMS_INSTALL_END ###/s', $existingContent);
+        $hadInstallBlock = $exists && (bool) preg_match(
+            '/' . preg_quote(InstallState::ENV_INSTALL_MARKER, '/') . '.*?' . preg_quote(InstallState::ENV_INSTALL_END_MARKER, '/') . '/s',
+            $existingContent
+        );
 
         $state['env_snapshot'] = [
             'captured' => true,
@@ -876,6 +896,117 @@ class InstallService
         ];
 
         $this->saveInstallState($state);
+    }
+
+    /**
+     * 校验 .env 中安装区块标记完整性并合并安装配置区块
+     *
+     * @param string $existingEnv  现有 .env 内容
+     * @param string $installBlock 待写入的安装区块内容
+     * @return string
+     */
+    protected function mergeInstallEnvContent(string $existingEnv, string $installBlock): string
+    {
+        $blockRange = $this->locateInstallEnvBlock($existingEnv);
+        if ($blockRange !== null) {
+            return substr($existingEnv, 0, $blockRange['start'])
+                . $installBlock
+                . substr($existingEnv, $blockRange['end']);
+        }
+
+        if (trim($existingEnv) === '') {
+            return $installBlock;
+        }
+
+        return rtrim($existingEnv) . PHP_EOL . PHP_EOL . $installBlock;
+    }
+
+    /**
+     * 校验 .env 中安装区块标记完整性并移除该区块
+     *
+     * @param string $existingEnv 现有 .env 内容
+     * @return string
+     */
+    protected function stripInstallEnvBlock(string $existingEnv): string
+    {
+        $blockRange = $this->locateInstallEnvBlock($existingEnv);
+        if ($blockRange === null) {
+            return $existingEnv;
+        }
+
+        $before = rtrim(substr($existingEnv, 0, $blockRange['start']), "\r\n");
+        $after = ltrim(substr($existingEnv, $blockRange['end']), "\r\n");
+        if ($before !== '' && $after !== '') {
+            return $before . PHP_EOL . PHP_EOL . $after;
+        }
+
+        return $before . $after;
+    }
+
+    /**
+     * 定位 .env 中唯一合法的 ZTBCMS 安装区块起止字节位置
+     * 若标记缺失一半、顺序颠倒或重复出现，立即抛出异常防止静默损坏或追加重复区块
+     *
+     * @param string $content .env 文件内容
+     * @return array{start: int, end: int}|null
+     */
+    protected function locateInstallEnvBlock(string $content): ?array
+    {
+        $startMarker = InstallState::ENV_INSTALL_MARKER;
+        $endMarker = InstallState::ENV_INSTALL_END_MARKER;
+        $startCount = substr_count($content, $startMarker);
+        $endCount = substr_count($content, $endMarker);
+
+        if ($startCount === 0 && $endCount === 0) {
+            return null;
+        }
+
+        if ($startCount !== 1 || $endCount !== 1) {
+            throw new \RuntimeException('现有 .env 文件包含不完整或重复的 ZTBCMS 安装配置区块标记，请先手动修复 .env 后重试');
+        }
+
+        $startPos = strpos($content, $startMarker);
+        $endPos = strpos($content, $endMarker);
+        if ($startPos === false || $endPos === false || $endPos < $startPos) {
+            throw new \RuntimeException('现有 .env 文件包含顺序异常的 ZTBCMS 安装配置区块标记，请先手动修复 .env 后重试');
+        }
+
+        return [
+            'start' => $startPos,
+            'end' => $endPos + strlen($endMarker),
+        ];
+    }
+
+    /**
+     * 使用同目录临时文件 + LOCK_EX + chmod(0600) + rename 原子写入 .env
+     *
+     * @param string $envTarget 目标 .env 文件路径
+     * @param string $content   待写入内容
+     * @return void
+     */
+    protected function writeEnvFileAtomically(string $envTarget, string $content): void
+    {
+        $dir = dirname($envTarget);
+        if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
+            throw new \RuntimeException('配置文件目录不可用');
+        }
+
+        $tmpFile = $dir . DIRECTORY_SEPARATOR . '.env.tmp.' . bin2hex(random_bytes(8));
+        $written = @file_put_contents($tmpFile, $content, LOCK_EX);
+        if ($written === false) {
+            @unlink($tmpFile);
+            throw new \RuntimeException('写入临时配置文件失败');
+        }
+
+        if (!@chmod($tmpFile, 0600)) {
+            @unlink($tmpFile);
+            throw new \RuntimeException('设置临时配置文件权限失败');
+        }
+
+        if (!@rename($tmpFile, $envTarget)) {
+            @unlink($tmpFile);
+            throw new \RuntimeException('原子替换配置文件失败');
+        }
     }
 
     /**
@@ -890,7 +1021,13 @@ class InstallService
     {
         $restored = false;
         if ($envExistedBeforeWrite && is_string($previousEnvContent)) {
-            $restored = file_put_contents($envTarget, $previousEnvContent) !== false;
+            try {
+                $this->writeEnvFileAtomically($envTarget, $previousEnvContent);
+                $restored = true;
+            } catch (\Throwable $e) {
+                $this->writeInstallLog('回滚配置文件失败', $e);
+                $restored = false;
+            }
         } elseif (!$envExistedBeforeWrite) {
             $restored = !file_exists($envTarget) || @unlink($envTarget);
         }
@@ -901,6 +1038,61 @@ class InstallService
                 $state['env_snapshot']['captured'] = false;
                 $this->saveInstallState($state);
             }
+        }
+    }
+
+    /**
+     * 获取安装进程级互斥锁文件路径
+     * 固定锚定项目根 runtime 目录，避免 ThinkPHP 多应用模式下 Web（runtime/install/...）与 CLI 锁文件分离
+     *
+     * @return string
+     */
+    protected function getInstallMutexLockPath(): string
+    {
+        return root_path() . 'runtime' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'install.lock.flock';
+    }
+
+    /**
+     * 获取安装非阻塞排他锁，防止并发请求触发 TOCTOU 竞态
+     *
+     * @return array{status: bool, handle: resource|null, msg: string}
+     */
+    protected function acquireInstallLock(): array
+    {
+        $lockPath = $this->getInstallMutexLockPath();
+        $lockDir = dirname($lockPath);
+        if (!is_dir($lockDir) && !@mkdir($lockDir, 0755, true) && !is_dir($lockDir)) {
+            return ['status' => false, 'handle' => null, 'msg' => '安装锁目录不可用，请检查 runtime/install/ 目录权限'];
+        }
+
+        $handle = @fopen($lockPath, 'c+');
+        if (!is_resource($handle)) {
+            return ['status' => false, 'handle' => null, 'msg' => '无法打开安装锁文件，请检查 runtime/install/ 目录权限'];
+        }
+
+        $wouldBlock = 0;
+        if (!flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+            fclose($handle);
+            if ((int) $wouldBlock === 1) {
+                return ['status' => false, 'handle' => null, 'msg' => '已有其他安装任务正在进行中，请勿并发重复提交'];
+            }
+            return ['status' => false, 'handle' => null, 'msg' => '获取安装互斥锁失败，请稍后重试'];
+        }
+
+        return ['status' => true, 'handle' => $handle, 'msg' => ''];
+    }
+
+    /**
+     * 释放安装互斥锁（不删除锁文件以免造成 inode 竞态）
+     *
+     * @param resource|mixed $handle
+     * @return void
+     */
+    protected function releaseInstallLock($handle): void
+    {
+        if (is_resource($handle)) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
         }
     }
 
