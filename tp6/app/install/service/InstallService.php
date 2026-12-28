@@ -449,12 +449,15 @@ class InstallService
                 continue;
             }
 
-            if (preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\b/i', $sql) === 1) {
+            if (preg_match('/^\s*CREATE\s+(TEMPORARY\s+)?TABLE\b/i', $sql, $createMatches) === 1) {
+                $isTemporaryTable = !empty($createMatches[1]);
                 $tableName = $this->extractTableName($sql);
 
                 try {
                     Db::execute($sql);
-                    $this->appendCreatedTable($tableName);
+                    if (!$isTemporaryTable) {
+                        $this->appendCreatedTable($tableName);
+                    }
                     $logs = $prefixLogs;
                     $logs[] = $this->buildLogItem(true, '创建数据表 ' . $tableName . '，完成');
 
@@ -736,7 +739,7 @@ class InstallService
         $tables = array_reverse($state['created_tables'] ?? []);
         foreach ($tables as $tableName) {
             try {
-                Db::execute('DROP TABLE IF EXISTS `' . str_replace('`', '', (string) $tableName) . '`');
+                Db::execute('DROP TABLE IF EXISTS ' . $this->quoteTableIdentifier((string) $tableName));
                 $logs[] = $this->buildLogItem(true, '清理数据表 ' . $tableName . '，完成');
             } catch (\Throwable $e) {
                 $hasError = true;
@@ -1035,8 +1038,34 @@ class InstallService
      */
     protected function extractTableName($sql)
     {
-        preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?[a-zA-Z0-9_]+`?\.)?`?([a-zA-Z0-9_]+)`?/i', $sql, $matches);
-        return $matches[1] ?? '未知表';
+        if (preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(`?[a-zA-Z0-9_]+`?)\.)?(`?[a-zA-Z0-9_]+`?)/i', $sql, $matches)) {
+            $table = str_replace('`', '', $matches[2] ?? '');
+            if ($table === '') {
+                return '未知表';
+            }
+            $schema = str_replace('`', '', $matches[1] ?? '');
+            return $schema !== '' ? ($schema . '.' . $table) : $table;
+        }
+        return '未知表';
+    }
+
+    /**
+     * 安全引用单表或 db.table 标识符，防止跨库建表清理时丢弃库名
+     *
+     * @param string $tableName
+     * @return string
+     */
+    protected function quoteTableIdentifier(string $tableName): string
+    {
+        $parts = explode('.', $tableName);
+        $quoted = [];
+        foreach ($parts as $part) {
+            $clean = str_replace('`', '', trim($part));
+            if ($clean !== '') {
+                $quoted[] = '`' . $clean . '`';
+            }
+        }
+        return implode('.', $quoted);
     }
 
     /**

@@ -20,7 +20,6 @@ class SqlHelper
         if (strncmp($sql, "\xEF\xBB\xBF", 3) === 0) {
             $sql = substr($sql, 3);
         }
-        $sql = str_replace(["\r\n", "\r"], "\n", $sql);
 
         $statements = [];
         $current = '';
@@ -93,14 +92,21 @@ class SqlHelper
                 continue;
             }
 
+            // normal 状态：统一换行符而不影响字符串字面量内部原始换行
+            if ($ch === "\r") {
+                $current .= "\n";
+                $i += ($next === "\n") ? 2 : 1;
+                continue;
+            }
+
             // normal 状态：处理注释
             if ($ch === '#') {
-                while ($i < $length && $sql[$i] !== "\n") {
+                while ($i < $length && $sql[$i] !== "\n" && $sql[$i] !== "\r") {
                     $i++;
                 }
-                if ($i < $length && $sql[$i] === "\n") {
+                if ($i < $length) {
                     $current .= "\n";
-                    $i++;
+                    $i += ($sql[$i] === "\r" && $i + 1 < $length && $sql[$i + 1] === "\n") ? 2 : 1;
                 }
                 continue;
             }
@@ -108,12 +114,12 @@ class SqlHelper
             if ($ch === '-' && $next === '-') {
                 $after = ($i + 2 < $length) ? $sql[$i + 2] : '';
                 if ($after === '' || ctype_space($after)) {
-                    while ($i < $length && $sql[$i] !== "\n") {
+                    while ($i < $length && $sql[$i] !== "\n" && $sql[$i] !== "\r") {
                         $i++;
                     }
-                    if ($i < $length && $sql[$i] === "\n") {
+                    if ($i < $length) {
                         $current .= "\n";
-                        $i++;
+                        $i += ($sql[$i] === "\r" && $i + 1 < $length && $sql[$i + 1] === "\n") ? 2 : 1;
                     }
                     continue;
                 }
@@ -188,8 +194,8 @@ class SqlHelper
     }
 
     /**
-     * 基于词法 Token 扫描，全量替换 SQL 语句中表名位置的默认前缀 cms_，
-     * 避免误替换字段名、字符串字面量、注释或索引名
+     * 基于词法 Token 扫描，全量替换 SQL 语句中表名位置及未使用别名的表限定符中的 cms_ 前缀，
+     * 避免误替换字段名、函数参数、字符串字面量、注释或索引名
      *
      * @param string $sql         单条 SQL 语句
      * @param string $tablePrefix 目标表前缀
@@ -200,30 +206,34 @@ class SqlHelper
         $tokens = self::tokenize($sql);
         $count = count($tokens);
         $replacements = [];
-
-        $expectTable = false;
-        $allowCommaTableList = false;
-        $inRenameTable = false;
-        $renameExpectTo = false;
-        $pendingIndexOn = false;
-        $inLockTables = false;
-        $lockExpectAliasOrComma = false;
+        $replacedTableNames = []; // 收集当前语句中被替换掉的原始裸表名（小写），如 'cms_a' => true
+        $aliasedTableNames = [];  // 若表声明了显式别名，保留记录供参考
 
         $skipKeywords = [
             'TEMPORARY', 'IF', 'NOT', 'EXISTS', 'IGNORE',
             'LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'QUICK',
         ];
         $tableListEndKeywords = [
+            'WHERE', 'SET', 'VALUES', 'VALUE', 'SELECT', 'GROUP', 'ORDER',
+            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'FOR', 'INTO', 'PARTITION', 'LOCK',
+            'INDEX', 'KEY', 'PRIMARY', 'UNIQUE', 'FULLTEXT', 'SPATIAL', 'CONSTRAINT',
+            'RETURNING', 'WINDOW',
+        ];
+        $nonTableFromFunctions = ['EXTRACT', 'TRIM', 'SUBSTRING', 'SUBSTR', 'POSITION', 'OVERLAY'];
+        $aliasStopKeywords = [
             'WHERE', 'SET', 'VALUES', 'VALUE', 'SELECT', 'JOIN', 'INNER', 'LEFT', 'RIGHT',
             'CROSS', 'NATURAL', 'OUTER', 'STRAIGHT_JOIN', 'ON', 'USING', 'GROUP', 'ORDER',
-            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'FOR', 'INTO', 'PARTITION', 'AS', 'LOCK',
+            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'FOR', 'INTO', 'PARTITION', 'LOCK',
             'INDEX', 'KEY', 'PRIMARY', 'UNIQUE', 'FULLTEXT', 'SPATIAL', 'CONSTRAINT',
+            'TO', 'AS', 'RENAME', 'ADD', 'DROP', 'MODIFY', 'CHANGE', 'ALTER', 'ENGINE',
+            'COMMENT', 'DEFAULT', 'COLLATE', 'CHARACTER', 'CHARSET', 'AUTO_INCREMENT',
+            'READ', 'WRITE', 'LOW_PRIORITY', 'LOCAL', 'WINDOW', 'RETURNING',
         ];
 
-        $getPrevSignificant = function (int $idx) use ($tokens): ?array {
+        $getPrevSignificantIndex = function (int $idx) use ($tokens): ?int {
             for ($k = $idx - 1; $k >= 0; $k--) {
                 if ($tokens[$k]['type'] !== 'ws' && $tokens[$k]['type'] !== 'comment') {
-                    return $tokens[$k];
+                    return $k;
                 }
             }
             return null;
@@ -238,33 +248,93 @@ class SqlHelper
             return null;
         };
 
+        $isFollowedByParen = function (int $idx) use ($tokens, $getNextSignificantIndex): bool {
+            $nextIdx = $getNextSignificantIndex($idx);
+            return $nextIdx !== null && $tokens[$nextIdx]['type'] === 'punct' && $tokens[$nextIdx]['value'] === '(';
+        };
+
+        $isQualifiedPrefix = function (int $idx) use ($tokens, $getNextSignificantIndex): bool {
+            $nextIdx = $getNextSignificantIndex($idx);
+            return $nextIdx !== null && $tokens[$nextIdx]['type'] === 'punct' && $tokens[$nextIdx]['value'] === '.';
+        };
+
+        $stripBackticks = function (string $value): string {
+            if (strlen($value) >= 2 && $value[0] === '`' && $value[strlen($value) - 1] === '`') {
+                return substr($value, 1, -1);
+            }
+            return $value;
+        };
+
+        // 按括号层级维护作用域，避免 JOIN 或子查询括号污染外层 FROM 逗号表列表或函数内 FROM
+        $scopeStack = [[
+            'kind' => 'root', // root | func | subquery | paren
+            'inTableList' => false,
+            'funcName' => '',
+            'inCreateTableLike' => false,
+            'inAlterTable' => false,
+            'alterExpectRenameTarget' => false,
+            'inRenameTable' => false,
+            'renameExpectTo' => false,
+            'inLockTables' => false,
+            'lockExpectComma' => false,
+            'pendingIndexOn' => false,
+        ]];
+
+        $expectTable = false;
+        $lastReplacedTableRaw = null;
+        $lastReplacedTableIdx = null;
+        $expectTableAliasCheck = false;
+        $sawCreateTableHeader = false;
+        $waitingCreateTableOpenParen = false;
+        $expectCreateTableLike = false;
+
         for ($i = 0; $i < $count; $i++) {
             $tok = $tokens[$i];
             if ($tok['type'] === 'ws' || $tok['type'] === 'comment') {
                 continue;
             }
 
+            $top = count($scopeStack) - 1;
+
             if ($tok['type'] === 'word') {
                 $upper = strtoupper($tok['value']);
 
-                if ($pendingIndexOn) {
+                // 处理待匹配 INDEX ... ON <table>
+                if ($scopeStack[$top]['pendingIndexOn']) {
                     if ($upper === 'ON') {
-                        $pendingIndexOn = false;
+                        $scopeStack[$top]['pendingIndexOn'] = false;
                         $expectTable = true;
-                        $allowCommaTableList = false;
                         continue;
                     }
                     continue;
                 }
 
-                if ($inRenameTable) {
-                    if ($renameExpectTo && $upper === 'TO') {
-                        $renameExpectTo = false;
+                // 处理 RENAME TABLE a TO b, c TO d
+                if ($scopeStack[$top]['inRenameTable'] && $scopeStack[$top]['renameExpectTo']) {
+                    if ($upper === 'TO') {
+                        $scopeStack[$top]['renameExpectTo'] = false;
                         $expectTable = true;
                         continue;
                     }
                 }
 
+                // 处理 ALTER TABLE ... RENAME [TO|AS] <new_table>
+                if ($scopeStack[$top]['alterExpectRenameTarget']) {
+                    if ($upper === 'TO' || $upper === 'AS') {
+                        $scopeStack[$top]['alterExpectRenameTarget'] = false;
+                        $expectTable = true;
+                        continue;
+                    }
+                    if ($upper === 'COLUMN' || $upper === 'INDEX' || $upper === 'KEY') {
+                        $scopeStack[$top]['alterExpectRenameTarget'] = false;
+                        continue;
+                    }
+                    // 直接跟新表名：ALTER TABLE cms_a RENAME cms_b
+                    $scopeStack[$top]['alterExpectRenameTarget'] = false;
+                    $expectTable = true;
+                }
+
+                // 消费表名 token
                 if ($expectTable) {
                     if (in_array($upper, $skipKeywords, true)) {
                         continue;
@@ -274,49 +344,96 @@ class SqlHelper
                     }
                     if ($upper === 'SELECT' || $upper === 'SET') {
                         $expectTable = false;
-                        $allowCommaTableList = false;
+                        $scopeStack[$top]['inTableList'] = false;
                         continue;
                     }
-                    // 检查是否为 db.table 形式：若下一个非空 token 是 '.'，当前 token 是库名，不替换
-                    $nextIdx = $getNextSignificantIndex($i);
-                    if ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'punct' && $tokens[$nextIdx]['value'] === '.') {
+                    // db.table：当前 token 是库名，不替换，保持 expectTable
+                    if ($isQualifiedPrefix($i)) {
                         continue;
                     }
 
-                    $newToken = self::replacePrefixInIdentifier($tok['value'], $tablePrefix);
-                    if ($newToken !== $tok['value']) {
+                    $rawIdent = $tok['value'];
+                    $newToken = self::replacePrefixInIdentifier($rawIdent, $tablePrefix);
+                    if ($newToken !== $rawIdent) {
                         $replacements[$i] = $newToken;
+                        $replacedTableNames[strtolower($rawIdent)] = true;
+                        $lastReplacedTableRaw = strtolower($rawIdent);
+                        $lastReplacedTableIdx = $i;
+                        $expectTableAliasCheck = true;
+                    } else {
+                        $lastReplacedTableRaw = null;
+                        $lastReplacedTableIdx = null;
+                        $expectTableAliasCheck = false;
                     }
+
                     $expectTable = false;
-                    if ($inRenameTable) {
-                        $renameExpectTo = true;
-                    } elseif ($inLockTables) {
-                        $lockExpectAliasOrComma = true;
+                    if ($scopeStack[$top]['inRenameTable']) {
+                        $scopeStack[$top]['renameExpectTo'] = true;
+                    } elseif ($scopeStack[$top]['inLockTables']) {
+                        $scopeStack[$top]['lockExpectComma'] = true;
+                    } elseif ($sawCreateTableHeader) {
+                        $waitingCreateTableOpenParen = true;
+                        $sawCreateTableHeader = false;
+                    } elseif ($expectCreateTableLike) {
+                        $expectCreateTableLike = false;
                     }
                     continue;
                 }
 
-                if ($allowCommaTableList && in_array($upper, $tableListEndKeywords, true) && $upper !== 'AS') {
-                    // 仅在不是 JOIN 子句触发时结束列表，后续若本身是 JOIN/FROM 等会重新置位
-                    $allowCommaTableList = false;
+                // 检查刚替换的表名后是否立即声明了显式别名（AS alias 或 alias）
+                if ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
+                    if ($upper === 'AS') {
+                        $aliasIdx = $getNextSignificantIndex($i);
+                        if ($aliasIdx !== null && ($tokens[$aliasIdx]['type'] === 'word' || $tokens[$aliasIdx]['type'] === 'backtick')) {
+                            $aliasedTableNames[$lastReplacedTableRaw] = strtolower($stripBackticks($tokens[$aliasIdx]['value']));
+                        }
+                        $expectTableAliasCheck = false;
+                    } elseif (!in_array($upper, $aliasStopKeywords, true)) {
+                        $aliasedTableNames[$lastReplacedTableRaw] = strtolower($tok['value']);
+                        $expectTableAliasCheck = false;
+                    } else {
+                        $expectTableAliasCheck = false;
+                    }
                 }
 
-                // 识别引导表名的 SQL 关键字上下文
+                // CREATE TABLE ... ( ... LIKE cms_other ) 或 CREATE TABLE cms_a LIKE cms_b
+                if ($upper === 'LIKE') {
+                    if ($waitingCreateTableOpenParen || $scopeStack[$top]['inCreateTableLike']) {
+                        $expectTable = true;
+                        $expectCreateTableLike = true;
+                        $waitingCreateTableOpenParen = false;
+                        continue;
+                    }
+                    // 普通 WHERE col LIKE pattern 绝不进入 expectTable
+                    continue;
+                }
+
+                // 识别 ALTER TABLE ... RENAME [TO|AS] <table>
+                if ($scopeStack[$top]['inAlterTable'] && $upper === 'RENAME') {
+                    $scopeStack[$top]['alterExpectRenameTarget'] = true;
+                    continue;
+                }
+
+                if ($scopeStack[$top]['inTableList'] && in_array($upper, $tableListEndKeywords, true)) {
+                    $scopeStack[$top]['inTableList'] = false;
+                }
+
+                // 识别引导表名的关键字上下文
                 if ($upper === 'DROP') {
                     $nextIdx = $getNextSignificantIndex($i);
                     if ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word') {
                         $nextUpper = strtoupper($tokens[$nextIdx]['value']);
                         if ($nextUpper === 'INDEX') {
-                            $pendingIndexOn = true;
-                            $inRenameTable = false;
-                            $inLockTables = false;
+                            $scopeStack[$top]['pendingIndexOn'] = true;
+                            $scopeStack[$top]['inRenameTable'] = false;
+                            $scopeStack[$top]['inLockTables'] = false;
                             continue;
                         }
                         if ($nextUpper === 'TABLE' || $nextUpper === 'TEMPORARY') {
                             $expectTable = true;
-                            $allowCommaTableList = true;
-                            $inRenameTable = false;
-                            $inLockTables = false;
+                            $scopeStack[$top]['inTableList'] = true;
+                            $scopeStack[$top]['inRenameTable'] = false;
+                            $scopeStack[$top]['inLockTables'] = false;
                             continue;
                         }
                     }
@@ -326,60 +443,83 @@ class SqlHelper
                         $nextUpper = strtoupper($tokens[$nextIdx]['value']);
                         if ($nextUpper === 'TABLE' || $nextUpper === 'TEMPORARY') {
                             $expectTable = true;
-                            $allowCommaTableList = false;
-                            $inRenameTable = false;
-                            $inLockTables = false;
+                            $sawCreateTableHeader = true;
+                            $scopeStack[$top]['inTableList'] = false;
+                            $scopeStack[$top]['inRenameTable'] = false;
+                            $scopeStack[$top]['inLockTables'] = false;
                             continue;
                         }
                         if (in_array($nextUpper, ['INDEX', 'UNIQUE', 'FULLTEXT', 'SPATIAL'], true)) {
-                            $scanIdx = $nextIdx;
                             $isIndex = ($nextUpper === 'INDEX');
                             if (!$isIndex) {
-                                $afterIdx = $getNextSignificantIndex($scanIdx);
+                                $afterIdx = $getNextSignificantIndex($nextIdx);
                                 if ($afterIdx !== null && $tokens[$afterIdx]['type'] === 'word' && strtoupper($tokens[$afterIdx]['value']) === 'INDEX') {
                                     $isIndex = true;
                                 }
                             }
                             if ($isIndex) {
-                                $pendingIndexOn = true;
-                                $inRenameTable = false;
-                                $inLockTables = false;
+                                $scopeStack[$top]['pendingIndexOn'] = true;
+                                $scopeStack[$top]['inRenameTable'] = false;
+                                $scopeStack[$top]['inLockTables'] = false;
                                 continue;
                             }
                         }
                     }
-                } elseif ($upper === 'INSERT' || $upper === 'REPLACE') {
-                    $expectTable = true;
-                    $allowCommaTableList = false;
-                    $inRenameTable = false;
-                    $inLockTables = false;
-                    continue;
+                } elseif ($upper === 'INSERT') {
+                    // 避免误匹配函数或列引用
+                    if (!$isFollowedByParen($i) && !$isQualifiedPrefix($i)) {
+                        $expectTable = true;
+                        $scopeStack[$top]['inTableList'] = false;
+                        $scopeStack[$top]['inRenameTable'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
+                        continue;
+                    }
+                } elseif ($upper === 'REPLACE') {
+                    // 区分 REPLACE INTO / REPLACE [LOW_PRIORITY|DELAYED] table 与字符串函数 REPLACE(a, b, c)
+                    $nextIdx = $getNextSignificantIndex($i);
+                    if (
+                        !$isFollowedByParen($i)
+                        && !$isQualifiedPrefix($i)
+                        && $nextIdx !== null
+                        && $tokens[$nextIdx]['type'] === 'word'
+                    ) {
+                        $expectTable = true;
+                        $scopeStack[$top]['inTableList'] = false;
+                        $scopeStack[$top]['inRenameTable'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
+                        continue;
+                    }
                 } elseif ($upper === 'ALTER') {
                     $nextIdx = $getNextSignificantIndex($i);
                     if ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word') {
                         $nextUpper = strtoupper($tokens[$nextIdx]['value']);
                         if ($nextUpper === 'TABLE' || $nextUpper === 'IGNORE') {
                             $expectTable = true;
-                            $allowCommaTableList = false;
-                            $inRenameTable = false;
-                            $inLockTables = false;
+                            $scopeStack[$top]['inAlterTable'] = true;
+                            $scopeStack[$top]['alterExpectRenameTarget'] = false;
+                            $scopeStack[$top]['inTableList'] = false;
+                            $scopeStack[$top]['inRenameTable'] = false;
+                            $scopeStack[$top]['inLockTables'] = false;
                             continue;
                         }
                     }
                 } elseif ($upper === 'TRUNCATE') {
-                    $expectTable = true;
-                    $allowCommaTableList = false;
-                    $inRenameTable = false;
-                    $inLockTables = false;
-                    continue;
+                    // 区分 TRUNCATE [TABLE] tbl 与数值函数 TRUNCATE(x, d)
+                    if (!$isFollowedByParen($i) && !$isQualifiedPrefix($i)) {
+                        $expectTable = true;
+                        $scopeStack[$top]['inTableList'] = false;
+                        $scopeStack[$top]['inRenameTable'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
+                        continue;
+                    }
                 } elseif ($upper === 'RENAME') {
                     $nextIdx = $getNextSignificantIndex($i);
                     if ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word' && strtoupper($tokens[$nextIdx]['value']) === 'TABLE') {
                         $expectTable = true;
-                        $allowCommaTableList = false;
-                        $inRenameTable = true;
-                        $renameExpectTo = false;
-                        $inLockTables = false;
+                        $scopeStack[$top]['inTableList'] = false;
+                        $scopeStack[$top]['inRenameTable'] = true;
+                        $scopeStack[$top]['renameExpectTo'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
                         continue;
                     }
                 } elseif ($upper === 'LOCK') {
@@ -388,39 +528,45 @@ class SqlHelper
                         $nextUpper = strtoupper($tokens[$nextIdx]['value']);
                         if ($nextUpper === 'TABLES' || $nextUpper === 'TABLE') {
                             $expectTable = true;
-                            $allowCommaTableList = false;
-                            $inLockTables = true;
-                            $lockExpectAliasOrComma = false;
+                            $scopeStack[$top]['inTableList'] = false;
+                            $scopeStack[$top]['inLockTables'] = true;
+                            $scopeStack[$top]['lockExpectComma'] = false;
                             continue;
                         }
                     }
                 } elseif ($upper === 'UPDATE') {
-                    $prev = $getPrevSignificant($i);
-                    // 排除 ON DUPLICATE KEY UPDATE / FOR UPDATE
-                    if ($prev === null || ($prev['type'] !== 'word' || !in_array(strtoupper($prev['value']), ['KEY', 'FOR'], true))) {
+                    $prevIdx = $getPrevSignificantIndex($i);
+                    $prev = $prevIdx !== null ? $tokens[$prevIdx] : null;
+                    if (
+                        !$isFollowedByParen($i)
+                        && !$isQualifiedPrefix($i)
+                        && ($prev === null || $prev['type'] !== 'word' || !in_array(strtoupper($prev['value']), ['KEY', 'FOR'], true))
+                    ) {
                         $expectTable = true;
-                        $allowCommaTableList = true;
-                        $inRenameTable = false;
-                        $inLockTables = false;
+                        $scopeStack[$top]['inTableList'] = true;
+                        $scopeStack[$top]['inRenameTable'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
                         continue;
                     }
                 } elseif ($upper === 'FROM') {
-                    $prev = $getPrevSignificant($i);
-                    // 排除 SUBSTRING(... FROM ...) / TRIM(... FROM ...) 等，简单判断若紧跟在函数参数括号内则不视为表列表？这里仅跳过前面明确为 EXTRACT/TRIM/SUBSTRING 情况
-                    if ($prev === null || ($prev['type'] !== 'word' || !in_array(strtoupper($prev['value']), ['EXTRACT'], true))) {
+                    // 函数括号内部（如 EXTRACT(YEAR FROM col)、TRIM('x' FROM col)、SUBSTRING(s FROM 1)）不视为表名上下文
+                    $inNonTableFunc = ($scopeStack[$top]['kind'] === 'func' && in_array($scopeStack[$top]['funcName'], $nonTableFromFunctions, true));
+                    if (!$inNonTableFunc && !$isQualifiedPrefix($i)) {
                         $expectTable = true;
-                        $allowCommaTableList = true;
-                        $inRenameTable = false;
-                        $inLockTables = false;
+                        $scopeStack[$top]['inTableList'] = true;
+                        $scopeStack[$top]['inRenameTable'] = false;
+                        $scopeStack[$top]['inLockTables'] = false;
                         continue;
                     }
-                } elseif ($upper === 'JOIN' || $upper === 'STRAIGHT_JOIN' || $upper === 'REFERENCES' || $upper === 'LIKE') {
+                } elseif ($upper === 'JOIN' || $upper === 'STRAIGHT_JOIN') {
                     $expectTable = true;
-                    $allowCommaTableList = false;
+                    // 保留当前作用域的 inTableList，确保 FROM cms_a JOIN cms_b ON 1=1, cms_c 中的 cms_c 仍被替换
                     continue;
-                } elseif (($upper === 'DESCRIBE' || $upper === 'DESC' || $upper === 'EXPLAIN') && $getPrevSignificant($i) === null) {
+                } elseif ($upper === 'REFERENCES') {
                     $expectTable = true;
-                    $allowCommaTableList = false;
+                    continue;
+                } elseif (($upper === 'DESCRIBE' || $upper === 'DESC' || $upper === 'EXPLAIN') && $getPrevSignificantIndex($i) === null) {
+                    $expectTable = true;
                     continue;
                 }
 
@@ -429,20 +575,37 @@ class SqlHelper
 
             if ($tok['type'] === 'backtick') {
                 if ($expectTable) {
-                    $nextIdx = $getNextSignificantIndex($i);
-                    if ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'punct' && $tokens[$nextIdx]['value'] === '.') {
+                    if ($isQualifiedPrefix($i)) {
                         continue;
                     }
+                    $rawIdent = $stripBackticks($tok['value']);
                     $newToken = self::replacePrefixInIdentifier($tok['value'], $tablePrefix);
                     if ($newToken !== $tok['value']) {
                         $replacements[$i] = $newToken;
+                        $replacedTableNames[strtolower($rawIdent)] = true;
+                        $lastReplacedTableRaw = strtolower($rawIdent);
+                        $lastReplacedTableIdx = $i;
+                        $expectTableAliasCheck = true;
+                    } else {
+                        $lastReplacedTableRaw = null;
+                        $lastReplacedTableIdx = null;
+                        $expectTableAliasCheck = false;
                     }
+
                     $expectTable = false;
-                    if ($inRenameTable) {
-                        $renameExpectTo = true;
-                    } elseif ($inLockTables) {
-                        $lockExpectAliasOrComma = true;
+                    if ($scopeStack[$top]['inRenameTable']) {
+                        $scopeStack[$top]['renameExpectTo'] = true;
+                    } elseif ($scopeStack[$top]['inLockTables']) {
+                        $scopeStack[$top]['lockExpectComma'] = true;
+                    } elseif ($sawCreateTableHeader) {
+                        $waitingCreateTableOpenParen = true;
+                        $sawCreateTableHeader = false;
+                    } elseif ($expectCreateTableLike) {
+                        $expectCreateTableLike = false;
                     }
+                } elseif ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
+                    $aliasedTableNames[$lastReplacedTableRaw] = strtolower($stripBackticks($tok['value']));
+                    $expectTableAliasCheck = false;
                 }
                 continue;
             }
@@ -450,32 +613,98 @@ class SqlHelper
             if ($tok['type'] === 'punct') {
                 $val = $tok['value'];
                 if ($val === '.') {
-                    // db.table 点号后保持 expectTable 以便替换表名
-                    $prev = $getPrevSignificant($i);
-                    if ($prev !== null && ($prev['type'] === 'word' || $prev['type'] === 'backtick')) {
-                        $nextIdx = $getNextSignificantIndex($i);
-                        if ($nextIdx !== null && ($tokens[$nextIdx]['type'] === 'word' || $tokens[$nextIdx]['type'] === 'backtick')) {
-                            if ($expectTable) {
-                                continue;
-                            }
-                        }
+                    $prevIdx = $getPrevSignificantIndex($i);
+                    $nextIdx = $getNextSignificantIndex($i);
+                    if (
+                        $expectTable
+                        && $prevIdx !== null
+                        && ($tokens[$prevIdx]['type'] === 'word' || $tokens[$prevIdx]['type'] === 'backtick')
+                        && $nextIdx !== null
+                        && ($tokens[$nextIdx]['type'] === 'word' || $tokens[$nextIdx]['type'] === 'backtick')
+                    ) {
+                        // db.table 点号后保持 expectTable 以便替换真实表名
+                        continue;
                     }
                 } elseif ($val === ',') {
-                    if ($inRenameTable && $renameExpectTo) {
-                        $renameExpectTo = false;
+                    $expectTableAliasCheck = false;
+                    if ($scopeStack[$top]['inRenameTable'] && $scopeStack[$top]['renameExpectTo']) {
+                        $scopeStack[$top]['renameExpectTo'] = false;
                         $expectTable = true;
-                    } elseif ($inLockTables && $lockExpectAliasOrComma) {
-                        $lockExpectAliasOrComma = false;
+                    } elseif ($scopeStack[$top]['inLockTables'] && $scopeStack[$top]['lockExpectComma']) {
+                        $scopeStack[$top]['lockExpectComma'] = false;
                         $expectTable = true;
-                    } elseif ($allowCommaTableList) {
+                    } elseif ($scopeStack[$top]['inTableList']) {
                         $expectTable = true;
                     }
-                } elseif ($val === '(' || $val === ')') {
-                    // 如 CREATE TABLE t (LIKE cms_other) 会在括号内由 LIKE 重新触发
-                    // 如 INSERT INTO t (col1, col2) 或 CREATE TABLE t (id int) 则结束逗号表列表
-                    if ($val === '(') {
-                        $allowCommaTableList = false;
+                } elseif ($val === '(') {
+                    $expectTableAliasCheck = false;
+                    $prevIdx = $getPrevSignificantIndex($i);
+                    $nextIdx = $getNextSignificantIndex($i);
+                    $isSubquery = ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word' && strtoupper($tokens[$nextIdx]['value']) === 'SELECT');
+                    $isFunc = (!$isSubquery && $prevIdx !== null && $tokens[$prevIdx]['type'] === 'word');
+                    $funcName = $isFunc ? strtoupper($tokens[$prevIdx]['value']) : '';
+                    $inCreateLike = $waitingCreateTableOpenParen;
+                    $waitingCreateTableOpenParen = false;
+
+                    $scopeStack[] = [
+                        'kind' => $isSubquery ? 'subquery' : ($isFunc ? 'func' : 'paren'),
+                        'inTableList' => false,
+                        'funcName' => $funcName,
+                        'inCreateTableLike' => $inCreateLike,
+                        'inAlterTable' => false,
+                        'alterExpectRenameTarget' => false,
+                        'inRenameTable' => false,
+                        'renameExpectTo' => false,
+                        'inLockTables' => false,
+                        'lockExpectComma' => false,
+                        'pendingIndexOn' => false,
+                    ];
+                    // 如 FROM (SELECT ...) 则当前 '(' 结束本次 expectTable，交由子查询内部处理
+                    if ($expectTable && $isSubquery) {
+                        $expectTable = false;
                     }
+                } elseif ($val === ')') {
+                    $expectTableAliasCheck = false;
+                    if (count($scopeStack) > 1) {
+                        array_pop($scopeStack);
+                    }
+                }
+            }
+        }
+
+        // 第二遍：同步替换语句中对已替换表名的直接表限定引用（如 cms_a.id -> ztb_a.id），不误替换字段名、别名或字符串
+        if (!empty($replacedTableNames)) {
+            for ($i = 0; $i < $count; $i++) {
+                if (isset($replacements[$i])) {
+                    continue;
+                }
+                $tok = $tokens[$i];
+                if ($tok['type'] !== 'word' && $tok['type'] !== 'backtick') {
+                    continue;
+                }
+                // 必须是限定前缀 `ident`.`col` / `ident`.col / ident.col
+                if (!$isQualifiedPrefix($i)) {
+                    continue;
+                }
+                // 排除三段式 `schema`.`table`.`col` 中的 schema 段：若后方已经是 .tbl.col 则当前为库名，跳过
+                $dotIdx = $getNextSignificantIndex($i);
+                $afterDotIdx = $dotIdx !== null ? $getNextSignificantIndex($dotIdx) : null;
+                if ($afterDotIdx !== null && $isQualifiedPrefix($afterDotIdx)) {
+                    continue;
+                }
+
+                $raw = strtolower($stripBackticks($tok['value']));
+                if (!isset($replacedTableNames[$raw])) {
+                    continue;
+                }
+                // 若表已声明显式别名（且别名与原表名不同），则语句中的限定引用属于别名或子字段而非原表名，跳过避免误改
+                if (isset($aliasedTableNames[$raw]) && $aliasedTableNames[$raw] !== $raw) {
+                    continue;
+                }
+
+                $newToken = self::replacePrefixInIdentifier($tok['value'], $tablePrefix);
+                if ($newToken !== $tok['value']) {
+                    $replacements[$i] = $newToken;
                 }
             }
         }
@@ -541,7 +770,7 @@ class SqlHelper
                 continue;
             }
 
-            // 条件注释 /*! ... */（原样保留但标记为 comment 或拆出？保留为 comment，避免污染引号）
+            // 块注释 / 条件注释 /* ... */
             if ($ch === '/' && $next === '*') {
                 $start = $i;
                 $i += 2;

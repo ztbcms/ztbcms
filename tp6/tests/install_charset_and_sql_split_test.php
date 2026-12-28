@@ -71,11 +71,11 @@ try {
         '标准 CREATE TABLE 表名提取错误'
     );
     assertInstallCharset(
-        $extractMethod->invoke($service, "  CREATE TEMPORARY TABLE IF NOT EXISTS `demo_db`.`ztb_tmp` (id int)") === 'ztb_tmp',
-        'CREATE TEMPORARY TABLE 带库名前缀表名提取错误'
+        $extractMethod->invoke($service, "  CREATE TEMPORARY TABLE IF NOT EXISTS `demo_db`.`ztb_tmp` (id int)") === 'demo_db.ztb_tmp',
+        'CREATE TEMPORARY TABLE 带库名前缀表名提取应保留库名'
     );
 
-    // 4. 验证 executeInstallStep() 对含 'CREATE TABLE' 字面量的 INSERT 不误判为建表，对 CREATE TEMPORARY TABLE 正确识别
+    // 4. 验证 executeInstallStep() 对含 'CREATE TABLE' 字面量的 INSERT 不误判为建表，对 CREATE TEMPORARY TABLE 正确识别且不记录至永久表清理列表
     $sqliteConfig = [
         'default' => 'install',
         'connections' => [
@@ -146,6 +146,27 @@ try {
     assertInstallCharset(
         (int) Db::name('note')->where('id', 1)->count() === 1,
         'INSERT 语句应已实际执行落库'
+    );
+
+    // 校验临时表未写入 created_tables，防止失败清理误删同名永久表
+    $getStateMethod = new ReflectionMethod(InstallService::class, 'getInstallState');
+    $getStateMethod->setAccessible(true);
+    $state = $getStateMethod->invoke($mockService);
+    assertInstallCharset(
+        empty($state['created_tables']),
+        'CREATE TEMPORARY TABLE 不应加入 created_tables 清理列表，实际: ' . json_encode($state['created_tables'] ?? null)
+    );
+
+    // 校验 quoteTableIdentifier() 保留 schema.table 分段引用
+    $quoteMethod = new ReflectionMethod(InstallService::class, 'quoteTableIdentifier');
+    $quoteMethod->setAccessible(true);
+    assertInstallCharset(
+        $quoteMethod->invoke($mockService, 'demo_db.ztb_demo') === '`demo_db`.`ztb_demo`',
+        'quoteTableIdentifier 应分别反引号包裹库名与表名'
+    );
+    assertInstallCharset(
+        $quoteMethod->invoke($mockService, 'ztb_demo') === '`ztb_demo`',
+        'quoteTableIdentifier 单表名引用错误'
     );
 
     echo "install_charset_and_sql_split_test passed\n";

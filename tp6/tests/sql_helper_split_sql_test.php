@@ -115,9 +115,9 @@ SQL;
     assertSqlHelper(strpos($edgeRes[1], "\n-2\n") !== false, '负号续行不应被误判为 -- 注释而删除: ' . $edgeRes[1]);
     assertSqlHelper(
         strpos($edgeRes[1], 'FROM `ztb_a`') !== false
-        && strpos($edgeRes[1], 'INNER JOIN `ztb_b`') !== false
+        && strpos($edgeRes[1], 'INNER JOIN `ztb_b` ON `ztb_a`.`id` = `ztb_b`.`aid`') !== false
         && strpos($edgeRes[1], 'cms_ignored') === false,
-        'FROM/JOIN 表前缀替换或块注释过滤异常: ' . $edgeRes[1]
+        'FROM/JOIN 表前缀替换（含表限定名）或块注释过滤异常: ' . $edgeRes[1]
     );
     assertSqlHelper($edgeRes[2] === '/*!40101 SET NAMES utf8mb4 */', 'MySQL 条件注释应被保留: ' . $edgeRes[2]);
     assertSqlHelper(
@@ -143,7 +143,62 @@ SQL;
         'RENAME TABLE 多表前缀替换错误: ' . $edgeRes[7]
     );
 
-    // 5. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
+    // 5. 回归验证 Codex R1 复现的 4 类场景（JOIN 限定名、函数/表达式字段保护、混合多表与 ALTER RENAME、CRLF 字面量保真）
+    $joinQualifiedRes = SqlHelper::splitSQL(
+        "SELECT cms_a.id FROM cms_a JOIN cms_b ON cms_a.id = cms_b.aid;\n"
+        . "SELECT cms_a.id FROM cms_a AS cms_alias JOIN cms_b ON cms_alias.id = cms_b.aid;\n"
+        . "SELECT * FROM cms_a JOIN cms_b ON 1=1, cms_c;\n"
+        . "UPDATE cms_a SET cms_title = REPLACE(cms_title, 1, 2) WHERE EXTRACT(YEAR FROM cms_date) = 2026 AND name LIKE cms_pattern;\n"
+        . "ALTER TABLE cms_a RENAME TO cms_b;\n"
+        . "ALTER TABLE cms_a RENAME AS cms_b;\n"
+        . "ALTER TABLE cms_a RENAME COLUMN cms_old_col TO cms_new_col;\n"
+        . "ALTER TABLE cms_a RENAME INDEX cms_old_idx TO cms_new_idx;\n"
+        . "SELECT 'a\r\nb', 'c\rd';\n"
+        . "CREATE TABLE cms_copy LIKE cms_origin;",
+        'ztb_'
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[0] === 'SELECT ztb_a.id FROM ztb_a JOIN ztb_b ON ztb_a.id = ztb_b.aid',
+        'JOIN 表限定名未同步替换: ' . $joinQualifiedRes[0]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[1] === 'SELECT cms_a.id FROM ztb_a AS cms_alias JOIN ztb_b ON cms_alias.id = ztb_b.aid',
+        '显式别名场景不应误替换别名或旧表名引用: ' . $joinQualifiedRes[1]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[2] === 'SELECT * FROM ztb_a JOIN ztb_b ON 1=1, ztb_c',
+        'JOIN 后逗号多表列表漏替换: ' . $joinQualifiedRes[2]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[3] === 'UPDATE ztb_a SET cms_title = REPLACE(cms_title, 1, 2) WHERE EXTRACT(YEAR FROM cms_date) = 2026 AND name LIKE cms_pattern',
+        'REPLACE()/EXTRACT()/LIKE 中的字段名被误替换: ' . $joinQualifiedRes[3]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[4] === 'ALTER TABLE ztb_a RENAME TO ztb_b',
+        'ALTER TABLE ... RENAME TO 目标表漏替换: ' . $joinQualifiedRes[4]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[5] === 'ALTER TABLE ztb_a RENAME AS ztb_b',
+        'ALTER TABLE ... RENAME AS 目标表漏替换: ' . $joinQualifiedRes[5]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[6] === 'ALTER TABLE ztb_a RENAME COLUMN cms_old_col TO cms_new_col',
+        'ALTER TABLE ... RENAME COLUMN 不应误替换列名: ' . $joinQualifiedRes[6]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[7] === 'ALTER TABLE ztb_a RENAME INDEX cms_old_idx TO cms_new_idx',
+        'ALTER TABLE ... RENAME INDEX 不应误替换索引名: ' . $joinQualifiedRes[7]
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[8] === "SELECT 'a\r\nb', 'c\rd'",
+        '字符串字面量内部 CRLF/CR 不应被归一化: ' . json_encode($joinQualifiedRes[8])
+    );
+    assertSqlHelper(
+        $joinQualifiedRes[9] === 'CREATE TABLE ztb_copy LIKE ztb_origin',
+        'CREATE TABLE ... LIKE 源表漏替换: ' . $joinQualifiedRes[9]
+    );
+
+    // 6. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
     $sqlFiles = [
         dirname(__DIR__) . '/app/install/data/cms.sql',
         dirname(__DIR__) . '/app/common/install/Common.sql',
