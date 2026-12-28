@@ -375,7 +375,7 @@ class CronModel extends Model
         $cronLog->result_msg = '';
         $start_time = intval(microtime(true) * 1000);
         $logId = 0;
-        $hadTransactionBeforeRun = false;
+        $hadTransactionBeforeRun = self::isConnectionInTransaction($cronLog->db()->getConnection());
 
         try {
             if (!CronService::isValidCronClass($class)) {
@@ -387,7 +387,6 @@ class CronModel extends Model
             }
             $logId = (int) $cronLog->id;
             self::registerProcessingLog($logId, $start_time);
-            $hadTransactionBeforeRun = self::isConnectionInTransaction($cronLog->db()->getConnection());
 
             $cron = new $class();
             $rawResult = $cron->run($cronId);
@@ -433,16 +432,18 @@ class CronModel extends Model
         $cronLog->result_msg = $result_msg;
         $persisted = false;
         $logConnection = $cronLog->db()->getConnection();
+        // 仅在调用方不存在外部事务时允许断线重连（避免破坏调用方已有事务语义）
+        $allowReconnect = !$hadTransactionBeforeRun;
         try {
             $saved = DbConnectionHelper::executeWithReconnect($logConnection, function () use ($cronLog) {
                 return $cronLog->save();
-            }, true);
+            }, $allowReconnect);
             if (!$saved) {
                 throw new \RuntimeException('计划任务执行日志更新失败');
             }
             $persisted = true;
         } catch (\Throwable $saveException) {
-            // 若完整正文落库失败或被模型事件拒绝，尝试兜底将同一条记录收敛至失败终态（遇断线重连一次）
+            // 若完整正文落库失败或被模型事件拒绝，尝试兜底将同一条记录收敛至失败终态（仅无外部事务时重连一次）
             $result = CronLogModel::RESULT_FAIL;
             $fallbackMsg = self::sanitizeFallbackMessage('执行日志保存失败: ' . $saveException->getMessage(), 500);
             $cronLog->result = $result;
@@ -450,7 +451,7 @@ class CronModel extends Model
             $result_msg = $fallbackMsg;
             $fallbackSaved = DbConnectionHelper::executeWithReconnect($logConnection, function () use ($cronLog) {
                 return $cronLog->save();
-            }, true);
+            }, $allowReconnect);
             if (!$fallbackSaved) {
                 throw new \RuntimeException('计划任务执行日志兜底更新失败', 0, $saveException);
             }

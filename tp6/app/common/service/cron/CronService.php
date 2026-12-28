@@ -145,57 +145,55 @@ class CronService extends BaseService
                 Log::warning('Cron recover stale processing logs failed: ' . $recoverEx->getMessage());
             }
 
+            $progressCallback = isset($options['on_progress']) && is_callable($options['on_progress'])
+                ? $options['on_progress']
+                : null;
+            $notifyProgress = static function (string $message) use ($progressCallback): void {
+                if ($progressCallback === null) {
+                    return;
+                }
+                try {
+                    $progressCallback($message);
+                } catch (\Throwable $callbackEx) {
+                    Log::warning('Cron progress callback failed: ' . $callbackEx->getMessage());
+                }
+            };
+
             while ($cron = self::getNextDueCron($processedCronIds, $fixedNow)) {
                 $processedCronIds[] = $cron->cron_id;
                 $cronCount++;
 
-                $taskNow = $fixedNow ?? time();
-                list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
-                $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
-                $updateData = [
-                    'modified_time' => $taskNow,
-                    'next_time' => $nexttime,
-                ];
-                if ($nexttime > CronModel::MAX_NEXT_TIME) {
-                    $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
-                    $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
-                    Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
-                }
-
                 try {
+                    $taskNow = $fixedNow ?? time();
+                    list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
+                    $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
+                    $updateData = [
+                        'modified_time' => $taskNow,
+                        'next_time' => $nexttime,
+                    ];
+                    if ($nexttime > CronModel::MAX_NEXT_TIME) {
+                        $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
+                        $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
+                        Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
+                    }
+
                     // 先推进下一次执行时间，防止单个任务执行耗时较长或失败时被重复调度（遇断线重连一次）
                     $cronConn = $cron->db()->getConnection();
                     DbConnectionHelper::executeWithReconnect($cronConn, function () use ($cron, $updateData) {
                         CronModel::where('cron_id', $cron->cron_id)->update($updateData);
                     });
-                } catch (\Throwable $e) {
-                    $errorCount++;
-                    $message = 'Update failed for cron_id=' . $cron->cron_id . ': ' . $e->getMessage();
-                    Log::error($message);
-                    if ($progressCallback !== null) {
-                        $progressCallback($message);
-                    }
-                    continue;
-                }
 
-                if ($progressCallback !== null) {
-                    $progressCallback('Processing:' . $cron->cron_file);
-                }
-                try {
+                    $notifyProgress('Processing:' . $cron->cron_file);
                     $res = $cron->runAction($fixedNow);
-                    if ($progressCallback !== null) {
-                        $progressCallback('Processed :' . $cron->cron_file);
-                    }
+                    $notifyProgress('Processed :' . $cron->cron_file);
                     if (empty($res['status'])) {
                         $errorCount++;
                     }
                 } catch (\Throwable $taskException) {
                     $errorCount++;
-                    $message = 'Run failed for cron_id=' . $cron->cron_id . ': ' . $taskException->getMessage();
+                    $message = 'Task execution failed for cron_id=' . $cron->cron_id . ': ' . $taskException->getMessage();
                     Log::error($message);
-                    if ($progressCallback !== null) {
-                        $progressCallback($message);
-                    }
+                    $notifyProgress($message);
                 }
             }
 

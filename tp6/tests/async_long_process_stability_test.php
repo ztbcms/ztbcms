@@ -137,6 +137,38 @@ try {
         !DbConnectionHelper::isBreakException(new RuntimeException('Duplicate entry for key PRIMARY')),
         '普通业务/SQL 约束异常不得误判为断线'
     );
+    assertAsyncStability(
+        !DbConnectionHelper::isBreakException(new RuntimeException('Error while sending email')),
+        '邮件发送错误文案不得误判为数据库断线'
+    );
+    assertAsyncStability(
+        !DbConnectionHelper::isBreakException(new RuntimeException("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'Lost connection' for key 'PRIMARY'")),
+        '主键冲突消息中包含 Lost connection 文本时不得误判为数据库断线'
+    );
+    $pdoDupEx = new \PDOException("SQLSTATE[23000]: server has gone away");
+    $pdoDupEx->errorInfo = ['23000', 1062, "Duplicate entry 'server has gone away'"];
+    assertAsyncStability(
+        !DbConnectionHelper::isBreakException($pdoDupEx),
+        'PDOException SQLSTATE=23000/1062 不得误判为断线'
+    );
+
+    // 2.1 验证 rollbackDanglingTransactions 在 inTransaction()/rollBack() 抛异常时仍清零 transTimes 并关闭连接
+    $brokenPdoConn = new class {
+        public int $transTimes = 3;
+        public bool $closed = false;
+
+        public function getPdo(): object
+        {
+            throw new RuntimeException('broken pdo handle');
+        }
+
+        public function close(): void
+        {
+            $this->closed = true;
+        }
+    };
+    DbConnectionHelper::rollbackDanglingTransactions($brokenPdoConn);
+    assertAsyncStability($brokenPdoConn->transTimes === 0 && $brokenPdoConn->closed === true, '获取 PDO 异常时仍应清零 transTimes 并关闭损坏连接');
 
     // 3. 验证 executeWithReconnect() 断线后重连并重试一次
     $fakeConn = new class {
@@ -260,6 +292,26 @@ try {
     assertAsyncStability((int) ($savedLog['result'] ?? 0) === CronLogModel::RESULT_SUCCESS, '断线重连后日志终态应为 RESULT_SUCCESS');
     assertAsyncStability($saveFailOnce === false, '必须真实触发过一次模拟断线保存异常');
 
+    // 5.1 验证外部已有事务时，CronModel::runAction() 遇模拟断线异常不得清零 transTimes 或关闭外部事务
+    Db::startTrans();
+    $extFailOnce = true;
+    Db::listen(function (string $sql) use (&$extFailOnce): void {
+        if ($extFailOnce && stripos($sql, 'UPDATE') === 0 && stripos($sql, 'cron_log') !== false) {
+            $extFailOnce = false;
+            throw new RuntimeException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away');
+        }
+    });
+    $extTxThrew = false;
+    try {
+        $cronItem->runAction(1700000010);
+    } catch (Throwable $extEx) {
+        $extTxThrew = true;
+    }
+    $extPdo = Db::connect('async_stability_test')->getPdo();
+    $extStillInTx = ($extPdo instanceof \PDO) && $extPdo->inTransaction();
+    assertAsyncStability($extStillInTx === true, '外部已有事务下 CronModel::runAction() 不得重连或销毁外部事务');
+    Db::rollback();
+
     // 6. 验证 CronService::recoverStaleProcessingLogs() 回收滞留 RESULT_PROCESSING 且毫秒 use_time 准确（不被 timestamp 转换破坏）
     $nowTs = 1700010000;
     $staleId = (int) Db::table('cron_log')->insertGetId([
@@ -314,8 +366,18 @@ try {
     ]);
     OkCronScript::$runs = 0;
     Config::set(['stale_processing_timeout' => 3600], 'cron');
-    $schedRes = CronService::runScheduler(['now' => $nowTs]);
-    assertAsyncStability(($schedRes['status'] ?? false) === true, '单任务失败不应中断调度器返回');
+    // 通过 on_progress 抛异常模拟单任务链路中异常，并确认后续任务与汇总日志仍完整执行
+    $progressCalls = 0;
+    $schedRes = CronService::runScheduler([
+        'now' => $nowTs,
+        'on_progress' => function (string $msg) use (&$progressCalls): void {
+            $progressCalls++;
+            if ($progressCalls === 1) {
+                throw new RuntimeException('simulated progress callback boom');
+            }
+        },
+    ]);
+    assertAsyncStability(($schedRes['status'] ?? false) === true, '单任务失败或进度回调异常不应中断调度器返回');
     assertAsyncStability(OkCronScript::$runs === 1, '第 1 个任务失败后第 2 个任务必须照常执行');
     assertAsyncStability((int) ($schedRes['data']['total_amount'] ?? 0) === 2 && (int) ($schedRes['data']['error_amount'] ?? 0) === 1, '调度统计应为 total=2 error=1，实际: ' . json_encode($schedRes['data'] ?? null));
     assertAsyncStability((int) Db::table('cron_log')->where('id', $autoStaleId)->value('result') === CronLogModel::RESULT_FAIL, 'runScheduler 启动时应自动回收超时滞留日志');
