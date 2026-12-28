@@ -49,10 +49,12 @@ class DownloaderService extends BaseService
 
     /**
      * 创建下载任务
-     * @param string $url
+     *
+     * @param string $url              目标下载 URL
+     * @param bool   $allowRetryOnFail 命中已有失败记录时是否允许触发重试（默认 true 兼容存量调用）
      * @return array
      */
-    static function createDownloaderTask(string $url = '')
+    static function createDownloaderTask(string $url = '', bool $allowRetryOnFail = true)
     {
         $url = trim($url);
         $guardRes = SsrfGuard::validateUrl($url);
@@ -99,6 +101,11 @@ class DownloaderService extends BaseService
             $downloader_state = intval($downloader_record->downloader_state);
             // 下载失败,失败重试
             if ($downloader_state == DownloaderModel::STATE_FAIL) {
+                if (!$allowRetryOnFail) {
+                    return self::createReturn(false, [
+                        'downloader_id' => $downloader_id
+                    ], '该下载任务已存在失败记录，无权触发重试');
+                }
                 $enqueueToken = self::generateEnqueueToken();
                 $prevStartTime = 0;
                 $prevEndTime = 0;

@@ -27,6 +27,7 @@
                 <p>3) 【必须设置】app\downloader\cronscript\DownloaderProcessTimeoutScript 处理超时下载任务</p>
             </el-alert>
 
+            <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'submit')){ ?>
             <el-input placeholder="请填写需要下载的URL" style="width: 300px;" v-model="url" size="mini">
 
             </el-input>
@@ -34,6 +35,7 @@
             <el-button @click="createDownloaderTask" type="primary" size="mini">
                 下载
             </el-button>
+            <?php } ?>
         </div>
 
 
@@ -84,18 +86,22 @@
                     label="操作">
                 <template slot-scope="props">
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'implement')){ ?>
                     <el-button
                             v-if="props.row.downloader_state != 30"
                             @click="implementDownloaderTask(props.row.downloader_id)"
                             type="text" size="mini">
                         立即执行
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Panel', 'delete')){ ?>
                     <el-button @click="deleteDownloaderTask(props.row.downloader_id)"
                                type="text" size="mini"
                                style="color: #F56C6C">
                         删除
                     </el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
@@ -138,12 +144,13 @@
                 createDownloaderTask: function () {
                     var _this = this
                     var data = {
-                        url: _this.url,
-                        _action: 'submit'
+                        url: _this.url
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/submit')}", data, function (res) {
                         if (res.status) {
-                            _this.downloader_ids.push(res.data.downloader_id);
+                            if (_this.downloader_ids.indexOf(res.data.downloader_id) === -1) {
+                                _this.downloader_ids.push(res.data.downloader_id);
+                            }
                             _this.getList();
                             _this.url = '';
                         } else {
@@ -171,10 +178,9 @@
                 implementDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'implement'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/implement')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
                             _this.getList();
@@ -190,10 +196,9 @@
                 doDeleteDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'delete'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Panel/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Panel/delete')}", data, function (res) {
                         layer.msg(res.msg, {time: 1000});
                         if (res.status) {
                             _this.getList();
