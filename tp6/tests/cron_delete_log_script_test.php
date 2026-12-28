@@ -46,20 +46,24 @@ try {
         '全局 config/cron.php 应自动加载且默认 delete_log_days=30'
     );
 
-    // 2. 验证 config/cron.php 对环境变量正整数、非正整数及非法值的处理
+    // 2. 验证 config/cron.php 对环境变量正整数、非正整数、布尔值及非法值的处理
     $configFile = dirname(__DIR__) . '/config/cron.php';
     foreach ([
-        '7' => 7,
-        '0' => 1,
-        '-5' => 1,
-        'abc' => 30,
-        '' => 30,
-    ] as $envVal => $expected) {
-        $app->env->set('cron.delete_log_days', $envVal);
+        ['val' => '7', 'expected' => 7],
+        ['val' => '0', 'expected' => 1],
+        ['val' => '-5', 'expected' => 1],
+        ['val' => 'abc', 'expected' => 30],
+        ['val' => '', 'expected' => 30],
+        ['val' => true, 'expected' => 30],
+        ['val' => false, 'expected' => 30],
+        ['val' => 'true', 'expected' => 30],
+        ['val' => 'on', 'expected' => 30],
+    ] as $case) {
+        $app->env->set('cron.delete_log_days', $case['val']);
         $cfg = require $configFile;
         assertCronDeleteLog(
-            ($cfg['delete_log_days'] ?? null) === $expected,
-            sprintf('cron.delete_log_days=%s 预期=%d，实际=%s', var_export($envVal, true), $expected, var_export($cfg['delete_log_days'] ?? null, true))
+            ($cfg['delete_log_days'] ?? null) === $case['expected'],
+            sprintf('cron.delete_log_days=%s 预期=%d，实际=%s', var_export($case['val'], true), $case['expected'], var_export($cfg['delete_log_days'] ?? null, true))
         );
     }
     $app->env->set('cron.delete_log_days', 30);
@@ -164,11 +168,13 @@ try {
         'run() 应按 cron.delete_log_days=1 清理 2 天前的记录（cron_log=1, cron_scheduling_log=[2,15000]共2条），实际: ' . json_encode($runRes)
     );
 
-    // 7. 验证非法配置值在 resolveDeleteLogDays() 回退 30
+    // 7. 验证非法配置值（含布尔值 true）在 resolveDeleteLogDays() 回退 30
     Config::set(['delete_log_days' => 'invalid'], 'cron');
     $resolveMethod = new ReflectionMethod(DeleteCronLogScript::class, 'resolveDeleteLogDays');
     $resolveMethod->setAccessible(true);
     assertCronDeleteLog($resolveMethod->invoke($script) === 30, '非法 delete_log_days 应回退 30');
+    Config::set(['delete_log_days' => true], 'cron');
+    assertCronDeleteLog($resolveMethod->invoke($script) === 30, '布尔值 true 应回退 30 而非缩短至 1 天');
     Config::set(['delete_log_days' => 0], 'cron');
     assertCronDeleteLog($resolveMethod->invoke($script) === 1, '0 天应约束为 1 天');
 

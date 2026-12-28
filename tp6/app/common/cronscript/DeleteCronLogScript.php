@@ -41,7 +41,9 @@ class DeleteCronLogScript extends CronScript
     protected function resolveDeleteLogDays(): int
     {
         $raw = Config::get('cron.delete_log_days', 30);
-        $parsed = filter_var($raw, FILTER_VALIDATE_INT);
+        $parsed = (is_int($raw) || is_string($raw))
+            ? filter_var($raw, FILTER_VALIDATE_INT)
+            : false;
 
         return $parsed === false ? 30 : max(1, (int) $parsed);
     }
