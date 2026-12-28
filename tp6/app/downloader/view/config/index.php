@@ -38,9 +38,11 @@
                 </el-form-item>
 
 
+                <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Config', 'save')){ ?>
                 <el-form-item size="large">
                     <el-button type="primary" @click="submitForm">保存</el-button>
                 </el-form-item>
+                <?php } ?>
             </el-form>
 
         </el-col>
@@ -95,7 +97,7 @@
                     var that = this
                     this.$refs['elForm'].validate(function(valid){
                         if (!valid) return
-                        that.httpPost(that.request_url, that.formData, function(res){
+                        that.httpPost("{:api_url('/downloader/Config/save')}", that.formData, function(res){
                             layer.msg(res.msg)
                         })
                     })

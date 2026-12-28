@@ -98,25 +98,31 @@
                     align="center"
                     label="操作">
                 <template slot-scope="props">
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Log', 'implement')){ ?>
                     <el-button
                             v-if="props.row.downloader_state == 10"
                             @click="implementDownloaderTask(props.row.downloader_id)"
                             type="text" size="mini">
                         立即执行
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Log', 'retry')){ ?>
                     <el-button
                             v-if="props.row.downloader_state == 40"
                             @click="retryDownloaderTask(props.row.downloader_id)"
                             type="text" size="mini">
                         重新下载
                     </el-button>
+                    <?php } ?>
 
+                    <?php if (\app\admin\service\AdminUserService::getInstance()->hasPermission('downloader', 'Log', 'delete')){ ?>
                     <el-button @click="deleteDownloaderTask(props.row.downloader_id)"
                                type="text" size="mini"
                                style="color: #F56C6C">
                         删除
                     </el-button>
+                    <?php } ?>
                 </template>
             </el-table-column>
         </el-table>
@@ -194,10 +200,9 @@
                 implementDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'implement'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/implement')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }
@@ -207,10 +212,9 @@
                 retryDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'retry'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/retry')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }
@@ -226,10 +230,9 @@
                 doDeleteDownloaderTask: function (downloader_id) {
                     var _this = this
                     var data = {
-                        downloader_id: downloader_id,
-                        _action: 'delete'
+                        downloader_id: downloader_id
                     }
-                    this.httpPost("{:api_url('/downloader/Log/index')}", data, function (res) {
+                    this.httpPost("{:api_url('/downloader/Log/delete')}", data, function (res) {
                         if (res.status) {
                             _this.getList();
                         }
