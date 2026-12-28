@@ -3,8 +3,9 @@
 namespace app\common\model\cron;
 
 
-use think\Model;
+use app\common\libs\helper\DbConnectionHelper;
 use app\common\service\cron\CronService;
+use think\Model;
 
 class CronModel extends Model
 {
@@ -223,6 +224,16 @@ class CronModel extends Model
     private static array $activeProcessingLogs = [];
 
     /**
+     * 获取当前进程内仍在执行中的日志 ID 列表（供滞留回收排除）
+     *
+     * @return int[]
+     */
+    public static function getActiveProcessingLogIds(): array
+    {
+        return array_map('intval', array_keys(self::$activeProcessingLogs));
+    }
+
+    /**
      * 注册处于执行中的任务日志并在首次调用时挂接进程退出兜底处理器
      *
      * @param int $logId   日志主键 ID
@@ -274,11 +285,7 @@ class CronModel extends Model
      */
     private static function isConnectionInTransaction($connection): bool
     {
-        if (!is_object($connection) || !method_exists($connection, 'getPdo')) {
-            return false;
-        }
-        $pdo = $connection->getPdo();
-        return $pdo instanceof \PDO && $pdo->inTransaction();
+        return DbConnectionHelper::isInTransaction($connection);
     }
 
     /**
@@ -289,25 +296,7 @@ class CronModel extends Model
      */
     private static function rollbackDanglingTransactions($connection): void
     {
-        if (!is_object($connection) || !method_exists($connection, 'getPdo')) {
-            return;
-        }
-        $pdo = $connection->getPdo();
-        if ($pdo instanceof \PDO && $pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        if (!($pdo instanceof \PDO) || !$pdo->inTransaction()) {
-            $ref = new \ReflectionObject($connection);
-            while ($ref !== false) {
-                if ($ref->hasProperty('transTimes')) {
-                    $prop = $ref->getProperty('transTimes');
-                    $prop->setAccessible(true);
-                    $prop->setValue($connection, 0);
-                    break;
-                }
-                $ref = $ref->getParentClass();
-            }
-        }
+        DbConnectionHelper::rollbackDanglingTransactions($connection);
     }
 
     /**
@@ -347,15 +336,18 @@ class CronModel extends Model
                 $useTime = 1;
             }
             try {
-                self::rollbackDanglingTransactions((new CronLogModel())->db()->getConnection());
-                CronLogModel::where('id', (int) $logId)
-                    ->where('result', CronLogModel::RESULT_PROCESSING)
-                    ->update([
-                        'end_time' => $now,
-                        'result' => CronLogModel::RESULT_FAIL,
-                        'use_time' => $useTime,
-                        'result_msg' => $msg,
-                    ]);
+                $connection = (new CronLogModel())->db()->getConnection();
+                self::rollbackDanglingTransactions($connection);
+                DbConnectionHelper::executeWithReconnect($connection, function () use ($logId, $now, $useTime, $msg) {
+                    CronLogModel::where('id', (int) $logId)
+                        ->where('result', CronLogModel::RESULT_PROCESSING)
+                        ->update([
+                            'end_time' => $now,
+                            'result' => CronLogModel::RESULT_FAIL,
+                            'use_time' => $useTime,
+                            'result_msg' => $msg,
+                        ]);
+                }, true);
             } catch (\Throwable $e) {
                 // 回滚或更新失败时重新保留登记，待恢复或后续清理阶段仍可尝试收敛
                 self::$activeProcessingLogs[(int) $logId] = $meta;
@@ -440,19 +432,26 @@ class CronModel extends Model
         $cronLog->use_time = $use_time;
         $cronLog->result_msg = $result_msg;
         $persisted = false;
+        $logConnection = $cronLog->db()->getConnection();
         try {
-            if (!$cronLog->save()) {
+            $saved = DbConnectionHelper::executeWithReconnect($logConnection, function () use ($cronLog) {
+                return $cronLog->save();
+            }, true);
+            if (!$saved) {
                 throw new \RuntimeException('计划任务执行日志更新失败');
             }
             $persisted = true;
         } catch (\Throwable $saveException) {
-            // 若完整正文落库失败或被模型事件拒绝，尝试兜底将同一条记录收敛至失败终态
+            // 若完整正文落库失败或被模型事件拒绝，尝试兜底将同一条记录收敛至失败终态（遇断线重连一次）
             $result = CronLogModel::RESULT_FAIL;
             $fallbackMsg = self::sanitizeFallbackMessage('执行日志保存失败: ' . $saveException->getMessage(), 500);
             $cronLog->result = $result;
             $cronLog->result_msg = $fallbackMsg;
             $result_msg = $fallbackMsg;
-            if (!$cronLog->save()) {
+            $fallbackSaved = DbConnectionHelper::executeWithReconnect($logConnection, function () use ($cronLog) {
+                return $cronLog->save();
+            }, true);
+            if (!$fallbackSaved) {
                 throw new \RuntimeException('计划任务执行日志兜底更新失败', 0, $saveException);
             }
             $persisted = true;
