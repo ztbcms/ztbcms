@@ -448,15 +448,23 @@ class SsrfGuard
         }
 
         $blockedPrefixes = [
-            ['::', 128],         // Unspecified
-            ['::1', 128],        // Loopback
-            ['::ffff:0:0', 96],  // IPv4-mapped
-            ['64:ff9b::', 96],   // NAT64
-            ['100::', 64],       // Discard-Only
-            ['2001:db8::', 32],  // Documentation
-            ['fc00::', 7],       // Unique Local Address (includes fd00:ec2::254)
-            ['fe80::', 10],      // Link-local
-            ['ff00::', 8],       // Multicast
+            ['::', 128],           // Unspecified
+            ['::1', 128],          // Loopback
+            ['::ffff:0:0', 96],    // IPv4-mapped
+            ['::ffff:0:0:0', 96],  // IPv4-translated (RFC 2765)
+            ['64:ff9b::', 96],     // NAT64 Well-Known Prefix (RFC 6052)
+            ['64:ff9b:1::', 48],   // NAT64 Local-Use Prefix (RFC 8215)
+            ['100::', 64],         // Discard-Only (RFC 6666)
+            ['2001::', 32],        // Teredo (RFC 4380)
+            ['2001:2::', 48],      // Benchmarking (RFC 5180)
+            ['2001:10::', 28],     // ORCHID (RFC 4843)
+            ['2001:20::', 28],     // ORCHIDv2 (RFC 7343)
+            ['2001:db8::', 32],    // Documentation (RFC 3849)
+            ['2002::', 16],        // 6to4 (RFC 3056)
+            ['fc00::', 7],         // Unique Local Address (includes fd00:ec2::254)
+            ['fe80::', 10],        // Link-local
+            ['fec0::', 10],        // Deprecated Site-Local (RFC 3879)
+            ['ff00::', 8],         // Multicast
         ];
 
         foreach ($blockedPrefixes as [$network, $bits]) {

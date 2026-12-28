@@ -24,6 +24,47 @@ class DownloaderTool
     const DEFAULT_MAX_FILE_SIZE = 104857600;
 
     /**
+     * 允许下载的扩展名与对应合法 MIME 类型映射白名单
+     */
+    private const ALLOWED_EXTENSION_MIMES = [
+        'jpg'  => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png'  => ['image/png'],
+        'gif'  => ['image/gif'],
+        'bmp'  => ['image/bmp', 'image/x-ms-bmp', 'image/x-bmp'],
+        'mp4'  => ['video/mp4', 'application/mp4', 'video/quicktime', 'video/x-m4v'],
+        'pdf'  => ['application/pdf'],
+        'doc'  => ['application/msword', 'application/vnd.ms-office', 'application/cdfv2'],
+        'xls'  => ['application/vnd.ms-excel', 'application/vnd.ms-office', 'application/cdfv2'],
+        'ppt'  => ['application/vnd.ms-powerpoint', 'application/vnd.ms-office', 'application/cdfv2'],
+        'docx' => [
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'xlsx' => [
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'pptx' => [
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'application/zip',
+            'application/x-zip-compressed',
+        ],
+        'txt'  => ['text/plain', 'inode/x-empty', 'application/x-empty'],
+    ];
+
+    /**
+     * OOXML 文档在被识别为通用 ZIP 容器时必须包含的内部特征目录前缀
+     */
+    private const OOXML_REQUIRED_PREFIX = [
+        'docx' => 'word/',
+        'xlsx' => 'xl/',
+        'pptx' => 'ppt/',
+    ];
+
+    /**
      * 读取下载文件大小上限（字节），优先读取配置 downloader_max_file_size，缺省回退 100MB
      *
      * @return int
@@ -140,8 +181,16 @@ class DownloaderTool
     ) {
         $url = trim($url);
         $filename = trim($filename);
+        $file_extension = strtolower(ltrim(trim((string) $file_extension), '.'));
         if ($filename === '' || basename($filename) !== $filename || strpos($filename, '..') !== false) {
             return createReturn(false, [], '文件名非法');
+        }
+        if ($file_extension === '' || !isset(self::ALLOWED_EXTENSION_MIMES[$file_extension])) {
+            return createReturn(false, [], '文件类型暂不支持');
+        }
+        $filenameExt = self::getFileExtensionByFileName($filename);
+        if ($filenameExt !== $file_extension) {
+            return createReturn(false, [], '文件名后缀与文件类型不一致');
         }
 
         $effectiveMaxSize = ($maxFileSize !== null && $maxFileSize > 0)
@@ -242,6 +291,12 @@ class DownloaderTool
                 return createReturn(false, [], '文件大小超过限制（最大 ' . $effectiveMaxSize . ' 字节）');
             }
 
+            // 原子落盘前通过 finfo 校验文件实际 MIME 类型与白名单扩展名一致，防止伪装文件或错误页落盘
+            $mimeCheckRes = self::validateFileMime($tempFilePath, $file_extension);
+            if (empty($mimeCheckRes['status'])) {
+                return createReturn(false, [], (string) ($mimeCheckRes['msg'] ?? '文件内容类型与扩展名不匹配'));
+            }
+
             $fileHash = @hash_file('md5', $tempFilePath);
             if ($fileHash === false) {
                 return createReturn(false, [], '计算文件校验和失败');
@@ -286,6 +341,107 @@ class DownloaderTool
             'file_ext'   => $file_extension,
             'file_hash'  => $fileHash,
         ]);
+    }
+
+    /**
+     * 使用 finfo 校验临时文件实际 MIME 类型是否与白名单后缀匹配
+     *
+     * @param string $filePath      待校验本地文件路径
+     * @param string $fileExtension 期望扩展名（不含前导点）
+     * @return array
+     */
+    public static function validateFileMime(string $filePath, string $fileExtension): array
+    {
+        $ext = strtolower(ltrim(trim($fileExtension), '.'));
+        if ($ext === '' || !isset(self::ALLOWED_EXTENSION_MIMES[$ext])) {
+            return createReturn(false, null, '文件类型暂不支持');
+        }
+
+        if (!is_file($filePath) || !is_readable($filePath)) {
+            return createReturn(false, null, '待校验文件不可读');
+        }
+
+        if (!class_exists(\finfo::class)) {
+            return createReturn(false, null, '缺少 fileinfo 扩展，无法校验文件类型');
+        }
+
+        $finfo = @new \finfo(FILEINFO_MIME_TYPE);
+        if (!$finfo) {
+            return createReturn(false, null, '初始化文件类型检测器失败');
+        }
+
+        $detectedRaw = @$finfo->file($filePath);
+        if (!is_string($detectedRaw) || trim($detectedRaw) === '') {
+            return createReturn(false, null, '无法识别文件实际类型');
+        }
+
+        // 仅取主 MIME 部分（剔除可能附带的 ; charset=... 参数）并统一小写
+        $detectedMime = strtolower(trim(explode(';', $detectedRaw, 2)[0]));
+        $allowedMimes = self::ALLOWED_EXTENSION_MIMES[$ext];
+        if (!in_array($detectedMime, $allowedMimes, true)) {
+            return createReturn(false, [
+                'detected_mime' => $detectedMime,
+                'expected_ext'  => $ext,
+            ], '文件内容类型不匹配（检测到 ' . $detectedMime . '，不允许保存为 .' . $ext . '）');
+        }
+
+        // OOXML 容器若被 libmagic 识别为通用 ZIP，进一步核验 [Content_Types].xml 及对应目录结构，防范普通压缩包冒充
+        if (
+            isset(self::OOXML_REQUIRED_PREFIX[$ext])
+            && in_array($detectedMime, ['application/zip', 'application/x-zip-compressed'], true)
+        ) {
+            if (!self::isValidOoxmlZip($filePath, self::OOXML_REQUIRED_PREFIX[$ext])) {
+                return createReturn(false, [
+                    'detected_mime' => $detectedMime,
+                    'expected_ext'  => $ext,
+                ], '文件内容不符合 .' . $ext . ' 文档结构');
+            }
+        }
+
+        return createReturn(true, ['mime' => $detectedMime], 'ok');
+    }
+
+    /**
+     * 校验 ZIP 文件是否具备指定 OOXML 文档结构（包含 [Content_Types].xml 及目标目录）
+     *
+     * @param string $filePath       ZIP 文件路径
+     * @param string $requiredPrefix 必需的目录前缀（如 word/、xl/、ppt/）
+     * @return bool
+     */
+    private static function isValidOoxmlZip(string $filePath, string $requiredPrefix): bool
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            return false;
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($filePath) !== true) {
+            return false;
+        }
+
+        $hasContentTypes = false;
+        $hasPrefix = false;
+        try {
+            $numFiles = $zip->numFiles;
+            for ($i = 0; $i < $numFiles; $i++) {
+                $name = $zip->getNameIndex($i);
+                if (!is_string($name)) {
+                    continue;
+                }
+                if ($name === '[Content_Types].xml') {
+                    $hasContentTypes = true;
+                } elseif (strpos($name, $requiredPrefix) === 0) {
+                    $hasPrefix = true;
+                }
+                if ($hasContentTypes && $hasPrefix) {
+                    return true;
+                }
+            }
+        } finally {
+            $zip->close();
+        }
+
+        return false;
     }
 
     /**
@@ -439,8 +595,8 @@ class DownloaderTool
             }
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
             curl_setopt($ch, CURLOPT_TIMEOUT, 60);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
             if (defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
                 curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
