@@ -132,11 +132,11 @@
                     background
                     layout="total, sizes, prev, pager, next, jumper"
                     :total="total"
-                    v-show="total>0"
+                    v-show="total > 0"
                     :current-page.sync="listQuery.page"
                     :page-size.sync="listQuery.limit"
+                    @size-change="handleSizeChange"
                     @current-change="getList"
-                    :page-size="10"
             >
             </el-pagination>
         </div>
@@ -149,15 +149,13 @@
             data: {
                 tableKey: 0,
                 total: 0,
-                page: 1,
-                limit: 20,
                 lists: [],
                 page_count: 0,
                 listQuery: {
                     page: 1,
                     limit: 20,
                     keywords: '',
-                    downloader_status: '0',
+                    downloader_state: '0',
                 },
             },
             computed: {},
@@ -178,22 +176,34 @@
             methods: {
                 doSearch: function () {
                     var that = this;
-                    that.page = 1;
+                    that.listQuery.page = 1;
+                    that.getList();
+                },
+                handleSizeChange: function (val) {
+                    var that = this;
+                    that.listQuery.limit = val;
+                    that.listQuery.page = 1;
                     that.getList();
                 },
                 getList: function () {
                     let that = this;
                     let url = '{:api_url("/downloader/Log/index")}';
-                    let data = that.listQuery;
-                    data._action = 'list';
+                    let data = {
+                        page: that.listQuery.page,
+                        limit: that.listQuery.limit,
+                        keywords: that.listQuery.keywords,
+                        downloader_state: that.listQuery.downloader_state,
+                        _action: 'list',
+                    };
                     that.httpGet(url, data, function (res) {
-                        if (res.status) {
-                            that.lists = res.data.data;
-                            that.total = res.data.total;
-                            that.page = res.data.page;
-                            that.page_count = res.data.per_page;
+                        if (res.status && res.data) {
+                            that.lists = res.data.data || [];
+                            that.total = Number(res.data.total) || 0;
+                            that.listQuery.page = Number(res.data.current_page) || 1;
+                            that.listQuery.limit = Number(res.data.per_page) || that.listQuery.limit;
+                            that.page_count = Number(res.data.last_page) || 0;
                         } else {
-                            layer.msg(res.msg, {time: 1000});
+                            layer.msg(res.msg || '获取列表失败', {time: 1000});
                         }
                     });
                 },
