@@ -7,7 +7,7 @@ namespace app\admin\controller\redis;
 
 use app\admin\controller\AdminController;
 use app\common\libs\redis\RedisFactory;
-use Predis\Connection\ConnectionException;
+use think\facade\Log;
 use think\Request;
 
 /**
@@ -15,54 +15,95 @@ use think\Request;
  */
 class Admin extends AdminController
 {
+    /**
+     * 概览面板需要展示的 INFO 字段映射（section => field）
+     */
+    const INFO_FIELDS = [
+        'redis_version'              => 'Server',
+        'uptime_in_days'             => 'Server',
+        'used_memory_human'          => 'Memory',
+        'used_memory_peak_human'     => 'Memory',
+        'connected_clients'          => 'Clients',
+        'total_connections_received' => 'Stats',
+    ];
 
     /**
      * 概览
      * @param Request $request
      * @return \think\response\Json|\think\response\View
-     * @throws \Exception
      */
     public function dashboard(Request $request)
     {
         if ($request->isGet() && $request->get('_action') == 'getDashboard') {
             $connections = config('redis.connections');
+            if (!is_array($connections)) {
+                $connections = [];
+            }
+
             $ret = [];
             foreach ($connections as $key => $config) {
-
                 try {
-                    $redis = RedisFactory::connection($key);
+                    $redis = RedisFactory::connection((string) $key);
                     $info = $redis->info();
-                    $ret [] = [
-                        'connection' => $key,
+                    $ret[] = [
+                        'connection' => (string) $key,
                         'running' => true,
-                        'info' => [
-                            // Redis 服务器版本
-                            'redis_version' => $info['Server']['redis_version'],
-                            // 已启动天数
-                            'uptime_in_days' => $info['Server']['uptime_in_days'],
-                            // 分配的内存总量
-                            'used_memory_human' => $info['Memory']['used_memory_human'],
-                            // 内存消耗峰值
-                            'used_memory_peak_human' => $info['Memory']['used_memory_peak_human'],
-                            // 连接的客户端数
-                            'connected_clients' => $info['Clients']['connected_clients'],
-                            // 自启动起连接过的总数
-                            'total_connections_received' => $info['Stats']['total_connections_received'],
-                        ],
+                        'info' => self::buildInfoPayload($info),
                     ];
-                } catch (ConnectionException $e) {
-                    $ret [] = [
-                        'connection' => $key,
+                } catch (\Throwable $e) {
+                    Log::warning(sprintf('[redis-dashboard] connection=%s failed: %s', (string) $key, $e->getMessage()));
+                    $ret[] = [
+                        'connection' => (string) $key,
                         'running' => false,
-                        'version' => '-',
-                        'info' => [],
+                        'info' => self::defaultInfoPayload(),
                     ];
                 }
-
-
             }
             return self::makeJsonReturn(true, $ret);
         }
         return view();
+    }
+
+    /**
+     * 构造默认占位 info 结构（所有字段统一回退 '-'）
+     *
+     * @return array<string, string>
+     */
+    private static function defaultInfoPayload(): array
+    {
+        $payload = [];
+        foreach (self::INFO_FIELDS as $field => $section) {
+            $payload[$field] = '-';
+        }
+        return $payload;
+    }
+
+    /**
+     * 安全提取 Redis INFO 指标（兼容嵌套与扁平返回，保留 0/'0' 数值）
+     *
+     * @param mixed $info Predis info() 返回值
+     * @return array<string, string>
+     */
+    private static function buildInfoPayload($info): array
+    {
+        $payload = self::defaultInfoPayload();
+        if (!is_array($info)) {
+            return $payload;
+        }
+
+        foreach (self::INFO_FIELDS as $field => $section) {
+            $value = null;
+            if (isset($info[$section]) && is_array($info[$section]) && array_key_exists($field, $info[$section])) {
+                $value = $info[$section][$field];
+            } elseif (array_key_exists($field, $info)) {
+                $value = $info[$field];
+            }
+
+            if (is_scalar($value) && trim((string) $value) !== '') {
+                $payload[$field] = (string) $value;
+            }
+        }
+
+        return $payload;
     }
 }
