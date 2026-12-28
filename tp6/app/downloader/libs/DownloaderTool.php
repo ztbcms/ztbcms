@@ -242,6 +242,28 @@ class DownloaderTool
                 return createReturn(false, [], '文件大小超过限制（最大 ' . $effectiveMaxSize . ' 字节）');
             }
 
+            $fileHash = @hash_file('md5', $tempFilePath);
+            if ($fileHash === false) {
+                return createReturn(false, [], '计算文件校验和失败');
+            }
+
+            // 在原子替换前完成配置读取与元数据拼装，确保失败时不覆盖既有目标文件
+            $host = (string) (AdminConfigService::getInstance()->getConfig('downloader_domain')['data'] ?? '');
+            $file_url = rtrim($host, '/') . $file_path_base;
+            $file_thumb = '';
+            if (in_array($file_extension, ['jpg', 'gif', 'png', 'jpeg'], true)) {
+                //图片
+                $file_thumb = rtrim($host, '/') . $file_path_base;
+            }
+            if (in_array($file_extension, ['mp4'], true)) {
+                //视频
+                $file_thumb = rtrim($host, '/') . '/statics/admin/upload/video.png';
+            }
+            if (in_array($file_extension, ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'], true)) {
+                //文件
+                $file_thumb = rtrim($host, '/') . '/statics/admin/upload/file.png';
+            }
+
             @chmod($tempFilePath, 0644);
             if (!@rename($tempFilePath, $file_path)) {
                 return createReturn(false, [], '文件保存失败');
@@ -254,32 +276,15 @@ class DownloaderTool
             }
         }
 
-        clearstatcache(true, $file_path);
-        // 访问地址
-        $host = (string) (AdminConfigService::getInstance()->getConfig('downloader_domain')['data'] ?? '');
-        $file_url = rtrim($host, '/') . $file_path_base;
-        $file_thumb = '';
-        if (in_array($file_extension, ['jpg', 'gif', 'png', 'jpeg'], true)) {
-            //图片
-            $file_thumb = rtrim($host, '/') . $file_path_base;
-        }
-        if (in_array($file_extension, ['mp4'], true)) {
-            //视频
-            $file_thumb = rtrim($host, '/') . '/statics/admin/upload/video.png';
-        }
-        if (in_array($file_extension, ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt'], true)) {
-            //文件
-            $file_thumb = rtrim($host, '/') . '/statics/admin/upload/file.png';
-        }
         return createReturn(true, [
             'module'     => $module,
             'file_name'  => $filename,
             'file_path'  => $file_path_base,
             'file_url'   => $file_url,
             'file_thumb' => $file_thumb,
-            'file_size'  => filesize($file_path),
+            'file_size'  => $actualSize,
             'file_ext'   => $file_extension,
-            'file_hash'  => hash_file('md5', $file_path),
+            'file_hash'  => $fileHash,
         ]);
     }
 
@@ -318,7 +323,7 @@ class DownloaderTool
         // 确保 tempnam 未回退到系统 /tmp 目录（跨文件系统无法保证原子 rename）
         $realDir = realpath($dir);
         $realTempDir = realpath(dirname($tempPath));
-        if ($realDir !== false && $realTempDir !== false && $realDir !== $realTempDir) {
+        if ($realDir === false || $realTempDir === false || $realDir !== $realTempDir) {
             @unlink($tempPath);
             return null;
         }
@@ -480,7 +485,10 @@ class DownloaderTool
                 } elseif (stripos($headerLine, 'Content-Length:') === 0) {
                     $rawLen = trim(substr($headerLine, 15));
                     if (preg_match('/^\d+$/D', $rawLen) === 1) {
-                        $parsedLen = filter_var($rawLen, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+                        // 规范化合法前导零（如 0005 / 00），同时保留超大整数溢出拦截
+                        $normalizedLen = ltrim($rawLen, '0');
+                        $normalizedLen = $normalizedLen === '' ? '0' : $normalizedLen;
+                        $parsedLen = filter_var($normalizedLen, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
                         $isRedirect = in_array($httpStatusCode, [301, 302, 303, 307, 308], true);
                         $isInformational = ($httpStatusCode >= 100 && $httpStatusCode < 200);
                         if (!$isRedirect && !$isInformational) {

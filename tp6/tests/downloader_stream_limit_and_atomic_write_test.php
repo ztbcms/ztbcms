@@ -476,6 +476,117 @@ PHP
     $leftovers2 = glob($bucketDir . '/.dl_tmp_*');
     assertStreamSame([], is_array($leftovers2) ? $leftovers2 : [], '成功后不得遗留临时文件');
 
+    // -------------------------------------------------------------------------
+    // 9. Content-Length 前导零（0005 / 00）正常放行，超长溢出数字拒绝
+    // -------------------------------------------------------------------------
+    $srvLeadZero = startLocalHttpServer(<<<'PHP'
+@fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Length: 0005\r\nConnection: close\r\n\r\nhello");
+PHP
+    );
+    $tmpLeadZero = $tempDir . '/lead_zero.tmp';
+    try {
+        $resLeadZero = $execCurlMethod->invoke(
+            null,
+            "http://stream.example.test:{$srvLeadZero['port']}/lz.txt",
+            [
+                'url'        => "http://stream.example.test:{$srvLeadZero['port']}/lz.txt",
+                'host'       => 'stream.example.test',
+                'port'       => $srvLeadZero['port'],
+                'primary_ip' => '127.0.0.1',
+            ],
+            $tmpLeadZero,
+            1024
+        );
+        assertStreamSame(true, $resLeadZero['status'], 'Content-Length: 0005 必须正常下载成功: ' . ($resLeadZero['msg'] ?? ''));
+        assertStreamSame(5, (int) $resLeadZero['data']['written_bytes'], '前导零 Content-Length 写入字节应为 5');
+        assertStreamSame('hello', file_get_contents($tmpLeadZero), '前导零 Content-Length 文件内容应为 hello');
+    } finally {
+        stopLocalHttpServer($srvLeadZero);
+        if (is_file($tmpLeadZero)) {
+            unlink($tmpLeadZero);
+        }
+    }
+
+    $srvZeroEmpty = startLocalHttpServer(<<<'PHP'
+@fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Length: 00\r\nConnection: close\r\n\r\n");
+PHP
+    );
+    $tmpZeroEmpty = $tempDir . '/zero_empty.tmp';
+    try {
+        $resZeroEmpty = $execCurlMethod->invoke(
+            null,
+            "http://stream.example.test:{$srvZeroEmpty['port']}/empty.txt",
+            [
+                'url'        => "http://stream.example.test:{$srvZeroEmpty['port']}/empty.txt",
+                'host'       => 'stream.example.test',
+                'port'       => $srvZeroEmpty['port'],
+                'primary_ip' => '127.0.0.1',
+            ],
+            $tmpZeroEmpty,
+            1024
+        );
+        assertStreamSame(true, $resZeroEmpty['status'], 'Content-Length: 00 空文件必须正常下载成功: ' . ($resZeroEmpty['msg'] ?? ''));
+        assertStreamSame(0, (int) $resZeroEmpty['data']['written_bytes'], '空文件写入字节应为 0');
+    } finally {
+        stopLocalHttpServer($srvZeroEmpty);
+        if (is_file($tmpZeroEmpty)) {
+            unlink($tmpZeroEmpty);
+        }
+    }
+
+    $srvOverflow = startLocalHttpServer(<<<'PHP'
+@fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999999999\r\nConnection: close\r\n\r\nhello");
+PHP
+    );
+    $tmpOverflow = $tempDir . '/overflow.tmp';
+    try {
+        $resOverflow = $execCurlMethod->invoke(
+            null,
+            "http://stream.example.test:{$srvOverflow['port']}/overflow.txt",
+            [
+                'url'        => "http://stream.example.test:{$srvOverflow['port']}/overflow.txt",
+                'host'       => 'stream.example.test',
+                'port'       => $srvOverflow['port'],
+                'primary_ip' => '127.0.0.1',
+            ],
+            $tmpOverflow,
+            1024
+        );
+        assertStreamSame(false, $resOverflow['status'], '超长整数溢出 Content-Length 必须被拒绝');
+        assertStreamTrue(strpos((string) $resOverflow['msg'], '超过限制') !== false, '溢出 Content-Length 应返回超限提示');
+    } finally {
+        stopLocalHttpServer($srvOverflow);
+        if (is_file($tmpOverflow)) {
+            unlink($tmpOverflow);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. 配置读取抛出数据库异常时，必须在 rename 前失败，原目标文件不受影响且零临时文件残留
+    // -------------------------------------------------------------------------
+    Db::execute('DROP TABLE config');
+    Cache::clear();
+    $configThrown = false;
+    try {
+        DownloaderTool::doDownloadFile(
+            $testUrl,
+            $targetName,
+            'txt',
+            AttachmentModel::MODULE_FILE,
+            $publicDns,
+            function (): array {
+                return createReturn(true, ['http_code' => 200, 'location' => '', 'body' => 'version-3-should-not-overwrite']);
+            },
+            1024
+        );
+    } catch (Throwable $cfgEx) {
+        $configThrown = true;
+    }
+    assertStreamTrue($configThrown, '配置表异常时 doDownloadFile 应抛出异常');
+    assertStreamSame($v2Content, file_get_contents($targetFile), '配置读取异常时原有目标文件绝对不得被覆盖');
+    $leftovers3 = glob($bucketDir . '/.dl_tmp_*');
+    assertStreamSame([], is_array($leftovers3) ? $leftovers3 : [], '配置读取异常后不得遗留临时文件');
+
     echo "ALL TESTS PASSED: downloader_stream_limit_and_atomic_write_test\n";
 } catch (Throwable $e) {
     fwrite(STDERR, '测试失败: ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
