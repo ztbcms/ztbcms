@@ -20,7 +20,7 @@ CREATE TABLE `cms_downloader`  (
     `update_time` int(11) DEFAULT '0' COMMENT '更新时间',
     `delete_time` int(11) DEFAULT '0' COMMENT '删除时间',
     PRIMARY KEY (`downloader_id`) USING BTREE,
-    KEY `downloader_url_hash` (`downloader_url_hash`),
+    UNIQUE KEY `downloader_url_hash` (`downloader_url_hash`),
     KEY `file_hash` (`file_hash`),
     KEY `idx_state_process_start_id` (`downloader_state`, `process_start_time`, `downloader_id`),
     KEY `idx_state_id` (`downloader_state`, `downloader_id`),

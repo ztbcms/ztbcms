@@ -105,7 +105,10 @@ class SsrfGuard
             $ips = $dnsResolver !== null ? $dnsResolver($host) : self::resolveHostIps($host);
             $ips = self::normalizeResolvedIps(is_array($ips) ? $ips : []);
             if (empty($ips)) {
-                return createReturn(false, null, '域名解析失败，无法获取有效 IP');
+                return createReturn(false, [
+                    'error_code' => 'dns_resolve_failed',
+                    'retryable'  => true,
+                ], '域名解析失败，无法获取有效 IP');
             }
             foreach ($ips as $ip) {
                 if (!self::isPublicIp($ip)) {
