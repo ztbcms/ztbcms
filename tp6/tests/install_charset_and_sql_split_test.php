@@ -1,0 +1,172 @@
+<?php
+
+use app\install\service\InstallService;
+use think\App;
+use think\facade\Config;
+use think\facade\Db;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+error_reporting(E_ALL);
+
+/**
+ * 断言条件成立
+ *
+ * @param bool   $condition 条件表达式
+ * @param string $message   失败提示
+ * @return void
+ */
+function assertInstallCharset(bool $condition, string $message): void
+{
+    if (!$condition) {
+        throw new RuntimeException($message);
+    }
+}
+
+$exitCode = 0;
+$tmpRoot = sys_get_temp_dir() . '/ztbcms-install-charset-' . bin2hex(random_bytes(8));
+
+try {
+    mkdir($tmpRoot . '/runtime/install', 0700, true);
+    mkdir($tmpRoot . '/app/install', 0700, true);
+    copy(dirname(__DIR__) . '/app/provider.php', $tmpRoot . '/app/provider.php');
+
+    $app = new App(dirname(__DIR__));
+    $app->initialize();
+    $app->setRuntimePath($tmpRoot . '/runtime/');
+    Config::set(['close' => true], 'log');
+    require_once dirname(__DIR__) . '/vendor/topthink/framework/src/helper.php';
+    require_once dirname(__DIR__) . '/app/common.php';
+
+    // 1. 验证 config/database.php 在未配置 DB_CHARSET 时默认使用 utf8mb4
+    $dbConfig = require dirname(__DIR__) . '/config/database.php';
+    assertInstallCharset(
+        ($dbConfig['connections']['mysql']['charset'] ?? null) === 'utf8mb4',
+        'config/database.php 默认 charset 应为 utf8mb4'
+    );
+
+    // 2. 验证 InstallService::testDbConnection() 配置动态 install 连接时显式包含 charset=utf8mb4
+    $service = new InstallService();
+    $config = [
+        'db_host' => '127.0.0.1',
+        'db_port' => '3306',
+        'db_name' => 'ztbcms_test',
+        'db_user' => 'root',
+        'db_pwd' => 'secret',
+        'db_prefix' => 'ztb_',
+    ];
+    // 即使连接失败（测试环境未必运行 MySQL），动态连接配置应已写入 utf8mb4
+    $service->testDbConnection($config);
+    $installConn = Config::get('database.connections.install');
+    assertInstallCharset(
+        is_array($installConn) && ($installConn['charset'] ?? null) === 'utf8mb4',
+        'InstallService::testDbConnection 动态 install 连接必须设置 charset=utf8mb4'
+    );
+
+    // 3. 验证 extractTableName() 兼容 CREATE TEMPORARY TABLE 与可选库名前缀
+    $extractMethod = new ReflectionMethod(InstallService::class, 'extractTableName');
+    $extractMethod->setAccessible(true);
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE IF NOT EXISTS `ztb_users` (id int)') === 'ztb_users',
+        '标准 CREATE TABLE 表名提取错误'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, "  CREATE TEMPORARY TABLE IF NOT EXISTS `demo_db`.`ztb_tmp` (id int)") === 'ztb_tmp',
+        'CREATE TEMPORARY TABLE 带库名前缀表名提取错误'
+    );
+
+    // 4. 验证 executeInstallStep() 对含 'CREATE TABLE' 字面量的 INSERT 不误判为建表，对 CREATE TEMPORARY TABLE 正确识别
+    $sqliteConfig = [
+        'default' => 'install',
+        'connections' => [
+            'install' => [
+                'type' => 'sqlite',
+                'database' => ':memory:',
+                'prefix' => 'ztb_',
+                'charset' => 'utf8mb4',
+            ],
+        ],
+    ];
+    Config::set($sqliteConfig, 'database');
+    Db::connect('install', true)->execute('CREATE TABLE `ztb_note` (id INTEGER PRIMARY KEY, body TEXT)');
+
+    $mockService = new class extends InstallService {
+        public $mockStatements = [];
+
+        public function testDbConnection($config)
+        {
+            $keyProp = new ReflectionProperty(InstallService::class, 'verifiedDbConnectionKey');
+            $keyProp->setAccessible(true);
+            $keyProp->setValue($this, $this->createDbConnectionKey($config));
+            return ['status' => true, 'data' => config('database.connections.install'), 'msg' => 'ok'];
+        }
+
+        public function hasExistingUserTable(string $dbName, string $dbPrefix): bool
+        {
+            return false;
+        }
+
+        protected function loadInstallSqlStatements($dbPrefix)
+        {
+            return $this->mockStatements;
+        }
+    };
+
+    $mockService->mockStatements = [
+        "INSERT INTO `ztb_note` (`id`, `body`) VALUES (1, 'CREATE TABLE fake_should_not_match')",
+        "CREATE TEMPORARY TABLE `ztb_tmp_step` (id INTEGER)",
+    ];
+
+    $installParams = [
+        'db_host' => '127.0.0.1',
+        'db_port' => '3306',
+        'db_name' => 'ztbcms_test',
+        'db_user' => 'root',
+        'db_pwd' => 'secret',
+        'db_prefix' => 'ztb_',
+        'manager' => 'admin',
+        'manager_pwd' => '123456',
+        'manager_ckpwd' => '123456',
+        'manager_email' => 'admin@example.com',
+    ];
+
+    $res = $mockService->executeInstallStep($installParams, 0, true);
+    assertInstallCharset(
+        ($res['status'] ?? false) === true,
+        'executeInstallStep 应成功执行: ' . ($res['msg'] ?? '')
+    );
+    assertInstallCharset(
+        ($res['data']['n'] ?? null) === 2,
+        'INSERT 含 CREATE TABLE 文本不应作为单步停止，应推进到第 2 条 CREATE TEMPORARY TABLE 返回 n=2，实际: ' . json_encode($res)
+    );
+    assertInstallCharset(
+        strpos((string) ($res['msg'] ?? ''), 'ztb_tmp_step') !== false,
+        '返回消息应包含真实建表名 ztb_tmp_step，实际: ' . ($res['msg'] ?? '')
+    );
+    assertInstallCharset(
+        (int) Db::name('note')->where('id', 1)->count() === 1,
+        'INSERT 语句应已实际执行落库'
+    );
+
+    echo "install_charset_and_sql_split_test passed\n";
+} catch (Throwable $e) {
+    fwrite(STDERR, get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+    $exitCode = 1;
+} finally {
+    if (is_dir($tmpRoot)) {
+        $items = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($tmpRoot, FilesystemIterator::SKIP_DOTS),
+            RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            if ($item->isLink() || !$item->isDir()) {
+                @unlink($item->getPathname());
+            } else {
+                @rmdir($item->getPathname());
+            }
+        }
+        @rmdir($tmpRoot);
+    }
+}
+
+exit($exitCode);

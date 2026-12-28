@@ -305,6 +305,7 @@ class InstallService
             'password' => $config['db_pwd'] ?? '',
             'hostport' => $config['db_port'] ?? '',
             'prefix'   => $config['db_prefix'] ?? '',
+            'charset'  => 'utf8mb4',
             'params'   => [],
         ];
         config($db_config, 'database');
@@ -448,7 +449,7 @@ class InstallService
                 continue;
             }
 
-            if (stripos($sql, 'CREATE TABLE') !== false) {
+            if (preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\b/i', $sql) === 1) {
                 $tableName = $this->extractTableName($sql);
 
                 try {
@@ -1034,7 +1035,7 @@ class InstallService
      */
     protected function extractTableName($sql)
     {
-        preg_match('/CREATE TABLE\s+(?:IF NOT EXISTS\s+)?`?([a-zA-Z0-9_]+)`?/i', $sql, $matches);
+        preg_match('/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?[a-zA-Z0-9_]+`?\.)?`?([a-zA-Z0-9_]+)`?/i', $sql, $matches);
         return $matches[1] ?? '未知表';
     }
 
