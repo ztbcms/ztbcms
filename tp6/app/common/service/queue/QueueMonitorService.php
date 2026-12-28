@@ -5,6 +5,7 @@
 
 namespace app\common\service\queue;
 
+use app\common\libs\helper\DbConnectionHelper;
 use app\common\libs\queue\connector\MonitorDatabase;
 use app\common\model\queue\QueueMonitorModel;
 use app\common\service\BaseService;
@@ -153,7 +154,10 @@ class QueueMonitorService extends BaseService
                 $data['exception_class'] = substr(get_class($exception), 0, 255);
                 $data['exception_message'] = self::formatException($exception);
             }
-            Db::name(self::table())->where('id', $id)->update($data);
+            $connection = Db::name(self::table())->getConnection();
+            DbConnectionHelper::executeWithReconnect($connection, function () use ($id, $data) {
+                Db::name(self::table())->where('id', $id)->update($data);
+            }, false);
         } catch (Throwable $e) {
             self::reportError('记录队列任务结束失败', $e);
         }
@@ -175,16 +179,21 @@ class QueueMonitorService extends BaseService
         }
         try {
             $finishedAt = self::nowMs();
-            Db::name(self::table())
-                ->where('id', $id)
-                ->where('status', QueueMonitorModel::STATUS_RUNNING)
-                ->update([
-                    'status'            => $status,
-                    'finished_at'       => $finishedAt,
-                    'duration_ms'       => max(0, min($finishedAt - $startedAt, 4294967295)),
-                    'memory_peak'       => min(memory_get_peak_usage(true), 4294967295),
-                    'exception_message' => $message,
-                ]);
+            $connection = Db::name(self::table())->getConnection();
+            // 先回滚可能由任务遗留的悬空未提交事务，避免 Worker 超时被 SIGKILL 时监控状态随事务回滚丢失
+            DbConnectionHelper::rollbackDanglingTransactions($connection);
+            DbConnectionHelper::executeWithReconnect($connection, function () use ($id, $status, $finishedAt, $startedAt, $message) {
+                Db::name(self::table())
+                    ->where('id', $id)
+                    ->where('status', QueueMonitorModel::STATUS_RUNNING)
+                    ->update([
+                        'status'            => $status,
+                        'finished_at'       => $finishedAt,
+                        'duration_ms'       => max(0, min($finishedAt - $startedAt, 4294967295)),
+                        'memory_peak'       => min(memory_get_peak_usage(true), 4294967295),
+                        'exception_message' => $message,
+                    ]);
+            }, true);
         } catch (Throwable $e) {
             self::reportError('标记队列任务中断失败', $e);
         }
