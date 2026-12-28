@@ -32,6 +32,13 @@ class QueueFailedJobService extends BaseService
     const PAYLOAD_RETRIED_FROM = 'retried_from_failed_id';
 
     /**
+     * 当前进程内正在执行外部/跨库重试的失败记录 ID 集合（防止同进程回调/重入并发）
+     *
+     * @var array<int, bool>
+     */
+    private static array $inFlightRetryIds = [];
+
+    /**
      * 失败任务列表
      *
      * @param array $filters 筛选条件（queue、keyword、start_date、end_date）
@@ -138,6 +145,14 @@ class QueueFailedJobService extends BaseService
             }
         }
         $msg = '重试成功 ' . $success . ' 条' . ($errors ? '，失败 ' . count($errors) . ' 条' : '');
+        if ($errors) {
+            $first = $errors[0];
+            if ($success === 0 && count($errors) === 1) {
+                $msg = '重试失败：' . $first['msg'];
+            } else {
+                $msg .= '（#' . $first['id'] . ': ' . $first['msg'] . (count($errors) > 1 ? ' 等' : '') . '）';
+            }
+        }
 
         return self::createReturn($success > 0 || !$errors, ['success' => $success, 'errors' => $errors], $msg);
     }
@@ -207,24 +222,40 @@ class QueueFailedJobService extends BaseService
             return;
         }
 
-        // 外部存储或跨库连接：脱离 DB 事务先校验驱动与 payload，再执行外部 pushRaw，最后删除失败记录
-        [$rowConnection, $raw, $monitorUuid] = $this->prepareRetryRow($precheckRow, $id, true);
-        $connector = Queue::connection($rowConnection);
-        if ($connector instanceof SyncConnector) {
-            throw new RuntimeException('队列连接 ' . $rowConnection . ' 为 sync 同步驱动，不支持失败任务重新入队');
+        // 外部存储或跨库连接：使用进程内集合 + 跨进程 flock 文件排他锁，确保同一失败记录仅执行一次外部入队
+        if (isset(self::$inFlightRetryIds[$id])) {
+            throw new RuntimeException('失败任务正在被其他请求重试中，请勿并发重复操作');
         }
-
-        $pushResult = $connector->pushRaw($raw, (string) $precheckRow['queue']);
-        self::assertPushSucceeded($pushResult, $rowConnection);
-
+        $lockHandle = $this->acquireRetryLock($id);
+        self::$inFlightRetryIds[$id] = true;
         try {
-            $deleted = Db::name(QueueMonitorStatService::failedTable())->where('id', $id)->delete();
-            if (!$deleted) {
-                self::writeCompensationLog('warning', $id, $rowConnection, (string) $precheckRow['queue'], $monitorUuid, $pushResult, '删除失败任务记录受影响行数为 0（可能已被并发处理）');
+            $row = Db::name(QueueMonitorStatService::failedTable())->where('id', $id)->find();
+            if (!$row) {
+                throw new RuntimeException('失败任务不存在或已被处理');
             }
-        } catch (Throwable $e) {
-            self::writeCompensationLog('error', $id, $rowConnection, (string) $precheckRow['queue'], $monitorUuid, $pushResult, $e->getMessage());
-            throw new RuntimeException('任务已重新入队但删除失败记录失败，请核对失败表避免重复重试: ' . $e->getMessage(), 0, $e);
+            [$rowConnection, $raw, $monitorUuid] = $this->prepareRetryRow($row, $id, true);
+            $connector = Queue::connection($rowConnection);
+            if ($connector instanceof SyncConnector) {
+                throw new RuntimeException('队列连接 ' . $rowConnection . ' 为 sync 同步驱动，不支持失败任务重新入队');
+            }
+
+            $pushResult = $connector->pushRaw($raw, (string) $row['queue']);
+            self::assertPushSucceeded($pushResult, $rowConnection);
+
+            try {
+                $deleted = Db::name(QueueMonitorStatService::failedTable())->where('id', $id)->delete();
+            } catch (Throwable $e) {
+                self::writeCompensationLog('error', $id, $rowConnection, (string) $row['queue'], $monitorUuid, $pushResult, $e->getMessage());
+                throw new RuntimeException('任务已重新入队但删除失败记录失败，请核对失败表避免重复重试: ' . $e->getMessage(), 0, $e);
+            }
+
+            if (!$deleted) {
+                self::writeCompensationLog('warning', $id, $rowConnection, (string) $row['queue'], $monitorUuid, $pushResult, '删除失败任务记录受影响行数为 0（可能已被并发处理）');
+                throw new RuntimeException('任务已重新入队，但原失败记录未找到（可能已被并发处理），请核对队列避免重复执行');
+            }
+        } finally {
+            unset(self::$inFlightRetryIds[$id]);
+            $this->releaseRetryLock($lockHandle);
         }
     }
 
@@ -360,7 +391,7 @@ class QueueFailedJobService extends BaseService
     }
 
     /**
-     * 判断目标队列连接是否与失败任务表共用同一数据库连接（仅此情况可在单 DB 事务内原子执行）
+     * 判断目标队列连接是否与当前失败任务表实际使用的默认数据库连接相同（仅此情况可在单 DB 事务内原子执行）
      *
      * @param string $connection 队列连接名
      * @return bool
@@ -379,11 +410,53 @@ class QueueFailedJobService extends BaseService
 
         $defaultDb = (string) config('database.default', '');
         $queueDb = config('queue.connections.' . $connection . '.connection');
-        $failedDb = config('queue.failed.connection');
         $resolvedQueueDb = ($queueDb === null || $queueDb === '') ? $defaultDb : (string) $queueDb;
-        $resolvedFailedDb = ($failedDb === null || $failedDb === '') ? $defaultDb : (string) $failedDb;
 
-        return $resolvedQueueDb !== '' && $resolvedQueueDb === $resolvedFailedDb;
+        return $resolvedQueueDb !== '' && $defaultDb !== '' && $resolvedQueueDb === $defaultDb;
+    }
+
+    /**
+     * 获取外部/跨库失败任务重试的跨进程排他锁（固定锚定根 runtime/queue/ 目录）
+     *
+     * @param int $id 失败任务 ID
+     * @return resource
+     * @throws RuntimeException
+     */
+    protected function acquireRetryLock(int $id)
+    {
+        $lockDir = root_path() . 'runtime' . DIRECTORY_SEPARATOR . 'queue';
+        if (!is_dir($lockDir) && !@mkdir($lockDir, 0755, true) && !is_dir($lockDir)) {
+            throw new RuntimeException('队列重试锁目录不可用，请检查 runtime/queue/ 目录权限');
+        }
+        $lockPath = $lockDir . DIRECTORY_SEPARATOR . 'retry_failed_' . $id . '.lock';
+        $handle = @fopen($lockPath, 'c+');
+        if (!is_resource($handle)) {
+            throw new RuntimeException('无法打开队列重试锁文件，请检查 runtime/queue/ 目录权限');
+        }
+        $wouldBlock = 0;
+        if (!flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+            fclose($handle);
+            if ((int) $wouldBlock === 1) {
+                throw new RuntimeException('失败任务正在被其他请求重试中，请勿并发重复操作');
+            }
+            throw new RuntimeException('获取队列重试互斥锁失败，请稍后重试');
+        }
+
+        return $handle;
+    }
+
+    /**
+     * 释放队列重试排他锁（不删除锁文件避免 inode 竞态）
+     *
+     * @param resource|mixed $handle 锁文件句柄
+     * @return void
+     */
+    protected function releaseRetryLock($handle): void
+    {
+        if (is_resource($handle)) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
     }
 
     /**
@@ -396,7 +469,7 @@ class QueueFailedJobService extends BaseService
      */
     protected static function assertPushSucceeded($pushResult, string $connection): void
     {
-        if ($pushResult === null || $pushResult === false || $pushResult === '' || $pushResult === 0 || $pushResult === '0') {
+        if (empty($pushResult)) {
             throw new RuntimeException('队列连接 ' . $connection . ' 重新入队失败，驱动未返回有效任务标识');
         }
     }
