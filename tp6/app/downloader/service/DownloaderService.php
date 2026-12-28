@@ -205,7 +205,7 @@ class DownloaderService extends BaseService
     }
 
     /**
-     * 判断数据库异常是否为唯一索引/主键冲突（兼容 MySQL 1062 与 SQLite UNIQUE constraint）
+     * 判断数据库异常是否为唯一索引/主键冲突（兼容 MySQL 1062 与 SQLite UNIQUE constraint，避免误匹配非空/外键约束）
      *
      * @param \Throwable $e 异常对象
      * @return bool
@@ -214,15 +214,18 @@ class DownloaderService extends BaseService
     {
         $current = $e;
         while ($current !== null) {
+            if ($current instanceof \PDOException && is_array($current->errorInfo ?? null)) {
+                $driverCode = (int) ($current->errorInfo[1] ?? 0);
+                // MySQL 1062 (ER_DUP_ENTRY)
+                if ($driverCode === 1062) {
+                    return true;
+                }
+            }
             $msg = (string) $current->getMessage();
-            $code = (string) $current->getCode();
             if (
                 stripos($msg, 'Duplicate entry') !== false
                 || stripos($msg, 'UNIQUE constraint failed') !== false
-                || stripos($msg, '1062') !== false
-                || stripos($msg, 'SQLSTATE[23000]') !== false
-                || $code === '23000'
-                || $code === '1062'
+                || preg_match('/Integrity constraint violation:\s*1062\b/i', $msg) === 1
             ) {
                 return true;
             }
@@ -232,9 +235,9 @@ class DownloaderService extends BaseService
     }
 
     /**
-     * 判断下载失败消息是否属于可重试的瞬态故障（网络抖动、超时、408/429/5xx、临时落盘 I/O 异常）
+     * 判断下载失败消息是否属于可重试的瞬态故障（网络抖动、DNS 临时失败、超时、408/429/5xx、临时落盘 I/O 异常）
      *
-     * 确定性错误（如 404/403/400、SSRF 拦截、MIME/扩展名不匹配、文件大小超限）返回 false，避免无效队列重试。
+     * 确定性错误（如 404/403/400、内网/保留 IP SSRF 拦截、MIME/扩展名不匹配、文件大小超限）返回 false，避免无效队列重试。
      *
      * @param string $message 下载失败提示信息
      * @return bool
@@ -252,7 +255,8 @@ class DownloaderService extends BaseService
             $statusCode = (int) $matches[1];
             return $statusCode === 408 || $statusCode === 429 || ($statusCode >= 500 && $statusCode <= 599);
         }
-        $retryableIoKeywords = [
+        $retryableKeywords = [
+            '域名解析失败',
             '文件下载不完整',
             '文件写入失败',
             '文件写入不完整',
@@ -262,7 +266,7 @@ class DownloaderService extends BaseService
             '文件读取失败',
             '计算文件校验和失败',
         ];
-        foreach ($retryableIoKeywords as $keyword) {
+        foreach ($retryableKeywords as $keyword) {
             if (strpos($msg, $keyword) !== false) {
                 return true;
             }
@@ -386,8 +390,11 @@ class DownloaderService extends BaseService
             if (!$marked && $throwOnExecutionFailure) {
                 throw $writeError ?? new \RuntimeException('更新下载任务失败状态异常，归属校验未通过');
             }
+            $rawRetryable = is_array($downloaderRes['data'] ?? null) && array_key_exists('retryable', $downloaderRes['data'])
+                ? (bool) $downloaderRes['data']['retryable']
+                : self::isRetryableDownloadFailure($failMsg);
             return self::createReturn(false, [
-                'retryable' => self::isRetryableDownloadFailure($failMsg),
+                'retryable' => $rawRetryable,
             ], $failMsg);
         }
 

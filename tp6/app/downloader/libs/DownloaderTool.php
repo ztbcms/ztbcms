@@ -238,7 +238,8 @@ class DownloaderTool
             while (true) {
                 $guardRes = SsrfGuard::validateUrl($currentUrl, $dnsResolver);
                 if (empty($guardRes['status'])) {
-                    return createReturn(false, [], (string) ($guardRes['msg'] ?? '目标地址不安全'));
+                    $guardData = is_array($guardRes['data'] ?? null) ? $guardRes['data'] : [];
+                    return createReturn(false, $guardData, (string) ($guardRes['msg'] ?? '目标地址不安全'));
                 }
 
                 $targetMeta = $guardRes['data'];

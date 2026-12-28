@@ -82,15 +82,19 @@ class ImplementDownloaderTaskJob extends BaseQueueJob
         } catch (\Throwable $e) {
             $this->executionToken = is_string($acquiredToken) ? $acquiredToken : '';
             $payloadMaxTries = $job->maxTries();
-            $effectiveMaxTries = ($payloadMaxTries !== null && intval($payloadMaxTries) > 0)
-                ? intval($payloadMaxTries)
-                : self::MAX_TRIES;
+            $hasPayloadMaxTries = ($payloadMaxTries !== null && intval($payloadMaxTries) > 0);
+            $effectiveMaxTries = $hasPayloadMaxTries ? intval($payloadMaxTries) : self::MAX_TRIES;
 
             if (!$job->isDeletedOrReleased() && !$job->hasFailed()) {
-                if ($job->attempts() < $effectiveMaxTries) {
-                    $job->release(self::RETRY_DELAY);
-                } elseif ($payloadMaxTries === null || intval($payloadMaxTries) <= 0) {
-                    // Redis 等未在 payload 注入 maxTries 的队列驱动在未配 --tries 时由 Job 自身强制终结失败，防止无限重试
+                if ($hasPayloadMaxTries) {
+                    // payload 已显式声明 maxTries（如 MonitorDatabase）：Worker 优先遵循 payload maxTries，未达上限时可安全按 RETRY_DELAY 延迟重投
+                    if ($job->attempts() < $effectiveMaxTries) {
+                        $job->release(self::RETRY_DELAY);
+                    }
+                } elseif ($job->attempts() >= $effectiveMaxTries) {
+                    // Redis 等未在 payload 注入 maxTries 的队列驱动：
+                    // 未达兜底上限时交给 Worker 根据 --tries / --delay 统一决定失败或重投（避免 --tries=1/2 时提前 release 导致残留延迟消息与重复写失败表）；
+                    // 达到或超过 MAX_TRIES 兜底上限时由 Job 主动终结失败，彻底防止未配 --tries 无限重试
                     $this->failJobNow($job, $e);
                 }
             }

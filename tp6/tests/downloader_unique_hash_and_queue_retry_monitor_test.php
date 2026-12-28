@@ -395,7 +395,7 @@ try {
     )');
 
     // -------------------------------------------------------------------------
-    // 1. 验证 Installer SQL 含 UNIQUE KEY 及迁移去重优先级正确
+    // 1. 验证 Installer SQL 含 UNIQUE KEY 及真实迁移 up/幂等/down 无损可逆全流程
     // -------------------------------------------------------------------------
     $installSql = (string) file_get_contents(dirname(__DIR__) . '/app/downloader/install/Downloader.sql');
     assertIssue222True(
@@ -403,37 +403,68 @@ try {
         'Downloader.sql 必须声明 UNIQUE KEY downloader_url_hash'
     );
 
+    // 预置既有普通索引模拟存量站点
+    Db::execute('CREATE INDEX downloader_url_hash ON downloader (downloader_url_hash)');
+
     $dupHash = md5('https://93.184.216.34/dup-history.txt');
     $dupIdFail = (int) Db::name('downloader')->insertGetId([
         'downloader_url'      => 'https://93.184.216.34/dup-history.txt',
         'downloader_url_hash' => $dupHash,
         'downloader_state'    => DownloaderModel::STATE_FAIL,
+        'downloader_result'   => 'old fail reason',
     ]);
     $dupIdSuccessOld = (int) Db::name('downloader')->insertGetId([
         'downloader_url'      => 'https://93.184.216.34/dup-history.txt',
         'downloader_url_hash' => $dupHash,
         'downloader_state'    => DownloaderModel::STATE_SUCCESS,
+        'file_name'           => 'old_success.txt',
     ]);
     $dupIdSuccessNew = (int) Db::name('downloader')->insertGetId([
         'downloader_url'      => 'https://93.184.216.34/dup-history.txt',
         'downloader_url_hash' => $dupHash,
         'downloader_state'    => DownloaderModel::STATE_SUCCESS,
+        'file_name'           => 'new_success.txt',
     ]);
     $dupIdWait = (int) Db::name('downloader')->insertGetId([
         'downloader_url'      => 'https://93.184.216.34/dup-history.txt',
         'downloader_url_hash' => $dupHash,
         'downloader_state'    => DownloaderModel::STATE_WAIT,
     ]);
+    $beforeMigrationSnapshot = Db::name('downloader')->order('downloader_id', 'asc')->select()->toArray();
 
     $migration = new \AddUniqueIndexOnDownloaderUrlHash('sqlite', '20261229010000');
-    $removed = $migration->deduplicateUrlHashes();
-    assertIssue222Same(3, $removed, '去重应删除 3 条多余重复记录');
-    $keptRows = Db::name('downloader')->where('downloader_url_hash', $dupHash)->select()->toArray();
-    assertIssue222Same(1, count($keptRows), '去重后应仅保留 1 条记录');
-    assertIssue222Same($dupIdSuccessNew, (int) $keptRows[0]['downloader_id'], '去重应优先保留状态最高且 ID 最新的 SUCCESS 记录');
+    $beforeIdx = $migration->inspectUrlHashIndex();
+    assertIssue222Same(true, $beforeIdx['exists'], '迁移前应存在普通索引');
+    assertIssue222Same(false, $beforeIdx['unique'], '迁移前索引应为非唯一');
 
-    // 建立 UNIQUE INDEX 以测试并发冲突处理
-    Db::execute('CREATE UNIQUE INDEX downloader_url_hash ON downloader (downloader_url_hash)');
+    // 执行真实 up() 及重复 up()（幂等）
+    $migration->up();
+    $migration->up();
+    $afterUpIdx = $migration->inspectUrlHashIndex();
+    assertIssue222Same(true, $afterUpIdx['exists'], '迁移 up() 后应存在索引');
+    assertIssue222Same(true, $afterUpIdx['unique'], '迁移 up() 后索引必须为 UNIQUE');
+    assertIssue222Same(4, (int) Db::name('downloader')->count(), '无损迁移不得物理删除任何历史记录');
+    $keptOriginalRows = Db::name('downloader')->where('downloader_url_hash', $dupHash)->select()->toArray();
+    assertIssue222Same(1, count($keptOriginalRows), '仅 1 条记录保留原始 hash 供后续复用');
+    assertIssue222Same($dupIdSuccessNew, (int) $keptOriginalRows[0]['downloader_id'], '应优先保留状态最高且 ID 最新的 SUCCESS 记录');
+    assertIssue222Same(
+        \AddUniqueIndexOnDownloaderUrlHash::DUP_HASH_PREFIX . $dupIdFail . ':' . $dupHash,
+        (string) Db::name('downloader')->where('downloader_id', $dupIdFail)->value('downloader_url_hash'),
+        '其余历史重复行应被标记为可逆占位值'
+    );
+
+    // 执行真实 down() 及重复 down()（幂等），断言逐行逐字段无损还原
+    $migration->down();
+    $migration->down();
+    $afterDownIdx = $migration->inspectUrlHashIndex();
+    assertIssue222Same(true, $afterDownIdx['exists'], '回滚 down() 后应保留普通索引');
+    assertIssue222Same(false, $afterDownIdx['unique'], '回滚 down() 后应还原为非唯一索引');
+    $afterDownSnapshot = Db::name('downloader')->order('downloader_id', 'asc')->select()->toArray();
+    assertIssue222Same($beforeMigrationSnapshot, $afterDownSnapshot, '回滚 down() 后全部历史记录及字段必须逐字段无损还原');
+
+    // 重新执行 up() 保持唯一索引以测试后续并发冲突复用
+    $migration->up();
+    assertIssue222Same(true, $migration->inspectUrlHashIndex()['unique'], '再次 up() 应成功建立唯一索引');
     Db::name('downloader')->delete(true);
 
     // -------------------------------------------------------------------------
@@ -481,9 +512,8 @@ try {
     assertIssue222Same(1, (int) Db::name('downloader')->where('downloader_url_hash', $raceHash)->count(), '并发建单后同 hash 仅存 1 条记录');
 
     // -------------------------------------------------------------------------
-    // 4. Redis 队列（maxTries() === null）+ Worker --tries=0 下按 MAX_TRIES=3 限次并终态失败
+    // 4. Redis 队列（maxTries() === null）在 --tries=0/1/2/3 下均无无限重试且无残留延迟消息/重复写失败表
     // -------------------------------------------------------------------------
-    clearQueues();
     $redisUrl = 'https://93.184.216.34/redis-max-tries.txt';
     $redisTaskId = (int) Db::name('downloader')->insertGetId([
         'downloader_url'      => $redisUrl,
@@ -503,36 +533,61 @@ try {
         'data' => ['downloader_id' => $redisTaskId],
     ];
 
-    // 第 1、2 次尝试（attempts=1,2 < MAX_TRIES=3）：应 release(5) 重试，不写入 failed 表
+    // 4.1 --tries=0（未配置 Worker 上限）：由 Job MAX_TRIES=3 兜底，第 1/2 次由 Worker release，第 3 次由 Job 终态失败
+    clearQueues();
     for ($attempt = 1; $attempt <= 2; $attempt++) {
-        $fakeJob = new FakeRedisJob($app, $redisPayload, $attempt, 'redis-job-1');
+        $fakeJob = new FakeRedisJob($app, $redisPayload, $attempt, 'redis-job-tries0');
         assertIssue222Same(null, $fakeJob->maxTries(), '模拟 Redis Job 的 maxTries() 应为 null');
         $caught = null;
         try {
-            $worker->process('redis', $fakeJob, 0, 0);
+            $worker->process('redis', $fakeJob, 0, 5);
         } catch (Throwable $e) {
             $caught = $e;
         }
-        assertIssue222True($caught instanceof RuntimeException, "Redis 第 {$attempt} 次可重试失败应抛异常");
-        assertIssue222Same(true, $fakeJob->isReleased(), "Redis 第 {$attempt} 次应 release 重试");
-        assertIssue222Same([ImplementDownloaderTaskJob::RETRY_DELAY], $fakeJob->releasedDelays, "Redis 第 {$attempt} 次应按 RETRY_DELAY=5 延迟重投");
-        assertIssue222Same(false, $fakeJob->hasFailed(), "Redis 第 {$attempt} 次不应提前标 failed");
-        assertIssue222Same(0, (int) Db::name('queue_failed_jobs')->count(), "Redis 第 {$attempt} 次不应写入 failed 表");
+        assertIssue222True($caught instanceof RuntimeException, "Redis(--tries=0) 第 {$attempt} 次可重试失败应抛异常");
+        assertIssue222Same(true, $fakeJob->isReleased(), "Redis(--tries=0) 第 {$attempt} 次应由 Worker release 重试");
+        assertIssue222Same([5], $fakeJob->releasedDelays, "Redis(--tries=0) 第 {$attempt} 次应仅 release 一次");
+        assertIssue222Same(false, $fakeJob->hasFailed(), "Redis(--tries=0) 第 {$attempt} 次不应提前标 failed");
+        assertIssue222Same(0, (int) Db::name('queue_failed_jobs')->count(), "Redis(--tries=0) 第 {$attempt} 次不应写入 failed 表");
     }
 
-    // 第 3 次尝试（attempts=3 >= MAX_TRIES=3）：即使用 --tries=0 也必须终止重试、删除任务、写入 queue_failed_jobs
-    $fakeJob3 = new FakeRedisJob($app, $redisPayload, 3, 'redis-job-1');
+    $fakeJob3 = new FakeRedisJob($app, $redisPayload, 3, 'redis-job-tries0');
     $caught3 = null;
     try {
-        $worker->process('redis', $fakeJob3, 0, 0);
+        $worker->process('redis', $fakeJob3, 0, 5);
     } catch (Throwable $e) {
         $caught3 = $e;
     }
-    assertIssue222True($caught3 instanceof RuntimeException, 'Redis 第 3 次应向上抛出异常');
-    assertIssue222Same(true, $fakeJob3->hasFailed(), 'Redis 第 3 次超限必须 markAsFailed');
-    assertIssue222Same(true, $fakeJob3->isDeleted(), 'Redis 第 3 次超限必须 delete 删除任务');
-    assertIssue222Same(false, $fakeJob3->isReleased(), 'Redis 第 3 次超限绝不得再 release（防止无限重试）');
-    assertIssue222Same(1, (int) Db::name('queue_failed_jobs')->count(), 'Redis 第 3 次超限应触发 JobFailed 并写入失败表 1 条（不重复写入）');
+    assertIssue222True($caught3 instanceof RuntimeException, 'Redis(--tries=0) 第 3 次应向上抛出异常');
+    assertIssue222Same(true, $fakeJob3->hasFailed(), 'Redis(--tries=0) 第 3 次超限必须 markAsFailed');
+    assertIssue222Same(true, $fakeJob3->isDeleted(), 'Redis(--tries=0) 第 3 次超限必须 delete 删除任务');
+    assertIssue222Same(false, $fakeJob3->isReleased(), 'Redis(--tries=0) 第 3 次超限绝不得再 release（防止无限重试）');
+    assertIssue222Same(1, (int) Db::name('queue_failed_jobs')->count(), 'Redis(--tries=0) 第 3 次超限应写失败表恰好 1 条');
+
+    // 4.2 --tries=1 / --tries=2 / --tries=3：验证终态绝不提前 release（无残留延迟消息）且失败表恰好写 1 条
+    foreach ([1, 2, 3] as $workerTries) {
+        clearQueues();
+        for ($attempt = 1; $attempt <= $workerTries; $attempt++) {
+            $jobCase = new FakeRedisJob($app, $redisPayload, $attempt, 'redis-job-tries' . $workerTries);
+            $caughtCase = null;
+            try {
+                $worker->process('redis', $jobCase, $workerTries, 5);
+            } catch (Throwable $e) {
+                $caughtCase = $e;
+            }
+            assertIssue222True($caughtCase instanceof RuntimeException, "Redis(--tries={$workerTries}) 第 {$attempt} 次应抛异常");
+            if ($attempt < $workerTries) {
+                assertIssue222Same(true, $jobCase->isReleased(), "Redis(--tries={$workerTries}) 第 {$attempt} 次应 release");
+                assertIssue222Same(false, $jobCase->hasFailed(), "Redis(--tries={$workerTries}) 第 {$attempt} 次不应 failed");
+                assertIssue222Same(0, (int) Db::name('queue_failed_jobs')->count(), "Redis(--tries={$workerTries}) 第 {$attempt} 次不应写失败表");
+            } else {
+                assertIssue222Same(false, $jobCase->isReleased(), "Redis(--tries={$workerTries}) 终态第 {$attempt} 次绝不得提前 release 造成延迟残留");
+                assertIssue222Same(true, $jobCase->hasFailed(), "Redis(--tries={$workerTries}) 终态第 {$attempt} 次应 markAsFailed");
+                assertIssue222Same(true, $jobCase->isDeleted(), "Redis(--tries={$workerTries}) 终态第 {$attempt} 次应 delete");
+                assertIssue222Same(1, (int) Db::name('queue_failed_jobs')->count(), "Redis(--tries={$workerTries}) 终态失败表必须恰好写入 1 条");
+            }
+        }
+    }
 
     // -------------------------------------------------------------------------
     // 5. 可重试业务下载失败（HTTP 503）：触发队列级重试，监控记 exception -> 恢复后记 succeeded
@@ -605,16 +660,91 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // 7. 分类器边界单元测试
+    // 7. DNS 临时解析失败可重试并恢复 vs DNS 解析到内网 IP 立即不可重试失败
+    // -------------------------------------------------------------------------
+    clearQueues();
+    $dnsRetryUrl = 'https://dns-flaky.example.test/file.txt';
+    $dnsTaskId = (int) Db::name('downloader')->insertGetId([
+        'downloader_url'      => $dnsRetryUrl,
+        'downloader_url_hash' => md5($dnsRetryUrl),
+        'downloader_state'    => DownloaderModel::STATE_WAIT,
+        'create_time'         => time(),
+        'update_time'         => time(),
+    ]);
+    Queue::push(ImplementDownloaderTaskJob::class, ['downloader_id' => $dnsTaskId], 'downloader');
+
+    $dnsAttempt = 0;
+    DownloaderService::setFileDownloader(function (string $url, string $fileName) use (&$dnsAttempt): array {
+        $dnsAttempt++;
+        if ($dnsAttempt === 1) {
+            return DownloaderTool::downloaderFile($url, $fileName, function (): array {
+                return []; // 模拟 DNS 临时解析失败
+            });
+        }
+        $hash = md5($url);
+        return createReturn(true, [
+            'module'     => AttachmentModel::MODULE_FILE,
+            'file_name'  => $hash . '.txt',
+            'file_path'  => '/downloader/mock/' . $hash . '.txt',
+            'file_url'   => 'https://93.184.216.34/downloader/mock/' . $hash . '.txt',
+            'file_thumb' => 'https://93.184.216.34/statics/admin/upload/file.png',
+            'file_size'  => 64,
+            'file_ext'   => 'txt',
+            'file_hash'  => $hash,
+        ], 'ok');
+    });
+
+    $dnsErr1 = runOneDbJob($worker, 0, 0);
+    assertIssue222True($dnsErr1 instanceof RuntimeException, 'DNS 临时解析失败必须作为可重试错误抛异常');
+    assertIssue222Same(1, (int) Db::name('queue_jobs')->where('queue', 'downloader')->count(), 'DNS 临时解析失败后应重投队列等待重试');
+    $dnsMon1 = Db::name('queue_monitor')->order('id', 'desc')->find();
+    assertIssue222Same(QueueMonitorModel::STATUS_EXCEPTION, (string) $dnsMon1['status'], 'DNS 临时解析失败监控状态应为 exception');
+
+    $dnsErr2 = runOneDbJob($worker, 0, 0);
+    assertIssue222Same(null, $dnsErr2, 'DNS 恢复后第 2 次重试应成功');
+    assertIssue222Same(DownloaderModel::STATE_SUCCESS, (int) Db::name('downloader')->where('downloader_id', $dnsTaskId)->value('downloader_state'), 'DNS 恢复后任务应变为 STATE_SUCCESS');
+
+    // DNS 解析到内网 IP（SSRF 拦截）必须立即不可重试失败
+    clearQueues();
+    $ssrfUrl = 'https://dns-internal.example.test/secret.txt';
+    $ssrfTaskId = (int) Db::name('downloader')->insertGetId([
+        'downloader_url'      => $ssrfUrl,
+        'downloader_url_hash' => md5($ssrfUrl),
+        'downloader_state'    => DownloaderModel::STATE_WAIT,
+        'create_time'         => time(),
+        'update_time'         => time(),
+    ]);
+    Queue::push(ImplementDownloaderTaskJob::class, ['downloader_id' => $ssrfTaskId], 'downloader');
+    DownloaderService::setFileDownloader(function (string $url, string $fileName): array {
+        return DownloaderTool::downloaderFile($url, $fileName, function (): array {
+            return ['127.0.0.1'];
+        });
+    });
+    $ssrfErr = runOneDbJob($worker, 0, 0);
+    assertIssue222Same(null, $ssrfErr, 'DNS 解析到内网 IP 应直接终结不可重试失败');
+    assertIssue222Same(0, (int) Db::name('queue_jobs')->where('queue', 'downloader')->count(), 'SSRF 拦截不应重投队列');
+    assertIssue222Same(1, (int) Db::name('queue_failed_jobs')->count(), 'SSRF 拦截应直接写入失败表');
+    $ssrfMon = Db::name('queue_monitor')->order('id', 'desc')->find();
+    assertIssue222Same(QueueMonitorModel::STATUS_FAILED, (string) $ssrfMon['status'], 'SSRF 拦截监控状态必须为 failed');
+
+    // -------------------------------------------------------------------------
+    // 8. 分类器与唯一键异常识别精准度单元测试
     // -------------------------------------------------------------------------
     assertIssue222Same(true, DownloaderService::isRetryableDownloadFailure('CURL Error: Resolving timed out'), 'CURL 超时应可重试');
+    assertIssue222Same(true, DownloaderService::isRetryableDownloadFailure('域名解析失败，无法获取有效 IP'), 'DNS 解析失败应可重试');
     assertIssue222Same(true, DownloaderService::isRetryableDownloadFailure('HTTP Error: 502'), 'HTTP 502 应可重试');
     assertIssue222Same(true, DownloaderService::isRetryableDownloadFailure('HTTP Error: 429'), 'HTTP 429 应可重试');
     assertIssue222Same(true, DownloaderService::isRetryableDownloadFailure('HTTP Error: 408'), 'HTTP 408 应可重试');
     assertIssue222Same(false, DownloaderService::isRetryableDownloadFailure('HTTP Error: 404'), 'HTTP 404 不应重试');
     assertIssue222Same(false, DownloaderService::isRetryableDownloadFailure('HTTP Error: 403'), 'HTTP 403 不应重试');
     assertIssue222Same(false, DownloaderService::isRetryableDownloadFailure('禁止访问内网或保留 IP 地址'), 'SSRF 拦截不应重试');
+    assertIssue222Same(false, DownloaderService::isRetryableDownloadFailure('目标域名解析到内网或保留 IP，已拦截'), 'DNS 内网 SSRF 拦截不应重试');
     assertIssue222Same(false, DownloaderService::isRetryableDownloadFailure('文件类型暂不支持'), '类型不支持不应重试');
+
+    assertIssue222Same(true, DownloaderService::isDuplicateKeyException(new RuntimeException("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'abc' for key 'downloader_url_hash'")), 'MySQL 1062 Duplicate entry 应识别为唯一键冲突');
+    assertIssue222Same(true, DownloaderService::isDuplicateKeyException(new RuntimeException('UNIQUE constraint failed: downloader.downloader_url_hash')), 'SQLite UNIQUE constraint failed 应识别为唯一键冲突');
+    assertIssue222Same(false, DownloaderService::isDuplicateKeyException(new RuntimeException("SQLSTATE[23000]: Integrity constraint violation: 1048 Column 'downloader_url' cannot be null")), 'NOT NULL 23000 约束不得误判为唯一键冲突');
+    assertIssue222Same(false, DownloaderService::isDuplicateKeyException(new RuntimeException('SQLSTATE[23000]: Integrity constraint violation: 1452 Cannot add or update a child row')), '外键 23000 约束不得误判为唯一键冲突');
 
     echo "ALL TESTS PASSED: downloader_unique_hash_and_queue_retry_monitor_test\n";
 } catch (Throwable $e) {
