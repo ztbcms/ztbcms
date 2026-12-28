@@ -130,8 +130,16 @@ try {
         "连接失败分支不应返回拼写错误的 'runing' 键"
     );
     assertRedisAdminRunningKey(
-        ($row['version'] ?? null) === '-' && $row['info'] === [],
-        '连接失败分支 version 应为 "-" 且 info 为空数组'
+        !array_key_exists('version', $row)
+        && is_array($row['info'] ?? null)
+        && count($row['info']) === 6
+        && ($row['info']['redis_version'] ?? null) === '-'
+        && ($row['info']['uptime_in_days'] ?? null) === '-'
+        && ($row['info']['used_memory_human'] ?? null) === '-'
+        && ($row['info']['used_memory_peak_human'] ?? null) === '-'
+        && ($row['info']['connected_clients'] ?? null) === '-'
+        && ($row['info']['total_connections_received'] ?? null) === '-',
+        '连接失败分支 info 应统一返回 6 个 "-" 占位字段且不包含多余 version 键'
     );
 
     echo "redis_admin_dashboard_running_key_test passed\n";
