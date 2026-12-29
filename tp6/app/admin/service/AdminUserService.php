@@ -387,7 +387,7 @@ class AdminUserService extends BaseService
             'nickname' => $info['nickname'],
             'email'    => $info['email'],
             'role_id'  => $info['role_id'],
-            'info'     => $info['info'],
+            'info'     => $info['info'] ?? '',
             'avatar'   => $info['avatar'],
             'phone'    => $info['phone'],
             'status'   => $info['status'],

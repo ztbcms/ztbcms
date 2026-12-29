@@ -1,6 +1,6 @@
-CREATE TABLE `cms_downloader`  (
+CREATE TABLE IF NOT EXISTS `cms_downloader`  (
     `downloader_id` int(15) unsigned NOT NULL AUTO_INCREMENT,
-    `downloader_url` text NOT NULL COMMENT '下载链接',
+    `downloader_url` text COMMENT '下载链接',
     `downloader_url_hash` varchar(255) DEFAULT NULL COMMENT '下载链接Hash',
     `downloader_state` tinyint(3) unsigned NOT NULL DEFAULT '0' COMMENT '下载状态 （10待下载 20下载中  30下载成功 40下载失败）',
     `downloader_result` varchar(255) NOT NULL DEFAULT '' COMMENT '下载结果',
@@ -27,7 +27,7 @@ CREATE TABLE `cms_downloader`  (
     KEY `idx_create_time` (`create_time`)
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='下载中心';
 
-INSERT INTO `cms_config` (`varname`, `info`, `groupid`, `value`) VALUES
+INSERT IGNORE INTO `cms_config` (`varname`, `info`, `groupid`, `value`) VALUES
     ('downloader_retry_switch', '下载中心-任务启动失败是否重启', '1', '0'),
     ('downloader_retry_num', '下载中心-重启的次数', '1', '3'),
     ('downloader_timeout', '下载中心-下载超时时间（秒）', '1', '300'),
