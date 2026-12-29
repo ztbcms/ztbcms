@@ -53,7 +53,7 @@ CREATE TABLE `cms_cron_config` (
   `value` varchar(256) NOT NULL DEFAULT '' COMMENT '值',
   `title` varchar(32) NOT NULL DEFAULT '' COMMENT '标题',
   `descrption` varchar(32) NOT NULL DEFAULT '',
-  UNIQUE KEY `key` (`key`)
+  PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 INSERT INTO `cms_cron_config` (`key`, `value`, `title`, `descrption`)
@@ -97,7 +97,7 @@ CREATE TABLE `cms_attachment` (
   `filesize` int(10) unsigned NOT NULL DEFAULT '0' COMMENT '附件大小',
   `fileext` varchar(16) NOT NULL DEFAULT '' COMMENT '附件扩展名',
   `is_private` tinyint(1) DEFAULT '0' COMMENT '是否私有链接',
-  `upload_ip` varchar(16) NOT NULL DEFAULT '' COMMENT '上传ip',
+  `upload_ip` varchar(45) NOT NULL DEFAULT '' COMMENT '上传ip',
   `create_time` int(11) unsigned NOT NULL DEFAULT '0' COMMENT '上传时间',
   `update_time` int(11) DEFAULT '0' COMMENT '更新时间',
   `delete_time` int(11) DEFAULT '0' COMMENT '删除时间',
@@ -111,7 +111,7 @@ CREATE TABLE `cms_attachment` (
   KEY `idx_direct_record_lookup` (`delete_time`, `user_id`, `user_type`, `driver`, `filepath`(128)),
   KEY `idx_attach_module_aid` (`delete_time`, `module`, `aid`),
   KEY `idx_del_create_time` (`delete_time`, `create_time`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='附件表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='附件表';
 
 
 -- ----------------------------
@@ -133,10 +133,10 @@ CREATE TABLE `cms_queue_jobs` (
 DROP TABLE IF EXISTS `cms_queue_failed_jobs`;
 CREATE TABLE `cms_queue_failed_jobs` (
  `id` int(11) NOT NULL AUTO_INCREMENT,
- `connection` text NOT NULL,
- `queue` text NOT NULL,
- `payload` longtext NOT NULL,
- `exception` longtext NOT NULL,
+ `connection` text,
+ `queue` text,
+ `payload` longtext,
+ `exception` longtext,
  `fail_time` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY (`id`),
  KEY `idx_fail_time` (`fail_time`)

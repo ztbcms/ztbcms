@@ -10,6 +10,8 @@ class CronConfigModel extends Model
 {
     protected $name = 'cron_config';
 
+    protected $pk = 'key';
+
     //是否启用计划任务
     const KEY_ENABLE_CRON = 'enable_cron';
     //密钥

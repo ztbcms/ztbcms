@@ -28,7 +28,7 @@ CREATE TABLE `cms_admin_panel` (
   `userid` mediumint(8) unsigned NOT NULL DEFAULT '0' COMMENT '用户ID',
   `name` char(32) NOT NULL DEFAULT '' COMMENT '菜单名',
   `url` char(255) NOT NULL DEFAULT '' COMMENT '菜单地址',
-  UNIQUE KEY `userid` (`mid`,`userid`)
+  PRIMARY KEY (`mid`,`userid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='常用菜单';
 
 -- ----------------------------
@@ -172,7 +172,7 @@ CREATE TABLE `cms_menu` (
 -- ----------------------------
 DROP TABLE IF EXISTS `cms_module`;
 CREATE TABLE `cms_module` (
-  `module` varchar(15) NOT NULL COMMENT '模块',
+  `module` varchar(64) NOT NULL COMMENT '模块',
   `modulename` varchar(20) NOT NULL DEFAULT '' COMMENT '模块名称',
   `sign` varchar(255) NOT NULL DEFAULT '' COMMENT '签名',
   `iscore` tinyint(1) unsigned NOT NULL DEFAULT '0' COMMENT '内置模块',
@@ -193,14 +193,14 @@ CREATE TABLE `cms_module` (
 DROP TABLE IF EXISTS `cms_operation_log`;
 CREATE TABLE `cms_operation_log` (
     `id` int(11) NOT NULL AUTO_INCREMENT COMMENT '日志ID',
-    `uid` smallint(6) NOT NULL DEFAULT '0' COMMENT '操作帐号ID',
+    `uid` int(10) unsigned NOT NULL DEFAULT '0' COMMENT '操作帐号ID',
     `time` int(11) NOT NULL DEFAULT '0' COMMENT '操作时间',
     `ip` varchar(45) NOT NULL DEFAULT '' COMMENT 'IP',
     `status` tinyint(1) NOT NULL DEFAULT '0' COMMENT '状态,0错误提示，1为正确提示',
     `method` varchar(32) NOT NULL DEFAULT '' COMMENT '请求方法',
     `url` varchar(512) NOT NULL DEFAULT '' COMMENT '请求路由',
-    `params` text NOT NULL COMMENT '请求参数',
-    `response` text NOT NULL COMMENT '响应结果',
+    `params` text COMMENT '请求参数',
+    `response` text COMMENT '响应结果',
     PRIMARY KEY (`id`),
     KEY `time` (`time`),
     KEY `uid_time` (`uid`, `time`)
@@ -249,8 +249,8 @@ CREATE TABLE `cms_user` (
   `create_time` int(11) unsigned NOT NULL DEFAULT '0' COMMENT '创建时间',
   `update_time` int(11) unsigned NOT NULL DEFAULT '0' COMMENT '更新时间',
   `status` tinyint(1) NOT NULL DEFAULT '0' COMMENT '状态',
-  `role_id` tinyint(4) unsigned NOT NULL DEFAULT '0' COMMENT '对应角色ID',
-  `info` text NOT NULL COMMENT '信息',
+  `role_id` smallint(6) unsigned NOT NULL DEFAULT '0' COMMENT '对应角色ID',
+  `info` text COMMENT '信息',
   `avatar` varchar(256) NOT NULL DEFAULT '' COMMENT '头像链接',
   `phone` varchar(32) NOT NULL DEFAULT '' COMMENT '手机号码',
   PRIMARY KEY (`id`),
@@ -286,7 +286,7 @@ CREATE TABLE `cms_email_send_log` (
   `to_email` varchar(64) NOT NULL DEFAULT '' COMMENT '接收邮箱',
   `from_email` varchar(64) NOT NULL DEFAULT '' COMMENT '发送邮箱',
   `subject` varchar(256) NOT NULL DEFAULT '' COMMENT '发送标题',
-  `content` text NOT NULL COMMENT '发送内容',
+  `content` text COMMENT '发送内容',
   `status` tinyint(11) NOT NULL DEFAULT '1' COMMENT '发送状态 0失败 1成功',
   `error_msg` varchar(512) NOT NULL DEFAULT '' COMMENT '错误信息',
   `send_time` int(11) NOT NULL COMMENT '发送时间',
@@ -299,9 +299,9 @@ DROP TABLE IF EXISTS `cms_user_operate_log`;
 CREATE TABLE `cms_user_operate_log`
 (
   `id` int(11) NOT NULL AUTO_INCREMENT,
-  `user_id` smallint(6) NOT NULL COMMENT '操作帐号ID',
+  `user_id` int(10) unsigned NOT NULL DEFAULT '0' COMMENT '操作帐号ID',
   `user_name` varchar(255) NOT NULL DEFAULT '' COMMENT '操作人名称',
-  `ip` char(20) NOT NULL DEFAULT '' COMMENT 'IP',
+  `ip` varchar(45) NOT NULL DEFAULT '' COMMENT 'IP',
   `source_type` varchar(255) NOT NULL DEFAULT '' COMMENT '来源类型',
   `source` varchar(255) NOT NULL DEFAULT '' COMMENT '来源项',
   `content` varchar(255) NOT NULL DEFAULT '' COMMENT '操作内容',
@@ -315,8 +315,10 @@ DROP TABLE IF EXISTS `cms_kv`;
 CREATE TABLE `cms_kv`
 (
     `key`         varchar(255) NOT NULL,
-    `value`       text         NOT NULL,
+    `value`       text,
     `create_time` int(11) NOT NULL,
     `update_time` int(11) NOT NULL,
     PRIMARY KEY (`key`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 ROW_FORMAT=DYNAMIC COMMENT='键值对表';
+
+SET FOREIGN_KEY_CHECKS=1;
