@@ -51,7 +51,7 @@ function assertSchemaSame($expected, $actual, string $message): void
 
 /**
  * 内存可编程 MySQL Adapter 测试桩：
- * 模拟 SHOW FULL COLUMNS / SHOW INDEX / SHOW TABLE STATUS / COUNT(*) / sql_require_primary_key，
+ * 模拟 SHOW FULL COLUMNS / SHOW INDEX / SHOW TABLE STATUS / COUNT(*) / 系统变量查询，
  * 并在执行 ALTER TABLE 时同步更新内存表元数据，从而完整验证迁移 up()/down()/幂等性/Pre-flight 校验。
  */
 class FakeMysqlMigrationAdapter extends MysqlAdapter
@@ -65,11 +65,20 @@ class FakeMysqlMigrationAdapter extends MysqlAdapter
     /** @var array<string, int> */
     public $countOverrides = [];
 
-    /** @var bool */
-    public $sqlRequirePrimaryKey = false;
-
-    /** @var bool */
-    public $throwOnSqlRequirePrimaryKey = false;
+    /**
+     * 模拟 MySQL 系统变量：
+     * - 字符串/整数值：直接返回该值；
+     * - null：抛出 MySQL 1193 Unknown system variable；
+     * - Throwable 实例：直接抛出该异常（用于模拟权限/连接故障）。
+     *
+     * @var array<string, mixed>
+     */
+    public $systemVariables = [
+        'innodb_file_per_table'   => 'ON',
+        'innodb_file_format'      => 'Barracuda',
+        'innodb_large_prefix'     => 'ON',
+        'sql_require_primary_key' => '0',
+    ];
 
     public function __construct(array $options = [])
     {
@@ -121,11 +130,16 @@ class FakeMysqlMigrationAdapter extends MysqlAdapter
                 'Row_format' => $this->tables[$table]['row_format'] ?? 'Compact',
             ];
         }
-        if (stripos($sql, 'SELECT @@sql_require_primary_key') === 0) {
-            if ($this->throwOnSqlRequirePrimaryKey) {
-                throw new RuntimeException("Unknown system variable 'sql_require_primary_key'");
+        if (preg_match('/^SELECT @@([a-z0-9_]+) AS val$/i', $sql, $m) === 1) {
+            $varName = strtolower($m[1]);
+            if (!array_key_exists($varName, $this->systemVariables) || $this->systemVariables[$varName] === null) {
+                throw new RuntimeException("SQLSTATE[HY000]: General error: 1193 Unknown system variable '{$varName}'", 1193);
             }
-            return ['val' => $this->sqlRequirePrimaryKey ? 1 : 0];
+            $val = $this->systemVariables[$varName];
+            if ($val instanceof Throwable) {
+                throw $val;
+            }
+            return ['val' => $val];
         }
         if (stripos($sql, 'SELECT COUNT(*) AS cnt FROM') === 0) {
             foreach ($this->countOverrides as $pattern => $count) {
@@ -149,7 +163,6 @@ class FakeMysqlMigrationAdapter extends MysqlAdapter
             return;
         }
 
-        // 切分顶层逗号子句（忽略括号与单引号内逗号）
         $clauses = $this->splitTopLevelClauses($body);
         foreach ($clauses as $clause) {
             $clause = trim($clause);
@@ -213,17 +226,23 @@ class FakeMysqlMigrationAdapter extends MysqlAdapter
                 if (preg_match("/\bDEFAULT\s+'([^']*)'/i", $def, $defM) === 1) {
                     $default = $defM[1];
                 }
+                $collation = null;
+                if (preg_match('/\bCOLLATE\s+([A-Za-z0-9_]+)/i', $def, $colM) === 1) {
+                    $collation = $colM[1];
+                }
                 $comment = '';
                 if (preg_match("/\bCOMMENT\s+'((?:''|[^'])*)'/i", $def, $comM) === 1) {
                     $comment = str_replace("''", "'", $comM[1]);
                 }
-                $typePart = trim((string) preg_replace('/\s+(?:NOT\s+NULL|NULL|DEFAULT\b.*|COMMENT\b.*)$/i', '', $def));
+                $typePart = trim((string) preg_replace('/\s+(?:COLLATE\b.*|NOT\s+NULL|NULL|DEFAULT\b.*|COMMENT\b.*)$/i', '', $def));
                 $this->tables[$table]['columns'][$colName] = [
-                    'Field'   => $colName,
-                    'Type'    => $typePart,
-                    'Null'    => $nullable ? 'YES' : 'NO',
-                    'Default' => $default,
-                    'Comment' => $comment,
+                    'Field'     => $colName,
+                    'Type'      => $typePart,
+                    'Collation' => $collation,
+                    'Null'      => $nullable ? 'YES' : 'NO',
+                    'Default'   => $default,
+                    'Extra'     => '',
+                    'Comment'   => $comment,
                 ];
             }
         }
@@ -288,23 +307,23 @@ function buildLegacySchemaTables(string $prefix): array
         $prefix . 'user_operate_log' => [
             'row_format' => 'Compact',
             'columns' => [
-                'user_id' => ['Field' => 'user_id', 'Type' => 'smallint(6)', 'Null' => 'NO', 'Default' => null, 'Comment' => '操作帐号ID'],
-                'ip'      => ['Field' => 'ip', 'Type' => 'char(20)', 'Null' => 'NO', 'Default' => '', 'Comment' => 'IP'],
+                'user_id' => ['Field' => 'user_id', 'Type' => 'smallint(6)', 'Collation' => null, 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '操作帐号ID'],
+                'ip'      => ['Field' => 'ip', 'Type' => 'char(20)', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => '', 'Extra' => '', 'Comment' => 'IP'],
             ],
             'indexes' => [],
         ],
         $prefix . 'attachment' => [
             'row_format' => 'Compact',
             'columns' => [
-                'upload_ip' => ['Field' => 'upload_ip', 'Type' => 'varchar(16)', 'Null' => 'NO', 'Default' => '', 'Comment' => '上传ip'],
+                'upload_ip' => ['Field' => 'upload_ip', 'Type' => 'varchar(16)', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => '', 'Extra' => '', 'Comment' => '上传ip'],
             ],
             'indexes' => [],
         ],
         $prefix . 'admin_panel' => [
             'row_format' => 'Compact',
             'columns' => [
-                'mid'    => ['Field' => 'mid', 'Type' => 'mediumint(8) unsigned', 'Null' => 'NO', 'Default' => '0', 'Comment' => '菜单ID'],
-                'userid' => ['Field' => 'userid', 'Type' => 'mediumint(8) unsigned', 'Null' => 'NO', 'Default' => '0', 'Comment' => '用户ID'],
+                'mid'    => ['Field' => 'mid', 'Type' => 'mediumint(8) unsigned', 'Collation' => null, 'Null' => 'NO', 'Default' => '0', 'Extra' => '', 'Comment' => '菜单ID'],
+                'userid' => ['Field' => 'userid', 'Type' => 'mediumint(8) unsigned', 'Collation' => null, 'Null' => 'NO', 'Default' => '0', 'Extra' => '', 'Comment' => '用户ID'],
             ],
             'indexes' => [
                 ['Key_name' => 'userid', 'Non_unique' => 0, 'Seq_in_index' => 1, 'Column_name' => 'mid', 'Sub_part' => null],
@@ -314,7 +333,7 @@ function buildLegacySchemaTables(string $prefix): array
         $prefix . 'cron_config' => [
             'row_format' => 'Compact',
             'columns' => [
-                'key' => ['Field' => 'key', 'Type' => 'varchar(32)', 'Null' => 'NO', 'Default' => '', 'Comment' => '键'],
+                'key' => ['Field' => 'key', 'Type' => 'varchar(32)', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => '', 'Extra' => '', 'Comment' => '键'],
             ],
             'indexes' => [
                 ['Key_name' => 'key', 'Non_unique' => 0, 'Seq_in_index' => 1, 'Column_name' => 'key', 'Sub_part' => null],
@@ -323,24 +342,24 @@ function buildLegacySchemaTables(string $prefix): array
         $prefix . 'user' => [
             'row_format' => 'Compact',
             'columns' => [
-                'role_id' => ['Field' => 'role_id', 'Type' => 'tinyint(4) unsigned', 'Null' => 'NO', 'Default' => '0', 'Comment' => '对应角色ID'],
-                'info'    => ['Field' => 'info', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => '信息'],
+                'role_id' => ['Field' => 'role_id', 'Type' => 'tinyint(4) unsigned', 'Collation' => null, 'Null' => 'NO', 'Default' => '0', 'Extra' => '', 'Comment' => '对应角色ID'],
+                'info'    => ['Field' => 'info', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '信息'],
             ],
             'indexes' => [],
         ],
         $prefix . 'operation_log' => [
             'row_format' => 'Compact',
             'columns' => [
-                'uid'      => ['Field' => 'uid', 'Type' => 'smallint(6)', 'Null' => 'NO', 'Default' => '0', 'Comment' => '操作帐号ID'],
-                'params'   => ['Field' => 'params', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => '请求参数'],
-                'response' => ['Field' => 'response', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => '响应结果'],
+                'uid'      => ['Field' => 'uid', 'Type' => 'smallint(6)', 'Collation' => null, 'Null' => 'NO', 'Default' => '0', 'Extra' => '', 'Comment' => '操作帐号ID'],
+                'params'   => ['Field' => 'params', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '请求参数'],
+                'response' => ['Field' => 'response', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '响应结果'],
             ],
             'indexes' => [],
         ],
         $prefix . 'module' => [
             'row_format' => 'Compact',
             'columns' => [
-                'module' => ['Field' => 'module', 'Type' => 'varchar(15)', 'Null' => 'NO', 'Default' => null, 'Comment' => '模块'],
+                'module' => ['Field' => 'module', 'Type' => 'varchar(15)', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '模块'],
             ],
             'indexes' => [
                 ['Key_name' => 'PRIMARY', 'Non_unique' => 0, 'Seq_in_index' => 1, 'Column_name' => 'module', 'Sub_part' => null],
@@ -349,38 +368,38 @@ function buildLegacySchemaTables(string $prefix): array
         $prefix . 'email_send_log' => [
             'row_format' => 'Compact',
             'columns' => [
-                'content' => ['Field' => 'content', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => '发送内容'],
+                'content' => ['Field' => 'content', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '发送内容'],
             ],
             'indexes' => [],
         ],
         $prefix . 'kv' => [
             'row_format' => 'Dynamic',
             'columns' => [
-                'value' => ['Field' => 'value', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => ''],
+                'value' => ['Field' => 'value', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => ''],
             ],
             'indexes' => [],
         ],
         $prefix . 'queue_failed_jobs' => [
             'row_format' => 'Compact',
             'columns' => [
-                'connection' => ['Field' => 'connection', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => ''],
-                'queue'      => ['Field' => 'queue', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => ''],
-                'payload'    => ['Field' => 'payload', 'Type' => 'longtext', 'Null' => 'NO', 'Default' => null, 'Comment' => ''],
-                'exception'  => ['Field' => 'exception', 'Type' => 'longtext', 'Null' => 'NO', 'Default' => null, 'Comment' => ''],
+                'connection' => ['Field' => 'connection', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => ''],
+                'queue'      => ['Field' => 'queue', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => ''],
+                'payload'    => ['Field' => 'payload', 'Type' => 'longtext', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => ''],
+                'exception'  => ['Field' => 'exception', 'Type' => 'longtext', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => ''],
             ],
             'indexes' => [],
         ],
         $prefix . 'downloader' => [
             'row_format' => 'Dynamic',
             'columns' => [
-                'downloader_url' => ['Field' => 'downloader_url', 'Type' => 'text', 'Null' => 'NO', 'Default' => null, 'Comment' => '下载链接'],
+                'downloader_url' => ['Field' => 'downloader_url', 'Type' => 'text', 'Collation' => 'utf8mb4_general_ci', 'Null' => 'NO', 'Default' => null, 'Extra' => '', 'Comment' => '下载链接'],
             ],
             'indexes' => [],
         ],
     ];
 }
 
-function createMigrationWithFakeMysql(FakeMysqlMigrationAdapter $fakeAdapter, string $prefix = 'ztb_'): FixSchemaCompatibilityAndColumnWidths
+function createMigrationWithFakeMysql(FakeMysqlMigrationAdapter $fakeAdapter): FixSchemaCompatibilityAndColumnWidths
 {
     $prefixed = new TablePrefixAdapter($fakeAdapter);
     $migration = new FixSchemaCompatibilityAndColumnWidths('test', 20261229020000);
@@ -447,10 +466,18 @@ try {
     assertSchema(strpos($dlStmts[1], 'INSERT IGNORE INTO `ztb_config`') === 0, 'Downloader.sql 第 2 条应替换表前缀');
 
     // =========================================================================
-    // 2. 业务代码联动验证（SQLite 内存库）
+    // 2. 业务代码联动验证（SQLite 内存库，关闭文件日志以兼容只读沙箱）
     // =========================================================================
     $app = new App($tp6Root);
     $app->initialize();
+    Config::set([
+        'default'  => 'null_test',
+        'channels' => [
+            'null_test' => [
+                'type' => 'test',
+            ],
+        ],
+    ], 'log');
 
     Config::set([
         'default'         => 'schema_fix_test',
@@ -458,10 +485,11 @@ try {
         'datetime_format' => 'Y-m-d H:i:s',
         'connections'     => [
             'schema_fix_test' => [
-                'type'          => 'sqlite',
-                'database'      => ':memory:',
-                'prefix'        => '',
-                'fields_strict' => true,
+                'type'            => 'sqlite',
+                'database'        => ':memory:',
+                'prefix'          => '',
+                'fields_strict'   => true,
+                'trigger_sql'     => false,
             ],
         ],
     ], 'database');
@@ -512,6 +540,14 @@ try {
         info TEXT NULL,
         avatar VARCHAR(256) NOT NULL DEFAULT "",
         phone VARCHAR(32) NOT NULL DEFAULT ""
+    )');
+
+    Db::execute('CREATE TABLE config (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        varname VARCHAR(128) NOT NULL UNIQUE,
+        info VARCHAR(255) NOT NULL DEFAULT "",
+        groupid INTEGER NOT NULL DEFAULT 1,
+        value TEXT NULL
     )');
 
     // 2a. DownloaderService::syncDownloadedAttachment 完整保留 45 字节 IPv6，超长截断至 45 字节
@@ -590,14 +626,24 @@ try {
     assertSchemaSame('', $pwRes['data']['info'], 'user.info 为 NULL 时应兜底为空字符串');
     assertSchemaSame(300, (int) $pwRes['data']['role_id'], '大于 255 的 role_id 应能正常读取');
 
+    // 2d. Downloader.sql 配置幂等写入验证（重复执行不报错、不重复插入、不覆盖用户已改配置）
+    $dlConfigInsert = $dlStmts[1];
+    $sqliteInsertIgnore = preg_replace('/^INSERT\s+IGNORE\s+INTO\s+`ztb_config`/i', 'INSERT OR IGNORE INTO `config`', $dlConfigInsert);
+    Db::execute($sqliteInsertIgnore);
+    assertSchemaSame(4, (int) Db::name('config')->count(), '首次执行应写入 4 条 downloader 配置');
+    Db::name('config')->where('varname', 'downloader_timeout')->update(['value' => '999']);
+    Db::execute($sqliteInsertIgnore);
+    assertSchemaSame(4, (int) Db::name('config')->count(), '重复执行 INSERT IGNORE 不应产生重复配置行');
+    assertSchemaSame('999', (string) Db::name('config')->where('varname', 'downloader_timeout')->value('value'), '重复安装绝不可覆盖用户已修改的配置值');
+
     // =========================================================================
     // 3. 幂等迁移 FixSchemaCompatibilityAndColumnWidths 全场景验证
     // =========================================================================
 
-    // 3a. 存量老库完整 up() + 幂等重入 + MySQL 8.0 无显示宽度兼容
+    // 3a. 存量老库完整 up() + 幂等重入 + MySQL 8.0 无显示宽度与无旧 InnoDB 变量兼容
     $fakeA = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
     $fakeA->tables = buildLegacySchemaTables('ztb_');
-    $migA = createMigrationWithFakeMysql($fakeA, 'ztb_');
+    $migA = createMigrationWithFakeMysql($fakeA);
     $migA->up();
 
     assertSchemaSame(11, count($fakeA->executedSql), '11 张老表应合并为 11 条单表 ALTER TABLE 语句');
@@ -639,63 +685,136 @@ try {
     $migA->up();
     assertSchemaSame([], $fakeA->executedSql, '第二次执行 up() 必须完全幂等（0 条 DDL）');
 
-    // MySQL 8.0 无整数显示宽度格式兼容：去掉 (10)/(6) 再次执行 up() 仍应为 0 条 DDL
-    $fakeA->tables['ztb_user_operate_log']['columns']['user_id']['Type'] = 'int unsigned';
-    $fakeA->tables['ztb_operation_log']['columns']['uid']['Type'] = 'int unsigned';
-    $fakeA->tables['ztb_user']['columns']['role_id']['Type'] = 'smallint unsigned';
-    $fakeA->executedSql = [];
-    $migA->up();
-    assertSchemaSame([], $fakeA->executedSql, 'MySQL 8.0 无整数显示宽度元数据下 up() 必须保持幂等（0 条 DDL）');
+    // MySQL 8.0 兼容：无整数显示宽度 + 无 innodb_file_format / innodb_large_prefix
+    $fakeMysql8 = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
+    $fakeMysql8->tables = buildLegacySchemaTables('ztb_');
+    $fakeMysql8->systemVariables['innodb_file_format'] = null;
+    $fakeMysql8->systemVariables['innodb_large_prefix'] = null;
+    $migMysql8 = createMigrationWithFakeMysql($fakeMysql8);
+    $migMysql8->up();
+    assertSchemaSame(11, count($fakeMysql8->executedSql), 'MySQL 8.0 移除旧 InnoDB 变量时 up() 应平滑通过');
 
-    // 3b. 不缩窄已人工扩宽的列，且未安装 downloader 时平滑跳过
-    $fakeB = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
-    $fakeB->tables = buildLegacySchemaTables('ztb_');
-    unset($fakeB->tables['ztb_downloader']);
-    $fakeB->tables['ztb_user_operate_log']['columns']['ip']['Type'] = 'varchar(64)';
-    $fakeB->tables['ztb_operation_log']['columns']['uid']['Type'] = 'bigint unsigned';
-    $fakeB->tables['ztb_email_send_log']['columns']['content']['Type'] = 'longtext';
-    $migB = createMigrationWithFakeMysql($fakeB, 'ztb_');
-    $migB->up();
+    $fakeMysql8->tables['ztb_user_operate_log']['columns']['user_id']['Type'] = 'int unsigned';
+    $fakeMysql8->tables['ztb_operation_log']['columns']['uid']['Type'] = 'int unsigned';
+    $fakeMysql8->tables['ztb_user']['columns']['role_id']['Type'] = 'smallint unsigned';
+    $fakeMysql8->executedSql = [];
+    $migMysql8->up();
+    assertSchemaSame([], $fakeMysql8->executedSql, 'MySQL 8.0 无整数显示宽度元数据下 up() 必须保持幂等（0 条 DDL）');
 
-    $joinedB = implode("\n", $fakeB->executedSql);
-    assertSchema(strpos($joinedB, 'ztb_downloader') === false, '未安装 downloader 表时应安全跳过');
-    assertSchema(strpos($joinedB, '`ip` varchar(45)') === false, '已人工扩宽为 varchar(64) 的 ip 不得被缩窄回 varchar(45)');
-    assertSchema(strpos($joinedB, '`uid` int(10)') === false, '已人工扩宽为 bigint unsigned 的 uid 不得被缩窄回 int(10)');
+    // 3b. 人工扩宽列（含 CHAR(64)、VARCHAR(100)、BIGINT UNSIGNED、INT UNSIGNED、VARCHAR(128)、可空扩宽主键列）完整 up() -> down() 往返绝不缩窄
+    $fakeCustom = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
+    $fakeCustom->tables = buildLegacySchemaTables('ztb_');
+    unset($fakeCustom->tables['ztb_downloader']);
+    $fakeCustom->tables['ztb_user_operate_log']['columns']['ip']['Type'] = 'char(64)';
+    $fakeCustom->tables['ztb_attachment']['columns']['upload_ip']['Type'] = 'varchar(100)';
+    $fakeCustom->tables['ztb_operation_log']['columns']['uid']['Type'] = 'bigint unsigned';
+    $fakeCustom->tables['ztb_user']['columns']['role_id']['Type'] = 'int unsigned';
+    $fakeCustom->tables['ztb_module']['columns']['module']['Type'] = 'varchar(128)';
+    $fakeCustom->tables['ztb_email_send_log']['columns']['content']['Type'] = 'longtext';
+    // 可空且人工扩宽的主键列
+    $fakeCustom->tables['ztb_cron_config']['columns']['key'] = [
+        'Field' => 'key', 'Type' => 'varchar(64)', 'Collation' => 'utf8mb4_unicode_ci', 'Null' => 'YES', 'Default' => '', 'Extra' => '', 'Comment' => '自定义键',
+    ];
+    $fakeCustom->tables['ztb_admin_panel']['columns']['mid'] = [
+        'Field' => 'mid', 'Type' => 'bigint unsigned', 'Collation' => null, 'Null' => 'YES', 'Default' => '0', 'Extra' => '', 'Comment' => '大菜单ID',
+    ];
+    $fakeCustom->tables['ztb_admin_panel']['columns']['userid'] = [
+        'Field' => 'userid', 'Type' => 'int unsigned', 'Collation' => null, 'Null' => 'YES', 'Default' => '0', 'Extra' => '', 'Comment' => '大用户ID',
+    ];
+
+    $migCustom = createMigrationWithFakeMysql($fakeCustom);
+    $migCustom->up();
+
+    $joinedCustomUp = implode("\n", $fakeCustom->executedSql);
+    assertSchema(strpos($joinedCustomUp, 'ztb_downloader') === false, '未安装 downloader 表时应安全跳过');
     assertSchema(
-        strpos($joinedB, "ALTER TABLE `ztb_email_send_log` MODIFY COLUMN `content` longtext NULL COMMENT '发送内容'") !== false,
-        '已人工扩宽为 longtext 的 content 转为可空时应保留 longtext 不降级为 text'
+        strpos($joinedCustomUp, "MODIFY COLUMN `ip` varchar(64) NOT NULL DEFAULT '' COMMENT 'IP'") !== false,
+        '人工扩宽为 char(64) 的 ip 升级为 varchar 时必须保留 64 字符容量而不缩窄为 45'
+    );
+    assertSchema(strpos($joinedCustomUp, '`upload_ip`') === false, '人工扩宽为 varchar(100) 的 upload_ip 不得被修改或缩窄');
+    assertSchema(strpos($joinedCustomUp, '`uid` int(10)') === false, '人工扩宽为 bigint unsigned 的 uid 不得被缩窄回 int(10)');
+    assertSchema(strpos($joinedCustomUp, '`role_id` smallint') === false, '人工扩宽为 int unsigned 的 role_id 不得被缩窄回 smallint');
+    assertSchema(strpos($joinedCustomUp, '`module` varchar(64)') === false, '人工扩宽为 varchar(128) 的 module 不得被缩窄回 varchar(64)');
+    assertSchema(
+        strpos($joinedCustomUp, "MODIFY COLUMN `key` varchar(64) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT '' COMMENT '自定义键'") !== false,
+        '可空人工扩宽主键列 cron_config.key 必须保留 varchar(64) 与原排序规则而不被缩窄为 varchar(32)'
+    );
+    assertSchema(
+        strpos($joinedCustomUp, "MODIFY COLUMN `mid` bigint unsigned NOT NULL DEFAULT '0' COMMENT '大菜单ID'") !== false
+            && strpos($joinedCustomUp, "MODIFY COLUMN `userid` int unsigned NOT NULL DEFAULT '0' COMMENT '大用户ID'") !== false,
+        '可空人工扩宽主键列 admin_panel.mid/userid 必须保留 bigint/int unsigned 而不被缩窄为 mediumint'
+    );
+    assertSchema(
+        strpos($joinedCustomUp, "ALTER TABLE `ztb_email_send_log` MODIFY COLUMN `content` longtext NULL COMMENT '发送内容'") !== false,
+        '人工扩宽为 longtext 的 content 转为可空时应保留 longtext 不降级为 text'
     );
 
-    // 3c. up() Pre-flight 门禁：存在负数 uid 或重复主键行时，在执行任何 DDL 前整体终止
-    $fakeC1 = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
-    $fakeC1->tables = buildLegacySchemaTables('ztb_');
-    $fakeC1->countOverrides['`ztb_operation_log` WHERE `uid` < 0'] = 3;
-    $migC1 = createMigrationWithFakeMysql($fakeC1, 'ztb_');
-    $blockedNegUid = false;
-    try {
-        $migC1->up();
-    } catch (RuntimeException $e) {
-        $blockedNegUid = strpos($e->getMessage(), 'uid < 0') !== false;
-    }
-    assertSchema($blockedNegUid, '存在负数 uid 时 up() 必须抛出 RuntimeException');
-    assertSchemaSame([], $fakeC1->executedSql, 'up() Pre-flight 失败时必须 0 条 DDL 被执行');
+    // 关键回归：对人工扩宽场景继续执行 down()，所有更宽的自定义字段都不得被缩回旧窄宽度！
+    $fakeCustom->executedSql = [];
+    $migCustom->down();
+    $joinedCustomDown = implode("\n", $fakeCustom->executedSql);
+    assertSchema(strpos($joinedCustomDown, '`upload_ip`') === false, 'down() 绝不可将人工扩宽的 upload_ip varchar(100) 缩回 varchar(16)');
+    assertSchema(strpos($joinedCustomDown, '`ip`') === false, 'down() 绝不可将由 char(64) 升级的 ip varchar(64) 缩回 char(20)');
+    assertSchema(strpos($joinedCustomDown, '`uid`') === false, 'down() 绝不可将人工扩宽的 uid bigint unsigned 缩回 smallint(6)');
+    assertSchema(strpos($joinedCustomDown, '`role_id`') === false, 'down() 绝不可将人工扩宽的 role_id int unsigned 缩回 tinyint(4)');
+    assertSchema(strpos($joinedCustomDown, '`module`') === false, 'down() 绝不可将人工扩宽的 module varchar(128) 缩回 varchar(15)');
+    assertSchemaSame('varchar(100)', $fakeCustom->tables['ztb_attachment']['columns']['upload_ip']['Type'], '往返后 upload_ip 仍为 varchar(100)');
+    assertSchemaSame('bigint unsigned', $fakeCustom->tables['ztb_operation_log']['columns']['uid']['Type'], '往返后 uid 仍为 bigint unsigned');
+    assertSchemaSame('varchar(128)', $fakeCustom->tables['ztb_module']['columns']['module']['Type'], '往返后 module 仍为 varchar(128)');
 
-    $fakeC2 = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
-    $fakeC2->tables = buildLegacySchemaTables('ztb_');
-    $fakeC2->countOverrides['FROM `ztb_admin_panel` GROUP BY `mid`, `userid`'] = 2;
-    $migC2 = createMigrationWithFakeMysql($fakeC2, 'ztb_');
-    $blockedDupPk = false;
-    try {
-        $migC2->up();
-    } catch (RuntimeException $e) {
-        $blockedDupPk = strpos($e->getMessage(), '重复主键记录') !== false;
-    }
-    assertSchema($blockedDupPk, 'admin_panel 存在重复主键行时 up() 必须拒绝执行');
-    assertSchemaSame([], $fakeC2->executedSql, 'admin_panel Pre-flight 失败时必须 0 条 DDL 被执行');
+    // 3c. up() Pre-flight 门禁：负数 uid / 重复主键 / 非法列类型 / MySQL 5.6 不支持 DYNAMIC 配置 -> 0 条 DDL 执行
+    $upGuardCases = [
+        '负数 uid' => [
+            'setup'  => static function (FakeMysqlMigrationAdapter $f): void {
+                $f->countOverrides['`ztb_operation_log` WHERE `uid` < 0'] = 3;
+            },
+            'expect' => 'uid < 0',
+        ],
+        'admin_panel 重复主键' => [
+            'setup'  => static function (FakeMysqlMigrationAdapter $f): void {
+                $f->countOverrides['FROM `ztb_admin_panel` GROUP BY `mid`, `userid`'] = 2;
+            },
+            'expect' => '重复主键记录',
+        ],
+        '非字符类型 ip' => [
+            'setup'  => static function (FakeMysqlMigrationAdapter $f): void {
+                $f->tables['ztb_user_operate_log']['columns']['ip']['Type'] = 'varbinary(16)';
+            },
+            'expect' => '非 CHAR/VARCHAR 类型',
+        ],
+        'MySQL 5.6 Antelope + large_prefix=OFF' => [
+            'setup'  => static function (FakeMysqlMigrationAdapter $f): void {
+                $f->systemVariables['innodb_file_format'] = 'Antelope';
+                $f->systemVariables['innodb_large_prefix'] = 'OFF';
+            },
+            'expect' => 'innodb_file_format=Antelope',
+        ],
+        'innodb_file_per_table=OFF' => [
+            'setup'  => static function (FakeMysqlMigrationAdapter $f): void {
+                $f->systemVariables['innodb_file_per_table'] = 'OFF';
+            },
+            'expect' => 'innodb_file_per_table=OFF',
+        ],
+    ];
+    foreach ($upGuardCases as $caseName => $cfg) {
+        $fakeUpGuard = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
+        $fakeUpGuard->tables = buildLegacySchemaTables('ztb_');
+        ($cfg['setup'])($fakeUpGuard);
+        $migUpGuard = createMigrationWithFakeMysql($fakeUpGuard);
 
-    // 3d. down() 无损回滚 + 幂等 + 不回退 attachment.ROW_FORMAT
+        $blocked = false;
+        try {
+            $migUpGuard->up();
+        } catch (RuntimeException $e) {
+            $blocked = strpos($e->getMessage(), $cfg['expect']) !== false;
+        }
+        assertSchema($blocked, "up() Pre-flight 场景 [{$caseName}] 必须抛出包含 {$cfg['expect']} 的异常");
+        assertSchemaSame([], $fakeUpGuard->executedSql, "up() Pre-flight 场景 [{$caseName}] 失败时必须 0 条 DDL 被执行");
+    }
+
+    // 3d. 标准老库 down() 无损回滚 + 幂等 + 不回退 attachment.ROW_FORMAT
     $fakeA->executedSql = [];
-    $fakeA->throwOnSqlRequirePrimaryKey = true; // 模拟 MySQL 5.6/5.7 无该系统变量
+    $fakeA->systemVariables['sql_require_primary_key'] = null; // 模拟 MySQL 5.6/5.7 无该系统变量
     $migA->down();
 
     assertSchemaSame(11, count($fakeA->executedSql), 'down() 应逐表还原 11 张表');
@@ -716,42 +835,47 @@ try {
     $migA->down();
     assertSchemaSame([], $fakeA->executedSql, '第二次执行 down() 必须幂等（0 条 DDL）');
 
-    // 3e. down() 有损回滚与 sql_require_primary_key=ON 全量前置门禁（均须 0 条 DDL 执行）
+    // 3e. down() 有损回滚、sql_require_primary_key=ON 与系统变量查询异常全量前置门禁（均须 0 条 DDL 执行）
     $downGuardCases = [
         'IPv6 超长 upload_ip' => [
             'override' => ['`ztb_attachment` WHERE CHAR_LENGTH(`upload_ip`) > 16' => 1],
-            'reqPk'    => false,
+            'reqPk'    => '0',
             'expect'   => 'upload_ip',
         ],
         'role_id > 255' => [
             'override' => ['`ztb_user` WHERE `role_id` > 255' => 2],
-            'reqPk'    => false,
+            'reqPk'    => '0',
             'expect'   => 'role_id',
         ],
         'user.info IS NULL' => [
             'override' => ['`ztb_user` WHERE `info` IS NULL' => 5],
-            'reqPk'    => false,
+            'reqPk'    => '0',
             'expect'   => 'info 为 NULL',
         ],
         'module 长度 > 15' => [
             'override' => ['`ztb_module` WHERE CHAR_LENGTH(`module`) > 15' => 1],
-            'reqPk'    => false,
+            'reqPk'    => '0',
             'expect'   => 'module 记录',
         ],
         'sql_require_primary_key=ON' => [
             'override' => [],
-            'reqPk'    => true,
+            'reqPk'    => '1',
             'expect'   => 'sql_require_primary_key=ON',
+        ],
+        '系统变量查询遇到连接/权限异常不误判为关闭' => [
+            'override' => [],
+            'reqPk'    => new RuntimeException('SQLSTATE[HY000]: General error: 2006 MySQL server has gone away'),
+            'expect'   => 'MySQL server has gone away',
         ],
     ];
     foreach ($downGuardCases as $caseName => $cfg) {
         $fakeGuard = new FakeMysqlMigrationAdapter(['table_prefix' => 'ztb_']);
         $fakeGuard->tables = buildLegacySchemaTables('ztb_');
-        $migGuard = createMigrationWithFakeMysql($fakeGuard, 'ztb_');
+        $migGuard = createMigrationWithFakeMysql($fakeGuard);
         $migGuard->up();
         $fakeGuard->executedSql = [];
         $fakeGuard->countOverrides = $cfg['override'];
-        $fakeGuard->sqlRequirePrimaryKey = $cfg['reqPk'];
+        $fakeGuard->systemVariables['sql_require_primary_key'] = $cfg['reqPk'];
 
         $blocked = false;
         try {

@@ -8,15 +8,15 @@ use think\migration\Migrator;
 /**
  * 修复存量库表结构兼容性与字段宽度问题（对应 Issue #216）：
  * 1. IPv6 扩容：user_operate_log.ip 与 attachment.upload_ip 扩宽至 varchar(45)；
- * 2. MySQL 5.6 索引键长兼容：为 attachment 表设置 ROW_FORMAT=DYNAMIC；
+ * 2. MySQL 5.6 索引键长兼容：为 attachment 表设置 ROW_FORMAT=DYNAMIC（含旧版 MySQL InnoDB 配置前置校验）；
  * 3. 无主键表补齐主键：为 admin_panel 与 cron_config 增设 PRIMARY KEY（原子替换冗余 UNIQUE KEY）；
  * 4. 关联列对齐扩容：user.role_id -> smallint(6) unsigned；operation_log.uid 与 user_operate_log.user_id -> int(10) unsigned；module.module -> varchar(64)；
  * 5. Strict Mode 兼容：将 operation_log / user / email_send_log / kv / queue_failed_jobs / downloader 中多处 TEXT/LONGTEXT NOT NULL 调整为可空。
  *
  * 特点：
  * - up() / down() 均采用「全量 Pre-flight 校验 → 同表合并单条 ALTER TABLE」策略，幂等可重入；
- * - up() 绝不缩窄已被人工扩宽的列，且在转换 UNSIGNED / PRIMARY KEY 前先校验无负数、NULL 或重复键；
- * - down() 绝不执行有损回滚（检测到超长/越界/NULL 数据或 sql_require_primary_key=ON 时在任何 DDL 执行前整体拒绝）。
+ * - up() 绝不缩窄已被人工扩宽的列（含 CHAR/VARCHAR、整型与可空主键列），在转换 UNSIGNED / PRIMARY KEY / ROW_FORMAT=DYNAMIC 前先完成全量数据与实例配置校验；
+ * - down() 仅回滚精确匹配本迁移目标定义的列，绝不覆盖人工扩宽结构；检测到超长/越界/NULL 数据或 sql_require_primary_key=ON 时在任何 DDL 执行前整体拒绝。
  */
 class FixSchemaCompatibilityAndColumnWidths extends Migrator
 {
@@ -48,6 +48,25 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
      * 文本类型集合
      */
     private const TEXT_TYPES = ['tinytext', 'text', 'mediumtext', 'longtext'];
+
+    /**
+     * 不允许直接设为主键（无前缀长度）的大对象/非标量列类型
+     */
+    private const UNSUPPORTED_PK_TYPES = [
+        'tinytext',
+        'text',
+        'mediumtext',
+        'longtext',
+        'tinyblob',
+        'blob',
+        'mediumblob',
+        'longblob',
+        'json',
+        'geometry',
+        'point',
+        'linestring',
+        'polygon',
+    ];
 
     /**
      * 需要兼容 Strict Mode 调整为可空的 TEXT/LONGTEXT 字段定义
@@ -85,17 +104,10 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
         'admin_panel' => [
             'columns'     => ['mid', 'userid'],
             'unique_name' => 'userid',
-            'column_defs' => [
-                'mid'    => "mediumint(8) unsigned NOT NULL DEFAULT '0' COMMENT '菜单ID'",
-                'userid' => "mediumint(8) unsigned NOT NULL DEFAULT '0' COMMENT '用户ID'",
-            ],
         ],
         'cron_config' => [
             'columns'     => ['key'],
             'unique_name' => 'key',
-            'column_defs' => [
-                'key' => "varchar(32) NOT NULL DEFAULT '' COMMENT '键'",
-            ],
         ],
     ];
 
@@ -158,6 +170,8 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
 
             $rowFormat = $this->fetchTableRowFormat($physicalTable);
             if ($rowFormat === null || strtolower($rowFormat) !== 'dynamic') {
+                // 针对 MySQL 5.6/5.7 早期配置前置校验 InnoDB DYNAMIC 与大索引前缀支持，不满足时在首条 DDL 前终止
+                $this->checkMysqlDynamicRowFormatSupport($physicalTable, $preflightErrors);
                 // ROW_FORMAT=DYNAMIC 置于最前，确保 MySQL 5.6 重建索引时立即可容纳超 767B 组合索引
                 $clauses[] = 'ROW_FORMAT=DYNAMIC';
             }
@@ -182,7 +196,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 3. admin_panel & cron_config: 补齐 PRIMARY KEY（原子替换冗余 UNIQUE KEY）
+        // 3. admin_panel & cron_config: 补齐 PRIMARY KEY（原子替换冗余 UNIQUE KEY，且保留存量列类型与宽度）
         foreach (self::PRIMARY_KEY_TARGETS as $logicalTable => $pkConfig) {
             if (!$this->hasTable($logicalTable)) {
                 continue;
@@ -195,7 +209,6 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
                 $columns,
                 $indexes,
                 $pkConfig['columns'],
-                $pkConfig['column_defs'],
                 $preflightErrors
             );
             if (!empty($clauses)) {
@@ -294,10 +307,10 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 全量 Pre-flight 门禁：任一表存在阻塞数据时，在执行任何 DDL 前整体终止
+        // 全量 Pre-flight 门禁：任一表存在阻塞数据或实例配置不兼容时，在执行任何 DDL 前整体终止
         if (!empty($preflightErrors)) {
             throw new \RuntimeException(
-                "升级迁移前置数据校验未通过，未执行任何表结构变更：\n- " . implode("\n- ", $preflightErrors)
+                "升级迁移前置校验未通过，未执行任何表结构变更：\n- " . implode("\n- ", $preflightErrors)
             );
         }
 
@@ -309,7 +322,9 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     /**
      * 安全回滚迁移（先全量校验绝无有损数据与 sql_require_primary_key 冲突后再执行 DDL）
      *
-     * 注：attachment 表保留 ROW_FORMAT=DYNAMIC，不回退为 COMPACT（避免 MySQL 5.6 触发 767 字节索引超长报错）。
+     * 注：
+     * - 仅回滚精确匹配本迁移目标类型的列，跳过已被人工扩宽为更大容量（如 varchar(100)、bigint unsigned）的自定义结构；
+     * - attachment 表保留 ROW_FORMAT=DYNAMIC，不回退为 COMPACT（避免 MySQL 5.6 触发 767 字节索引超长报错）。
      *
      * @return void
      */
@@ -356,13 +371,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             $preflightErrors[] = '当前数据库开启了 sql_require_primary_key=ON，拒绝移除 admin_panel / cron_config 主键';
         }
 
-        // 2. user_operate_log: user_id -> smallint(6) NOT NULL, ip -> char(20) NOT NULL DEFAULT ''
+        // 2. user_operate_log: 仅当精确匹配本迁移目标定义（int unsigned / varchar(45)）时回滚，跳过人工扩宽结构
         if ($this->hasTable('user_operate_log')) {
             $physicalTable = $this->resolvePhysicalTableName('user_operate_log');
             $columns = $this->fetchTableColumns($physicalTable);
             $clauses = [];
 
-            if (isset($columns['user_id']) && !$this->isExactSignedInt($columns['user_id'], 'smallint')) {
+            if (isset($columns['user_id']) && $this->isExactUnsignedInt($columns['user_id'], 'int')) {
                 $outOfRange = $this->countRowsWhere(
                     $physicalTable,
                     $this->quoteIdentifier('user_id') . ' > 32767 OR ' . $this->quoteIdentifier('user_id') . ' < -32768'
@@ -373,7 +388,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
                     $clauses[] = "MODIFY COLUMN `user_id` smallint(6) NOT NULL COMMENT '操作帐号ID'";
                 }
             }
-            if (isset($columns['ip']) && !$this->isExactChar($columns['ip'], 20)) {
+            if (isset($columns['ip']) && $this->isExactVarchar($columns['ip'], 45)) {
                 $overLong = $this->countRowsWhere($physicalTable, 'CHAR_LENGTH(' . $this->quoteIdentifier('ip') . ') > 20');
                 if ($overLong > 0) {
                     $preflightErrors[] = "表 {$physicalTable} 存在 {$overLong} 条长度超过 20 字符的 ip 记录，拒绝有损回滚";
@@ -387,13 +402,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 3. attachment: upload_ip -> varchar(16) NOT NULL DEFAULT ''（保留 ROW_FORMAT=DYNAMIC）
+        // 3. attachment: 仅当精确匹配 varchar(45) 时回滚为 varchar(16)（保留 ROW_FORMAT=DYNAMIC，跳过人工扩宽如 varchar(100)）
         if ($this->hasTable('attachment')) {
             $physicalTable = $this->resolvePhysicalTableName('attachment');
             $columns = $this->fetchTableColumns($physicalTable);
             $clauses = [];
 
-            if (isset($columns['upload_ip']) && !$this->isExactVarchar($columns['upload_ip'], 16)) {
+            if (isset($columns['upload_ip']) && $this->isExactVarchar($columns['upload_ip'], 45)) {
                 $overLong = $this->countRowsWhere($physicalTable, 'CHAR_LENGTH(' . $this->quoteIdentifier('upload_ip') . ') > 16');
                 if ($overLong > 0) {
                     $preflightErrors[] = "表 {$physicalTable} 存在 {$overLong} 条长度超过 16 字符的 upload_ip 记录，拒绝有损回滚";
@@ -407,13 +422,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 4. user: role_id -> tinyint(4) unsigned NOT NULL DEFAULT '0', info -> text NOT NULL
+        // 4. user: 仅当 role_id 精确匹配 smallint unsigned 时回滚为 tinyint(4) unsigned
         if ($this->hasTable('user')) {
             $physicalTable = $this->resolvePhysicalTableName('user');
             $columns = $this->fetchTableColumns($physicalTable);
             $clauses = [];
 
-            if (isset($columns['role_id']) && !$this->isExactUnsignedInt($columns['role_id'], 'tinyint')) {
+            if (isset($columns['role_id']) && $this->isExactUnsignedInt($columns['role_id'], 'smallint')) {
                 $outOfRange = $this->countRowsWhere(
                     $physicalTable,
                     $this->quoteIdentifier('role_id') . ' > 255 OR ' . $this->quoteIdentifier('role_id') . ' < 0'
@@ -431,13 +446,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 5. operation_log: uid -> smallint(6) NOT NULL DEFAULT '0', params/response -> text NOT NULL
+        // 5. operation_log: 仅当 uid 精确匹配 int unsigned 时回滚为 smallint(6)
         if ($this->hasTable('operation_log')) {
             $physicalTable = $this->resolvePhysicalTableName('operation_log');
             $columns = $this->fetchTableColumns($physicalTable);
             $clauses = [];
 
-            if (isset($columns['uid']) && !$this->isExactSignedInt($columns['uid'], 'smallint')) {
+            if (isset($columns['uid']) && $this->isExactUnsignedInt($columns['uid'], 'int')) {
                 $outOfRange = $this->countRowsWhere(
                     $physicalTable,
                     $this->quoteIdentifier('uid') . ' > 32767 OR ' . $this->quoteIdentifier('uid') . ' < -32768'
@@ -455,13 +470,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        // 6. module: module -> varchar(15) NOT NULL
+        // 6. module: 仅当 module 精确匹配 varchar(64) 时回滚为 varchar(15)
         if ($this->hasTable('module')) {
             $physicalTable = $this->resolvePhysicalTableName('module');
             $columns = $this->fetchTableColumns($physicalTable);
             $clauses = [];
 
-            if (isset($columns['module']) && !$this->isExactVarchar($columns['module'], 15)) {
+            if (isset($columns['module']) && $this->isExactVarchar($columns['module'], 64)) {
                 $overLong = $this->countRowsWhere($physicalTable, 'CHAR_LENGTH(' . $this->quoteIdentifier('module') . ') > 15');
                 if ($overLong > 0) {
                     $preflightErrors[] = "表 {$physicalTable} 存在 {$overLong} 条长度超过 15 字符的 module 记录，拒绝有损回滚";
@@ -500,6 +515,42 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
+     * 前置校验当前 MySQL 实例是否支持 InnoDB ROW_FORMAT=DYNAMIC 与大索引前缀（兼容 MySQL 5.6/5.7/8.0）
+     *
+     * MySQL 5.6/5.7 早期默认 innodb_file_format=Antelope、innodb_large_prefix=OFF；
+     * MySQL 8.0 已移除这两个变量并原生默认支持 DYNAMIC 大索引前缀，遇到未知系统变量时自动跳过。
+     *
+     * @param string $physicalTable
+     * @param array  $preflightErrors
+     * @return void
+     */
+    protected function checkMysqlDynamicRowFormatSupport(string $physicalTable, array &$preflightErrors): void
+    {
+        $issues = [];
+
+        $filePerTable = $this->fetchMysqlSystemVariable('innodb_file_per_table');
+        if ($filePerTable !== null && !$this->isMysqlFlagEnabled($filePerTable)) {
+            $issues[] = "innodb_file_per_table={$filePerTable}（需开启 ON）";
+        }
+
+        $fileFormat = $this->fetchMysqlSystemVariable('innodb_file_format');
+        if ($fileFormat !== null && strtolower(trim($fileFormat)) !== 'barracuda') {
+            $issues[] = "innodb_file_format={$fileFormat}（需设置为 Barracuda）";
+        }
+
+        $largePrefix = $this->fetchMysqlSystemVariable('innodb_large_prefix');
+        if ($largePrefix !== null && !$this->isMysqlFlagEnabled($largePrefix)) {
+            $issues[] = "innodb_large_prefix={$largePrefix}（需开启 ON）";
+        }
+
+        if (!empty($issues)) {
+            $preflightErrors[] = "表 {$physicalTable} 升级为 ROW_FORMAT=DYNAMIC 前置环境不满足："
+                . implode('、', $issues)
+                . '；请在 my.cnf 开启 innodb_file_per_table=ON、innodb_file_format=Barracuda、innodb_large_prefix=ON 后重试迁移';
+        }
+    }
+
+    /**
      * 规划无符号整数列升级子句（幂等且不缩窄更宽类型）
      *
      * @param string $physicalTable
@@ -519,8 +570,13 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
         array &$preflightErrors
     ): ?string {
         $baseType = $meta['base_type'];
+        if (!isset(self::INT_TYPE_RANK[$baseType])) {
+            $preflightErrors[] = "表 {$physicalTable} 的列 {$columnName} 当前类型为 {$meta['raw_type']}，非整数类型无法安全转为无符号整型";
+            return null;
+        }
+
         $targetRank = self::INT_TYPE_RANK[$minBaseType] ?? 4;
-        $currentRank = self::INT_TYPE_RANK[$baseType] ?? 0;
+        $currentRank = self::INT_TYPE_RANK[$baseType];
 
         if ($currentRank >= $targetRank
             && $meta['unsigned'] === true
@@ -556,7 +612,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
-     * 规划 VARCHAR 列扩容子句（幂等且不缩窄更宽列）
+     * 规划 VARCHAR 列扩容子句（幂等且不缩窄更宽的 VARCHAR / CHAR / TEXT 列）
      *
      * @param string $physicalTable
      * @param string $columnName
@@ -584,6 +640,12 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             return null;
         }
 
+        // 仅允许从 varchar / char 升级，拒绝盲目覆盖其他未知列类型
+        if ($baseType !== 'varchar' && $baseType !== 'char') {
+            $preflightErrors[] = "表 {$physicalTable} 的列 {$columnName} 当前类型为 {$meta['raw_type']}，非 CHAR/VARCHAR 类型无法安全转为 VARCHAR";
+            return null;
+        }
+
         $defaultOk = !$withEmptyDefault || ($meta['default'] !== null && (string) $meta['default'] === '');
         if ($baseType === 'varchar' && $length >= $minLength && $meta['nullable'] === false && $defaultOk) {
             return null;
@@ -596,7 +658,8 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             }
         }
 
-        $targetLength = ($baseType === 'varchar' && $length > $minLength) ? $length : $minLength;
+        // 对 char 与 varchar 均取原长度与目标长度的最大值，绝不缩窄人工扩宽的 char(64) 等字段
+        $targetLength = max($minLength, $length);
         $defaultClause = $withEmptyDefault ? " DEFAULT ''" : '';
         $finalComment = $meta['comment'] !== '' ? $meta['comment'] : $comment;
 
@@ -606,13 +669,12 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
-     * 规划无主键表增设主键的子句（幂等；若存在等价冗余 UNIQUE KEY 则单条 ALTER 原子替换）
+     * 规划无主键表增设主键的子句（幂等；保留存量可空主键列原始类型/排序规则；单条 ALTER 原子替换冗余 UNIQUE KEY）
      *
      * @param string $physicalTable
      * @param array  $columns
      * @param array  $indexes
      * @param array  $pkColumns
-     * @param array  $columnDefs
      * @param array  $preflightErrors
      * @return array
      */
@@ -621,7 +683,6 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
         array $columns,
         array $indexes,
         array $pkColumns,
-        array $columnDefs,
         array &$preflightErrors
     ): array {
         if (isset($indexes['PRIMARY'])) {
@@ -634,12 +695,20 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
                 $preflightErrors[] = "表 {$physicalTable} 缺少目标主键列 {$pkCol}";
                 return [];
             }
-            if ($columns[$pkCol]['nullable'] === true) {
+            $colMeta = $columns[$pkCol];
+            if (in_array($colMeta['base_type'], self::UNSUPPORTED_PK_TYPES, true)) {
+                $preflightErrors[] = "表 {$physicalTable} 的目标主键列 {$pkCol} 类型为 {$colMeta['raw_type']}，无法直接作为 PRIMARY KEY";
+                continue;
+            }
+            if ($colMeta['nullable'] === true) {
                 $nullCount = $this->countRowsWhere($physicalTable, $this->quoteIdentifier($pkCol) . ' IS NULL');
                 if ($nullCount > 0) {
                     $preflightErrors[] = "表 {$physicalTable} 存在 {$nullCount} 条 {$pkCol} 为 NULL 的记录，无法设为主键";
-                } elseif (isset($columnDefs[$pkCol])) {
-                    $clauses[] = 'MODIFY COLUMN ' . $this->quoteIdentifier($pkCol) . ' ' . $columnDefs[$pkCol];
+                } else {
+                    $notNullClause = $this->buildPreserveTypeNotNullClause($physicalTable, $pkCol, $colMeta, $preflightErrors);
+                    if ($notNullClause !== null) {
+                        $clauses[] = $notNullClause;
+                    }
                 }
             }
         }
@@ -667,6 +736,60 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
 
         $clauses[] = 'ADD PRIMARY KEY (' . $groupBySql . ')';
         return $clauses;
+    }
+
+    /**
+     * 基于存量列元数据构造无损 NOT NULL 子句（保留原有列类型、长度、符号、排序规则、默认值、EXTRA 与注释）
+     *
+     * @param string $physicalTable
+     * @param string $columnName
+     * @param array  $meta
+     * @param array  $preflightErrors
+     * @return string|null
+     */
+    protected function buildPreserveTypeNotNullClause(
+        string $physicalTable,
+        string $columnName,
+        array $meta,
+        array &$preflightErrors
+    ): ?string {
+        $rawType = trim((string) ($meta['raw_type'] ?? ''));
+        if ($rawType === '') {
+            $preflightErrors[] = "表 {$physicalTable} 的列 {$columnName} 缺少列类型定义，无法安全转换为 NOT NULL";
+            return null;
+        }
+
+        $parts = [
+            'MODIFY COLUMN ' . $this->quoteIdentifier($columnName),
+            $rawType,
+        ];
+
+        $collation = trim((string) ($meta['collation'] ?? ''));
+        if ($collation !== '') {
+            if (preg_match('/^[A-Za-z0-9_]+$/', $collation) !== 1) {
+                $preflightErrors[] = "表 {$physicalTable} 的列 {$columnName} 排序规则 {$collation} 格式异常，拒绝转换";
+                return null;
+            }
+            $parts[] = 'COLLATE ' . $collation;
+        }
+
+        $parts[] = 'NOT NULL';
+
+        if ($meta['default'] !== null) {
+            $parts[] = "DEFAULT '" . $this->escapeSqlString((string) $meta['default']) . "'";
+        }
+
+        $extra = trim((string) ($meta['extra'] ?? ''));
+        if ($extra !== '' && stripos($extra, 'DEFAULT_GENERATED') === false) {
+            $parts[] = $extra;
+        }
+
+        $commentClause = ltrim($this->formatCommentClause((string) ($meta['comment'] ?? '')));
+        if ($commentClause !== '') {
+            $parts[] = $commentClause;
+        }
+
+        return implode(' ', $parts);
     }
 
     /**
@@ -700,7 +823,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
-     * 规划将可空 TEXT/LONGTEXT 回滚为 NOT NULL（存在 NULL 数据时写入预检错误拒绝有损回滚）
+     * 规划将可空 TEXT/LONGTEXT 回滚为 NOT NULL（保留当前文本类型；存在 NULL 数据时写入预检错误拒绝有损回滚）
      *
      * @param string $physicalTable
      * @param string $logicalTable
@@ -831,6 +954,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
             $rawType = (string) ($row['Type'] ?? $row['type'] ?? '');
             $parsed = $this->parseColumnType($rawType);
             $nullFlag = strtoupper((string) ($row['Null'] ?? $row['null'] ?? 'NO'));
+            $collation = $row['Collation'] ?? $row['collation'] ?? null;
             $columns[$field] = [
                 'name'      => $field,
                 'raw_type'  => $rawType,
@@ -839,6 +963,8 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
                 'unsigned'  => $parsed['unsigned'],
                 'nullable'  => $nullFlag === 'YES',
                 'default'   => array_key_exists('Default', $row) ? $row['Default'] : ($row['default'] ?? null),
+                'collation' => $collation !== null ? (string) $collation : '',
+                'extra'     => (string) ($row['Extra'] ?? $row['extra'] ?? ''),
                 'comment'   => (string) ($row['Comment'] ?? $row['comment'] ?? ''),
             ];
         }
@@ -849,7 +975,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
      * 读取表的所有索引元数据（按 Key_name 分组并按 Seq_in_index 排序）
      *
      * @param string $physicalTable
-     * @return array<string, array{unique: bool, columns: string[]}>
+     * @return array<string, array{unique: bool, has_prefix: bool, columns: string[]}>
      */
     protected function fetchTableIndexes(string $physicalTable): array
     {
@@ -908,27 +1034,79 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
+     * 查询 MySQL 系统变量值；仅在明确为「未知系统变量（ER_UNKNOWN_SYSTEM_VARIABLE / 1193）」时返回 null，其余异常向上抛出
+     *
+     * @param string $varName 系统变量名
+     * @return string|null
+     */
+    protected function fetchMysqlSystemVariable(string $varName): ?string
+    {
+        if (preg_match('/^[a-z0-9_]+$/i', $varName) !== 1) {
+            throw new \InvalidArgumentException("非法的系统变量名: {$varName}");
+        }
+        try {
+            $row = $this->fetchRow("SELECT @@{$varName} AS val");
+        } catch (\Throwable $e) {
+            if ($this->isUnknownSystemVariableException($e)) {
+                return null;
+            }
+            throw $e;
+        }
+        if (!is_array($row) || !array_key_exists('val', $row) && !array_key_exists('VAL', $row)) {
+            return null;
+        }
+        $val = $row['val'] ?? $row['VAL'] ?? null;
+        return $val !== null ? (string) $val : null;
+    }
+
+    /**
+     * 判断异常是否为 MySQL 未知系统变量错误（错误码 1193 / Unknown system variable）
+     *
+     * @param \Throwable $e
+     * @return bool
+     */
+    protected function isUnknownSystemVariableException(\Throwable $e): bool
+    {
+        $msg = $e->getMessage();
+        if (stripos($msg, 'Unknown system variable') !== false) {
+            return true;
+        }
+        if (strpos($msg, '1193') !== false && stripos($msg, 'variable') !== false) {
+            return true;
+        }
+        if ((int) $e->getCode() === 1193) {
+            return true;
+        }
+        if ($e instanceof \PDOException && is_array($e->errorInfo) && (int) ($e->errorInfo[1] ?? 0) === 1193) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 判断 MySQL 布尔开关变量是否处于开启状态
+     *
+     * @param string $value
+     * @return bool
+     */
+    protected function isMysqlFlagEnabled(string $value): bool
+    {
+        $lower = strtolower(trim($value));
+        return $lower === '1' || $lower === 'on' || $lower === 'true';
+    }
+
+    /**
      * 检测当前数据库会话/实例是否开启了 sql_require_primary_key
      *
      * @return bool
      */
     protected function isSqlRequirePrimaryKeyEnabled(): bool
     {
-        try {
-            $row = $this->fetchRow('SELECT @@sql_require_primary_key AS val');
-            if (!is_array($row)) {
-                return false;
-            }
-            $val = $row['val'] ?? $row['VAL'] ?? null;
-            if (is_string($val)) {
-                $lower = strtolower(trim($val));
-                return $lower === '1' || $lower === 'on' || $lower === 'true';
-            }
-            return (int) $val === 1;
-        } catch (\Throwable $e) {
-            // MySQL 5.6/5.7 不存在 sql_require_primary_key 系统变量，按关闭处理
+        $val = $this->fetchMysqlSystemVariable('sql_require_primary_key');
+        if ($val === null) {
             return false;
         }
+        return $this->isMysqlFlagEnabled($val);
     }
 
     /**
@@ -973,19 +1151,7 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
     }
 
     /**
-     * 判断列是否精确为有符号指定整型
-     *
-     * @param array  $meta
-     * @param string $baseType
-     * @return bool
-     */
-    protected function isExactSignedInt(array $meta, string $baseType): bool
-    {
-        return $meta['base_type'] === $baseType && $meta['unsigned'] === false && $meta['nullable'] === false;
-    }
-
-    /**
-     * 判断列是否精确为无符号指定整型
+     * 判断列是否精确为无符号指定整型（兼容 int / integer 同义）
      *
      * @param array  $meta
      * @param string $baseType
@@ -993,19 +1159,9 @@ class FixSchemaCompatibilityAndColumnWidths extends Migrator
      */
     protected function isExactUnsignedInt(array $meta, string $baseType): bool
     {
-        return $meta['base_type'] === $baseType && $meta['unsigned'] === true && $meta['nullable'] === false;
-    }
-
-    /**
-     * 判断列是否精确为指定长度 CHAR NOT NULL
-     *
-     * @param array $meta
-     * @param int   $length
-     * @return bool
-     */
-    protected function isExactChar(array $meta, int $length): bool
-    {
-        return $meta['base_type'] === 'char' && (int) ($meta['length'] ?? 0) === $length && $meta['nullable'] === false;
+        $actual = $meta['base_type'] === 'integer' ? 'int' : $meta['base_type'];
+        $expected = $baseType === 'integer' ? 'int' : $baseType;
+        return $actual === $expected && $meta['unsigned'] === true && $meta['nullable'] === false;
     }
 
     /**
