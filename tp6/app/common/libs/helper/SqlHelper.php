@@ -206,9 +206,16 @@ class SqlHelper
         $tokens = self::tokenize($sql);
         $count = count($tokens);
         $replacements = [];
-        $replacedTableNames = [];     // 收集当前语句中被替换掉的原始裸表名（小写），如 'cms_a' => true
-        $unaliasedTables = [];        // 至少有一次未显式声明异名别名的原始表名（小写）
-        $sameNameAliasedTables = [];  // 声明了同名显式别名（如 FROM cms_a AS cms_a）的原始表名（小写）
+        $queryScopes = [
+            0 => [
+                'parent' => null,
+                'unaliased' => [],
+                'sameNameAliased' => [],
+            ],
+        ];
+        $nextQueryId = 1;
+        $hasAnyUnaliased = false;
+        $tokenQueryIds = [];
         $schemaTokenIndices = [];     // 第一遍识别出的 schema token 索引（避免第二遍误替换库名）
 
         $skipKeywords = [
@@ -217,7 +224,7 @@ class SqlHelper
         ];
         $tableListEndKeywords = [
             'WHERE', 'SET', 'VALUES', 'VALUE', 'SELECT', 'GROUP', 'ORDER',
-            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'FOR', 'INTO', 'PARTITION', 'LOCK',
+            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'INTERSECT', 'EXCEPT', 'FOR', 'INTO', 'PARTITION', 'LOCK',
             'INDEX', 'KEY', 'PRIMARY', 'UNIQUE', 'FULLTEXT', 'SPATIAL', 'CONSTRAINT',
             'RETURNING', 'WINDOW',
         ];
@@ -225,7 +232,7 @@ class SqlHelper
         $aliasStopKeywords = [
             'WHERE', 'SET', 'VALUES', 'VALUE', 'SELECT', 'JOIN', 'INNER', 'LEFT', 'RIGHT',
             'CROSS', 'NATURAL', 'OUTER', 'STRAIGHT_JOIN', 'ON', 'USING', 'GROUP', 'ORDER',
-            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'FOR', 'INTO', 'PARTITION', 'LOCK',
+            'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'INTERSECT', 'EXCEPT', 'FOR', 'INTO', 'PARTITION', 'LOCK',
             'INDEX', 'KEY', 'PRIMARY', 'UNIQUE', 'FULLTEXT', 'SPATIAL', 'CONSTRAINT',
             'TO', 'AS', 'RENAME', 'ADD', 'DROP', 'MODIFY', 'CHANGE', 'ALTER', 'ENGINE',
             'COMMENT', 'DEFAULT', 'COLLATE', 'CHARACTER', 'CHARSET', 'AUTO_INCREMENT',
@@ -270,6 +277,8 @@ class SqlHelper
         // 按括号层级维护作用域，避免 JOIN 或子查询括号污染外层 FROM 逗号表列表或函数内 FROM
         $scopeStack = [[
             'kind' => 'root', // root | func | subquery | paren
+            'queryId' => 0,
+            'isDerivedTable' => false,
             'inTableList' => false,
             'funcName' => '',
             'inCreateTableLike' => false,
@@ -284,15 +293,17 @@ class SqlHelper
 
         $expectTable = false;
         $lastReplacedTableRaw = null;
-        $lastReplacedTableIdx = null;
+        $lastReplacedTableQueryId = null;
         $expectTableAliasCheck = false;
+        $expectDerivedTableAlias = false;
         $sawCreateTableHeader = false;
         $waitingCreateTableOpenParen = false;
         $expectCreateTableLike = false;
 
-        $markLastTableUnaliased = function () use (&$lastReplacedTableRaw, &$unaliasedTables, &$expectTableAliasCheck): void {
-            if ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
-                $unaliasedTables[$lastReplacedTableRaw] = true;
+        $markLastTableUnaliased = function () use (&$lastReplacedTableRaw, &$lastReplacedTableQueryId, &$queryScopes, &$hasAnyUnaliased, &$expectTableAliasCheck): void {
+            if ($expectTableAliasCheck && $lastReplacedTableRaw !== null && $lastReplacedTableQueryId !== null) {
+                $queryScopes[$lastReplacedTableQueryId]['unaliased'][$lastReplacedTableRaw] = true;
+                $hasAnyUnaliased = true;
             }
             $expectTableAliasCheck = false;
         };
@@ -306,7 +317,29 @@ class SqlHelper
             $top = count($scopeStack) - 1;
 
             if ($tok['type'] === 'word') {
+                $tokenQueryIds[$i] = $scopeStack[$top]['queryId'];
                 $upper = strtoupper($tok['value']);
+
+                // 处理派生表后的显式别名，避免子查询/派生表同名别名被外层未别名表规则误替换
+                if ($expectDerivedTableAlias) {
+                    $curQid = $scopeStack[$top]['queryId'];
+                    if ($upper === 'AS') {
+                        $aliasIdx = $getNextSignificantIndex($i);
+                        if ($aliasIdx !== null && ($tokens[$aliasIdx]['type'] === 'word' || $tokens[$aliasIdx]['type'] === 'backtick')) {
+                            $aliasRaw = strtolower($stripBackticks($tokens[$aliasIdx]['value']));
+                            $queryScopes[$curQid]['sameNameAliased'][$aliasRaw] = true;
+                        }
+                        $expectDerivedTableAlias = false;
+                        continue;
+                    }
+                    if (!in_array($upper, $aliasStopKeywords, true)) {
+                        $aliasRaw = strtolower($tok['value']);
+                        $queryScopes[$curQid]['sameNameAliased'][$aliasRaw] = true;
+                        $expectDerivedTableAlias = false;
+                        continue;
+                    }
+                    $expectDerivedTableAlias = false;
+                }
 
                 // 处理待匹配 INDEX ... ON <table>
                 if ($scopeStack[$top]['pendingIndexOn']) {
@@ -366,13 +399,12 @@ class SqlHelper
                     $newToken = self::replacePrefixInIdentifier($rawIdent, $tablePrefix);
                     if ($newToken !== $rawIdent) {
                         $replacements[$i] = $newToken;
-                        $replacedTableNames[strtolower($rawIdent)] = true;
                         $lastReplacedTableRaw = strtolower($rawIdent);
-                        $lastReplacedTableIdx = $i;
+                        $lastReplacedTableQueryId = $scopeStack[$top]['queryId'];
                         $expectTableAliasCheck = true;
                     } else {
                         $lastReplacedTableRaw = null;
-                        $lastReplacedTableIdx = null;
+                        $lastReplacedTableQueryId = null;
                         $expectTableAliasCheck = false;
                     }
 
@@ -392,27 +424,44 @@ class SqlHelper
 
                 // 检查刚替换的表名后是否立即声明了显式别名（AS alias 或 alias）
                 if ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
+                    $tableQid = $lastReplacedTableQueryId ?? $scopeStack[$top]['queryId'];
                     if ($upper === 'AS') {
                         $aliasIdx = $getNextSignificantIndex($i);
                         if ($aliasIdx !== null && ($tokens[$aliasIdx]['type'] === 'word' || $tokens[$aliasIdx]['type'] === 'backtick')) {
                             $aliasRaw = strtolower($stripBackticks($tokens[$aliasIdx]['value']));
                             if ($aliasRaw === $lastReplacedTableRaw) {
-                                $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                                $queryScopes[$tableQid]['sameNameAliased'][$lastReplacedTableRaw] = true;
                             }
                         } else {
-                            $unaliasedTables[$lastReplacedTableRaw] = true;
+                            $queryScopes[$tableQid]['unaliased'][$lastReplacedTableRaw] = true;
+                            $hasAnyUnaliased = true;
                         }
                         $expectTableAliasCheck = false;
                     } elseif (!in_array($upper, $aliasStopKeywords, true)) {
                         $aliasRaw = strtolower($tok['value']);
                         if ($aliasRaw === $lastReplacedTableRaw) {
-                            $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                            $queryScopes[$tableQid]['sameNameAliased'][$lastReplacedTableRaw] = true;
                         }
                         $expectTableAliasCheck = false;
                     } else {
-                        $unaliasedTables[$lastReplacedTableRaw] = true;
+                        $queryScopes[$tableQid]['unaliased'][$lastReplacedTableRaw] = true;
+                        $hasAnyUnaliased = true;
                         $expectTableAliasCheck = false;
                     }
+                }
+
+                // 集合操作（UNION / INTERSECT / EXCEPT）各分支使用独立兄弟查询作用域，互不干扰别名判定
+                if (in_array($upper, ['UNION', 'INTERSECT', 'EXCEPT'], true) && !$isQualifiedPrefix($i)) {
+                    $curQid = $scopeStack[$top]['queryId'];
+                    $newQueryId = $nextQueryId++;
+                    $queryScopes[$newQueryId] = [
+                        'parent' => $queryScopes[$curQid]['parent'],
+                        'unaliased' => [],
+                        'sameNameAliased' => [],
+                    ];
+                    $scopeStack[$top]['queryId'] = $newQueryId;
+                    $scopeStack[$top]['inTableList'] = false;
+                    continue;
                 }
 
                 // 进入 CREATE TABLE ... AS / SELECT 时立即结束 LIKE 建表候选状态
@@ -598,6 +647,17 @@ class SqlHelper
             }
 
             if ($tok['type'] === 'backtick') {
+                $tokenQueryIds[$i] = $scopeStack[$top]['queryId'];
+
+                // 处理派生表后的反引号显式别名
+                if ($expectDerivedTableAlias) {
+                    $curQid = $scopeStack[$top]['queryId'];
+                    $aliasRaw = strtolower($stripBackticks($tok['value']));
+                    $queryScopes[$curQid]['sameNameAliased'][$aliasRaw] = true;
+                    $expectDerivedTableAlias = false;
+                    continue;
+                }
+
                 // 处理 ALTER TABLE `cms_a` RENAME `cms_b`（省略 TO/AS 直接跟反引号表名）
                 if ($scopeStack[$top]['alterExpectRenameTarget']) {
                     $scopeStack[$top]['alterExpectRenameTarget'] = false;
@@ -613,13 +673,12 @@ class SqlHelper
                     $newToken = self::replacePrefixInIdentifier($tok['value'], $tablePrefix);
                     if ($newToken !== $tok['value']) {
                         $replacements[$i] = $newToken;
-                        $replacedTableNames[strtolower($rawIdent)] = true;
                         $lastReplacedTableRaw = strtolower($rawIdent);
-                        $lastReplacedTableIdx = $i;
+                        $lastReplacedTableQueryId = $scopeStack[$top]['queryId'];
                         $expectTableAliasCheck = true;
                     } else {
                         $lastReplacedTableRaw = null;
-                        $lastReplacedTableIdx = null;
+                        $lastReplacedTableQueryId = null;
                         $expectTableAliasCheck = false;
                     }
 
@@ -635,9 +694,10 @@ class SqlHelper
                         $expectCreateTableLike = false;
                     }
                 } elseif ($expectTableAliasCheck && $lastReplacedTableRaw !== null) {
+                    $tableQid = $lastReplacedTableQueryId ?? $scopeStack[$top]['queryId'];
                     $aliasRaw = strtolower($stripBackticks($tok['value']));
                     if ($aliasRaw === $lastReplacedTableRaw) {
-                        $sameNameAliasedTables[$lastReplacedTableRaw] = true;
+                        $queryScopes[$tableQid]['sameNameAliased'][$lastReplacedTableRaw] = true;
                     }
                     $expectTableAliasCheck = false;
                 }
@@ -645,6 +705,7 @@ class SqlHelper
             }
 
             if ($tok['type'] === 'punct') {
+                $expectDerivedTableAlias = false;
                 $val = $tok['value'];
                 if ($val === '.') {
                     $prevIdx = $getPrevSignificantIndex($i);
@@ -674,14 +735,38 @@ class SqlHelper
                     $markLastTableUnaliased();
                     $prevIdx = $getPrevSignificantIndex($i);
                     $nextIdx = $getNextSignificantIndex($i);
-                    $isSubquery = ($nextIdx !== null && $tokens[$nextIdx]['type'] === 'word' && strtoupper($tokens[$nextIdx]['value']) === 'SELECT');
+                    $isSubquery = (
+                        $nextIdx !== null
+                        && $tokens[$nextIdx]['type'] === 'word'
+                        && in_array(strtoupper($tokens[$nextIdx]['value']), ['SELECT', 'WITH'], true)
+                    );
                     $isFunc = (!$isSubquery && $prevIdx !== null && $tokens[$prevIdx]['type'] === 'word');
                     $funcName = $isFunc ? strtoupper($tokens[$prevIdx]['value']) : '';
-                    $inCreateLike = $waitingCreateTableOpenParen;
+                    // 仅 CREATE TABLE t (LIKE ...) 的括号视为建表 LIKE 作用域，避免括号包裹 CTAS 查询误替换 WHERE LIKE 字段
+                    $inCreateLike = (
+                        $waitingCreateTableOpenParen
+                        && $nextIdx !== null
+                        && $tokens[$nextIdx]['type'] === 'word'
+                        && strtoupper($tokens[$nextIdx]['value']) === 'LIKE'
+                    );
                     $waitingCreateTableOpenParen = false;
+
+                    $parentQueryId = $scopeStack[$top]['queryId'];
+                    $childQueryId = $parentQueryId;
+                    if ($isSubquery) {
+                        $childQueryId = $nextQueryId++;
+                        $queryScopes[$childQueryId] = [
+                            'parent' => $parentQueryId,
+                            'unaliased' => [],
+                            'sameNameAliased' => [],
+                        ];
+                    }
+                    $isDerivedTable = ($expectTable && $isSubquery);
 
                     $scopeStack[] = [
                         'kind' => $isSubquery ? 'subquery' : ($isFunc ? 'func' : 'paren'),
+                        'queryId' => $childQueryId,
+                        'isDerivedTable' => $isDerivedTable,
                         'inTableList' => false,
                         'funcName' => $funcName,
                         'inCreateTableLike' => $inCreateLike,
@@ -700,15 +785,33 @@ class SqlHelper
                 } elseif ($val === ')') {
                     $markLastTableUnaliased();
                     if (count($scopeStack) > 1) {
-                        array_pop($scopeStack);
+                        $popped = array_pop($scopeStack);
+                        if (!empty($popped['isDerivedTable'])) {
+                            $expectDerivedTableAlias = true;
+                        }
                     }
                 }
             }
         }
         $markLastTableUnaliased();
 
-        // 第二遍：同步替换语句中对已替换且未声明别名的表限定引用（如 cms_a.id -> ztb_a.id），排除 schema token 与显式别名
-        if (!empty($unaliasedTables)) {
+        // 第二遍：按查询作用域链同步替换对已替换且未声明同名别名的表限定引用（如 cms_a.id -> ztb_a.id），排除 schema token 与显式别名
+        if ($hasAnyUnaliased) {
+            $resolveShouldReplaceQualifier = function (int $queryId, string $raw) use (&$queryScopes): bool {
+                $cur = $queryId;
+                while ($cur !== null) {
+                    $scope = $queryScopes[$cur];
+                    if (isset($scope['sameNameAliased'][$raw])) {
+                        return false;
+                    }
+                    if (isset($scope['unaliased'][$raw])) {
+                        return true;
+                    }
+                    $cur = $scope['parent'];
+                }
+                return false;
+            };
+
             for ($i = 0; $i < $count; $i++) {
                 if (isset($replacements[$i]) || isset($schemaTokenIndices[$i])) {
                     continue;
@@ -729,7 +832,8 @@ class SqlHelper
                 }
 
                 $raw = strtolower($stripBackticks($tok['value']));
-                if (!isset($unaliasedTables[$raw]) || isset($sameNameAliasedTables[$raw])) {
+                $queryId = $tokenQueryIds[$i] ?? 0;
+                if (!$resolveShouldReplaceQualifier($queryId, $raw)) {
                     continue;
                 }
 

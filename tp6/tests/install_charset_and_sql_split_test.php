@@ -86,6 +86,26 @@ try {
         $extractMethod->invoke($service, 'CREATE TABLE `bad`garbage (id int)') === '未知表',
         '无法完整解析的建表名不应截断返回错误表名'
     );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE demo_db . 中文表 (id INT)') === 'demo_db.中文表',
+        '跨库未加反引号的中文表名应完整提取为 demo_db.中文表，避免回退为 demo_db'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE demo_db . `bad`garbage (id INT)') === '未知表',
+        '跨库表名后段非法时不应回退为库名'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE demo_db . @invalid (id INT)') === '未知表',
+        '跨库表名含非法字符时不应回退为库名'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE demo_db . (id INT)') === '未知表',
+        '跨库表名缺少表名段时不应回退为库名'
+    );
+    assertInstallCharset(
+        $extractMethod->invoke($service, 'CREATE TABLE a.b.c (id INT)') === '未知表',
+        '非法三段式建表名应返回未知表'
+    );
 
     // 4. 验证 executeInstallStep() 对含 'CREATE TABLE' 字面量的 INSERT 不误判为建表，对 CREATE TEMPORARY TABLE 正确识别且不记录至永久表清理列表
     $sqliteConfig = [
@@ -183,6 +203,10 @@ try {
     assertInstallCharset(
         $quoteMethod->invoke($mockService, 'ztb_demo') === '`ztb_demo`',
         'quoteTableIdentifier 单表名引用错误'
+    );
+    assertInstallCharset(
+        $quoteMethod->invoke($mockService, 'demo_db.中文表') === '`demo_db`.`中文表`',
+        'quoteTableIdentifier 应正确包裹跨库中文表名'
     );
 
     echo "install_charset_and_sql_split_test passed\n";

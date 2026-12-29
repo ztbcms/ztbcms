@@ -1038,10 +1038,10 @@ class InstallService
      */
     protected function extractTableName($sql)
     {
-        $identPattern = '(?:`((?:[^`]|``)+)`|([a-zA-Z0-9_$]+))';
+        $identPattern = '(?:`((?:[^`]|``)+)`|([a-zA-Z0-9_$\p{L}\p{N}]+))';
         $pattern = '/^\s*CREATE\s+(?:TEMPORARY\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
             . '(?:' . $identPattern . '\s*\.\s*)?' . $identPattern
-            . '(?=$|[\s(;])/i';
+            . '(?!\s*\.)(?=$|[\s(;])/iu';
 
         if (!preg_match($pattern, $sql, $matches)) {
             return '未知表';

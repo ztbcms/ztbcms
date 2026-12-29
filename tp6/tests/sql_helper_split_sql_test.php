@@ -233,7 +233,50 @@ SQL;
         'ALTER TABLE 直接 RENAME 反引号表名漏替换: ' . $r2Res[5]
     );
 
-    // 7. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
+    // 7. 回归验证 Codex R3 复现的子查询作用域隔离、派生表同名别名遮蔽、UNION 分支隔离与括号包裹 CTAS LIKE 场景
+    $r3Res = SqlHelper::splitSQL(
+        "SELECT cms_a.id FROM cms_a WHERE EXISTS (SELECT 1 FROM cms_a AS cms_a);\n"
+        . "SELECT cms_a.id FROM cms_a WHERE EXISTS (SELECT 1 FROM cms_a AS cms_a WHERE cms_a.id = 1);\n"
+        . "SELECT cms_a.id FROM cms_a AS cms_a WHERE EXISTS (SELECT 1 FROM cms_a WHERE cms_a.id = 1);\n"
+        . "SELECT cms_a.id FROM cms_a WHERE EXISTS (SELECT 1 FROM cms_b WHERE cms_b.aid = cms_a.id);\n"
+        . "SELECT cms_a.id FROM cms_a WHERE EXISTS (SELECT 1 FROM cms_a AS p WHERE cms_a.id = p.parent_id);\n"
+        . "SELECT cms_a.id FROM cms_a UNION ALL SELECT cms_a.id FROM cms_a AS cms_a;\n"
+        . "SELECT cms_a.id FROM cms_a WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS id) AS cms_a WHERE cms_a.id = 1);\n"
+        . "CREATE TABLE cms_copy (SELECT * FROM cms_a WHERE name LIKE cms_pattern);\n"
+        . "CREATE TABLE cms_copy ((SELECT * FROM cms_a WHERE name LIKE cms_pattern));\n"
+        . "CREATE TABLE cms_copy (LIKE cms_origin);",
+        'ztb_'
+    );
+    $expectedR3Res = [
+        'SELECT ztb_a.id FROM ztb_a WHERE EXISTS (SELECT 1 FROM ztb_a AS cms_a)',
+        'SELECT ztb_a.id FROM ztb_a WHERE EXISTS (SELECT 1 FROM ztb_a AS cms_a WHERE cms_a.id = 1)',
+        'SELECT cms_a.id FROM ztb_a AS cms_a WHERE EXISTS (SELECT 1 FROM ztb_a WHERE ztb_a.id = 1)',
+        'SELECT ztb_a.id FROM ztb_a WHERE EXISTS (SELECT 1 FROM ztb_b WHERE ztb_b.aid = ztb_a.id)',
+        'SELECT ztb_a.id FROM ztb_a WHERE EXISTS (SELECT 1 FROM ztb_a AS p WHERE ztb_a.id = p.parent_id)',
+        'SELECT ztb_a.id FROM ztb_a UNION ALL SELECT cms_a.id FROM ztb_a AS cms_a',
+        'SELECT ztb_a.id FROM ztb_a WHERE EXISTS (SELECT 1 FROM (SELECT 1 AS id) AS cms_a WHERE cms_a.id = 1)',
+        'CREATE TABLE ztb_copy (SELECT * FROM ztb_a WHERE name LIKE cms_pattern)',
+        'CREATE TABLE ztb_copy ((SELECT * FROM ztb_a WHERE name LIKE cms_pattern))',
+        'CREATE TABLE ztb_copy (LIKE ztb_origin)',
+    ];
+    assertSqlHelper(
+        $r3Res === $expectedR3Res,
+        'R3 作用域隔离或括号 CTAS LIKE 替换结果不符合预期: ' . json_encode($r3Res, JSON_UNESCAPED_UNICODE)
+    );
+
+    // 使用 SQLite 内存库实跑 R3-#2 转换后的 SELECT 查询，验证无 unknown column 等运行期错误
+    $pdo = new PDO('sqlite::memory:');
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->exec('CREATE TABLE ztb_a (id INTEGER PRIMARY KEY, parent_id INTEGER, name TEXT, cms_pattern TEXT)');
+    $pdo->exec('CREATE TABLE ztb_b (id INTEGER PRIMARY KEY, aid INTEGER)');
+    $pdo->exec("INSERT INTO ztb_a (id, parent_id, name, cms_pattern) VALUES (1, 2, 'alpha', 'a%'), (2, NULL, 'beta', 'b%')");
+    $pdo->exec('INSERT INTO ztb_b (id, aid) VALUES (10, 1)');
+    for ($idx = 0; $idx <= 6; $idx++) {
+        $rows = $pdo->query($r3Res[$idx])->fetchAll(PDO::FETCH_ASSOC);
+        assertSqlHelper(!empty($rows), sprintf('R3 SQLite 执行第 %d 条查询应返回数据: %s', $idx, $r3Res[$idx]));
+    }
+
+    // 8. 回归验证仓库内核心安装 SQL（cms.sql 及模块安装/卸载 SQL）所有表名前缀均被完整替换
     $sqlFiles = [
         dirname(__DIR__) . '/app/install/data/cms.sql',
         dirname(__DIR__) . '/app/common/install/Common.sql',
