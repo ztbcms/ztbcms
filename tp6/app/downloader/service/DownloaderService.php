@@ -519,7 +519,7 @@ class DownloaderService extends BaseService
         $attachment->filethumb = (string)($downloaderData['file_thumb'] ?? '');
         $attachment->filesize = intval($downloaderData['file_size'] ?? 0);
         $attachment->fileext = (string)($downloaderData['file_ext'] ?? '');
-        $attachment->upload_ip = substr((string)(request()->ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '')), 0, 16);
+        $attachment->upload_ip = substr((string)(request()->ip() ?: ($_SERVER['REMOTE_ADDR'] ?? '')), 0, 45);
         $attachment->user_type = AttachmentModel::USER_TYPE_ADMIN;
         $attachment->user_id = 0;
         $attachment->hash = $fileHash;

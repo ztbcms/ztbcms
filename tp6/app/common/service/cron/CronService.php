@@ -5,10 +5,13 @@
 
 namespace app\common\service\cron;
 
+use think\facade\Config;
 use think\facade\Db;
 use think\facade\Log;
 use app\common\cronscript\CronScript;
+use app\common\libs\helper\DbConnectionHelper;
 use app\common\model\cron\CronConfigModel;
+use app\common\model\cron\CronLogModel;
 use app\common\model\cron\CronModel;
 use app\common\model\cron\CronSchedulingLogModel;
 use app\common\service\BaseService;
@@ -135,45 +138,62 @@ class CronService extends BaseService
             $errorCount = 0;
             $processedCronIds = [];
 
+            // 调度前先兜底回收因 SIGKILL/OOM 等原因永久滞留在 RESULT_PROCESSING 的历史日志
+            try {
+                self::recoverStaleProcessingLogs($fixedNow);
+            } catch (\Throwable $recoverEx) {
+                Log::warning('Cron recover stale processing logs failed: ' . $recoverEx->getMessage());
+            }
+
+            $progressCallback = isset($options['on_progress']) && is_callable($options['on_progress'])
+                ? $options['on_progress']
+                : null;
+            $notifyProgress = static function (string $message) use ($progressCallback): void {
+                if ($progressCallback === null) {
+                    return;
+                }
+                try {
+                    $progressCallback($message);
+                } catch (\Throwable $callbackEx) {
+                    Log::warning('Cron progress callback failed: ' . $callbackEx->getMessage());
+                }
+            };
+
             while ($cron = self::getNextDueCron($processedCronIds, $fixedNow)) {
                 $processedCronIds[] = $cron->cron_id;
                 $cronCount++;
 
-                $taskNow = $fixedNow ?? time();
-                list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
-                $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
-                $updateData = [
-                    'modified_time' => $taskNow,
-                    'next_time' => $nexttime,
-                ];
-                if ($nexttime > CronModel::MAX_NEXT_TIME) {
-                    $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
-                    $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
-                    Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
-                }
-
                 try {
-                    // 先推进下一次执行时间，防止单个任务执行耗时较长或失败时被重复调度
-                    CronModel::where('cron_id', $cron->cron_id)->update($updateData);
-                } catch (\Throwable $e) {
-                    $errorCount++;
-                    $message = 'Update failed for cron_id=' . $cron->cron_id . ': ' . $e->getMessage();
-                    Log::error($message);
-                    if ($progressCallback !== null) {
-                        $progressCallback($message);
+                    $taskNow = $fixedNow ?? time();
+                    list($day, $hour, $minute) = array_pad(explode('-', (string) $cron->loop_daytime), 3, 0);
+                    $nexttime = CronModel::getNextTime($cron->loop_type, $day, $hour, $minute, $taskNow);
+                    $updateData = [
+                        'modified_time' => $taskNow,
+                        'next_time' => $nexttime,
+                    ];
+                    if ($nexttime > CronModel::MAX_NEXT_TIME) {
+                        $updateData['next_time'] = CronModel::MAX_NEXT_TIME;
+                        $updateData['isopen'] = CronModel::OPEN_STATUS_OFF;
+                        Log::warning('Cron next_time overflowed uint32 range, disabled task cron_id=' . $cron->cron_id);
                     }
-                    continue;
-                }
 
-                if ($progressCallback !== null) {
-                    $progressCallback('Processing:' . $cron->cron_file);
-                }
-                $res = $cron->runAction($fixedNow);
-                if ($progressCallback !== null) {
-                    $progressCallback('Processed :' . $cron->cron_file);
-                }
-                if (empty($res['status'])) {
+                    // 先推进下一次执行时间，防止单个任务执行耗时较长或失败时被重复调度（遇断线重连一次）
+                    $cronConn = $cron->db()->getConnection();
+                    DbConnectionHelper::executeWithReconnect($cronConn, function () use ($cron, $updateData) {
+                        CronModel::where('cron_id', $cron->cron_id)->update($updateData);
+                    });
+
+                    $notifyProgress('Processing:' . $cron->cron_file);
+                    $res = $cron->runAction($fixedNow);
+                    $notifyProgress('Processed :' . $cron->cron_file);
+                    if (empty($res['status'])) {
+                        $errorCount++;
+                    }
+                } catch (\Throwable $taskException) {
                     $errorCount++;
+                    $message = 'Task execution failed for cron_id=' . $cron->cron_id . ': ' . $taskException->getMessage();
+                    Log::error($message);
+                    $notifyProgress($message);
                 }
             }
 
@@ -187,7 +207,9 @@ class CronService extends BaseService
             $schedulingLogModel->use_time = $logUseTime;
             $schedulingLogModel->error_count = $errorCount;
             $schedulingLogModel->cron_count = $cronCount;
-            $schedulingLogModel->save();
+            DbConnectionHelper::executeWithReconnect($schedulingLogModel->db()->getConnection(), function () use ($schedulingLogModel) {
+                $schedulingLogModel->save();
+            });
 
             return self::createReturn(true, [
                 'reason' => self::STATUS_FINISHED,
@@ -216,6 +238,78 @@ class CronService extends BaseService
     }
 
     /**
+     * 回收超时滞留的 RESULT_PROCESSING 计划任务日志（兜底 SIGKILL / OOM 导致的永久执行中状态）
+     * 使用原生 Db::table() 读取整数 start_time，避免 Model timestamp 类型转换干扰差值计算
+     *
+     * @param int|null $now            可选基准时间戳，默认使用实时 time()
+     * @param int|null $timeoutSeconds 可选超时阈值（秒），默认读取 config('cron.stale_processing_timeout', 3600)
+     * @return int 实际回收条数
+     */
+    public static function recoverStaleProcessingLogs(?int $now = null, ?int $timeoutSeconds = null): int
+    {
+        $rawTimeout = $timeoutSeconds !== null
+            ? $timeoutSeconds
+            : Config::get('cron.stale_processing_timeout', 3600);
+        $parsedTimeout = (is_int($rawTimeout) || is_string($rawTimeout))
+            ? filter_var($rawTimeout, FILTER_VALIDATE_INT)
+            : false;
+        $timeout = $parsedTimeout === false ? 3600 : max(60, (int) $parsedTimeout);
+
+        $currentTime = $now ?? time();
+        $cutoff = $currentTime - $timeout;
+        $activeIds = CronModel::getActiveProcessingLogIds();
+        $tableName = CronLogModel::getTable();
+        $batchSize = 500;
+        $lastId = 0;
+        $recovered = 0;
+        $msg = sprintf('任务执行超过 %d 秒未结束，判定为异常中断（进程可能被强杀或 OOM）', $timeout);
+
+        while (true) {
+            $query = Db::table($tableName)
+                ->field('id, start_time')
+                ->where('id', '>', $lastId)
+                ->where('result', CronLogModel::RESULT_PROCESSING)
+                ->where('start_time', '>', 0)
+                ->where('start_time', '<=', $cutoff);
+            if (!empty($activeIds)) {
+                $query->whereNotIn('id', $activeIds);
+            }
+            $rows = $query->order('id', 'asc')->limit($batchSize)->select()->toArray();
+            if (empty($rows)) {
+                break;
+            }
+
+            foreach ($rows as $row) {
+                $id = (int) ($row['id'] ?? 0);
+                if ($id <= 0) {
+                    continue;
+                }
+                $lastId = $id;
+                $startTime = (int) ($row['start_time'] ?? 0);
+                $useTime = min(2147483647, max(1, ($currentTime - $startTime) * 1000));
+                $affected = (int) Db::table($tableName)
+                    ->where('id', $id)
+                    ->where('result', CronLogModel::RESULT_PROCESSING)
+                    ->update([
+                        'end_time' => $currentTime,
+                        'result' => CronLogModel::RESULT_FAIL,
+                        'use_time' => $useTime,
+                        'result_msg' => $msg,
+                    ]);
+                if ($affected > 0) {
+                    $recovered += $affected;
+                }
+            }
+
+            if (count($rows) < $batchSize) {
+                break;
+            }
+        }
+
+        return $recovered;
+    }
+
+    /**
      * 获取下一条待执行的已开启计划任务
      *
      * @param array    $excludeCronIds 本轮已处理过的任务 ID 列表，防止遗漏小 ID 任务或更新失败时死循环
@@ -224,15 +318,18 @@ class CronService extends BaseService
      */
     private static function getNextDueCron(array $excludeCronIds = [], ?int $now = null): ?CronModel
     {
-        $query = CronModel::where([
-            ['isopen', '=', CronModel::OPEN_STATUS_ON],
-            ['next_time', '<=', $now ?? time()],
-        ]);
-        if (!empty($excludeCronIds)) {
-            $query->where('cron_id', 'not in', $excludeCronIds);
-        }
-        $cron = $query->order(['next_time' => 'ASC', 'cron_id' => 'ASC'])->find();
-        return $cron instanceof CronModel ? $cron : null;
+        $conn = (new CronModel())->db()->getConnection();
+        return DbConnectionHelper::executeWithReconnect($conn, function () use ($excludeCronIds, $now) {
+            $query = CronModel::where([
+                ['isopen', '=', CronModel::OPEN_STATUS_ON],
+                ['next_time', '<=', $now ?? time()],
+            ]);
+            if (!empty($excludeCronIds)) {
+                $query->where('cron_id', 'not in', $excludeCronIds);
+            }
+            $cron = $query->order(['next_time' => 'ASC', 'cron_id' => 'ASC'])->find();
+            return $cron instanceof CronModel ? $cron : null;
+        });
     }
 
     /**
